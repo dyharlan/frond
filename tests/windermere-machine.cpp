@@ -256,8 +256,9 @@ void testMaskedWake() {
 }
 
 // The clock on a cold start: PWRSR's cold start flag is set at power on and on a hard reset, not on a soft
-// one, and STFCLR clears it. The first setting of the seconds after a cold start (EPOC's default time) is
-// dropped, later ones go in; a soft reset keeps the RTC and drops nothing; a hard reset keeps the RTC too.
+// one, and STFCLR clears it. The first setting of the seconds after a cold start, when it is EPOC's default
+// time, is dropped whole in either half order; later ones go in, as does any after the first standby. A soft
+// reset keeps the RTC and drops nothing; a hard reset keeps the RTC too.
 void testColdStartClock() {
     auto setRtc = [](WindermereMachine& m, uint32_t s) { wr(m, 0xd04, s >> 16); wr(m, 0xd00, s & 0xffff); };
     auto rtc = [](WindermereMachine& m) { return rd(m, 0xd00) | rd(m, 0xd04) << 16; };
@@ -282,6 +283,29 @@ void testColdStartClock() {
     assert((rd(*m, 0x400) & WinPower::coldStart) && rtc(*m) == 900000100);
     setRtc(*m, 36600);
     assert(rtc(*m) == 900000100);
+
+    // The default time with the low half first is dropped too; a setting that isn't the default goes in and
+    // ends the cold start, so the default after it goes in.
+    m->hardReset(900000100);
+    wr(*m, 0xd00, 36600 & 0xffff);
+    wr(*m, 0xd04, 36600 >> 16);
+    assert(rtc(*m) == 900000100 && !m->soc.rtc.keepNextSet);
+    m->hardReset(900000100);
+    setRtc(*m, 900000200);
+    assert(rtc(*m) == 900000200 && !m->soc.rtc.keepNextSet);
+    setRtc(*m, 36600);
+    assert(rtc(*m) == 36600);
+    // A cold start that switches off before EPOC's setting: the first standby ends it, so the user's first
+    // setting goes in, even the default time.
+    m->hardReset(900000100);
+    wr(*m, 0x40c, 0);
+    assert(!m->soc.rtc.keepNextSet);
+    setRtc(*m, 36600);
+    assert(rtc(*m) == 36600);
+    // 10:10 on 1 Jan of a later ROM year is EPOC's too; 10:10 on 2 Jan isn't.
+    assert(WinRtc::epocDefaultTime(36600) && WinRtc::epocDefaultTime(366 * 86400 + 36600));
+    assert(WinRtc::epocDefaultTime(revoBoard::secondsFrom2000(2001, 1, 1, 10, 10, 0)));
+    assert(!WinRtc::epocDefaultTime(86400 + 36600) && !WinRtc::epocDefaultTime(36601));
 
     // Off, EPOC's own setting goes in, as on the real Revo.
     o.keepClockOnColdStart = false;

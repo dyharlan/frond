@@ -33,7 +33,28 @@ void WinRtc::advance(uint64_t n, WinIntc& intc) {
         if (sub == 32768) {
             sub = 0;
             ++seconds;
+            if (halvesSet) ++keptSeconds;
             if (seconds == match) intc.raise(winIrq::rtcMatch);
         }
+    }
+}
+
+void WinRtc::setHalf(bool high, uint32_t v) {
+    if (keepNextSet && !halvesSet) keptSeconds = seconds;
+    seconds = high ? (seconds & 0xffff) | (v << 16) : (seconds & 0xffff0000u) | (v & 0xffff);
+    if (!keepNextSet) return;
+    halvesSet |= high ? 2 : 1;
+    if (halvesSet != 3) return;
+    if (epocDefaultTime(seconds)) seconds = keptSeconds;
+    endColdStart();
+}
+
+bool WinRtc::epocDefaultTime(uint32_t seconds) {
+    if (seconds % 86400 != 36600) return false;
+    uint32_t day = seconds / 86400;
+    for (unsigned year = 2000;; ++year) {
+        const uint32_t length = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 366 : 365;
+        if (day < length) return day == 0;
+        day -= length;
     }
 }

@@ -74,7 +74,13 @@ WinAccess Windermere::access(uint32_t offset, unsigned size, bool write, uint32_
             case 0x400: readOnly(power.flags | (power.wakeLevel ? wudr : 0) | (rtc.sub >> 9)); break;
             case 0x404: rw(power.pwrcnt); break;
             case 0x408: writeOnly([&] { ++power.halts; haltRequested = true; }); break;
-            case 0x40c: writeOnly([&] { ++power.standbys; standbyRequested = true; }); break;
+            case 0x40c:
+                writeOnly([&] {
+                    ++power.standbys;
+                    standbyRequested = true;
+                    rtc.endColdStart();
+                });
+                break;
             case 0x410: writeOnly([&] { intc.clear(winIrq::batteryLow); }); break;
             case 0x414: writeOnly([&] { intc.clear(winIrq::mediaChange); }); break;
             // TEOI clears the watchdog too. ASSUMPTION "Windermere TEOI clears WEINT", as the ARM7100 family's
@@ -116,13 +122,12 @@ WinAccess Windermere::access(uint32_t offset, unsigned size, bool write, uint32_
                 break;
             case 0xc40: rw(bzcont); break;
             case 0xd00:
-                if (write && rtc.keepNextSet) rtc.keepNextSet = false;
-                else if (write) rtc.seconds = (rtc.seconds & 0xffff0000u) | (v & 0xffff);
+                if (write) rtc.setHalf(false, v);
                 else v = rtc.seconds & 0xffff;
                 break;
             case 0xd04:
-                if (write && !rtc.keepNextSet) rtc.seconds = (rtc.seconds & 0xffff) | (v << 16);
-                else if (!write) v = rtc.seconds >> 16;
+                if (write) rtc.setHalf(true, v);
+                else v = rtc.seconds >> 16;
                 break;
             case 0xd08:
                 if (write) rtc.match = (rtc.match & 0xffff0000u) | (v & 0xffff);

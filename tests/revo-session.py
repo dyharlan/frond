@@ -3,8 +3,8 @@
 
 A Jotter note is typed on C: and the state saved; a fresh process loads it, closes Jotter and opens it again.
 The loaded run must end on the same digest and screen as the run that went on without saving. With the same
-input around a reset, the note's line in Jotter's entry list is still there after a soft reset and gone after
-a hard one. A state cut short is refused (other ROMs' states are refused in tests/windermere-machine.cpp).
+input around a reset, the note's line in Jotter's entry list is still there after a soft reset, and after a
+hard one the list matches Jotter's empty one from before the note was typed. A state cut short is refused (other ROMs' states are refused in tests/windermere-machine.cpp).
 REVO_ROM is the 1.06 (390) image; without it the test is skipped (exit 77). Evidence goes in REVO_EVIDENCE,
 a new folder, or a temporary one under build/.
 """
@@ -87,13 +87,19 @@ def main():
     # The note's line in the entry list, as the loaded run shows it.
     note = crop(evidence / 'loaded.png', ENTRY)
     assert any(any(p != note[0][0] for p in row) for row in note), 'no note line in loaded.png'
-    # The same reopen after a soft reset (C: kept) shows that line, after a hard reset (C: cleared) not.
-    for kind, kept in (('soft', True), ('hard', False)):
+    # Jotter's list with no entries, before the note is typed.
+    code, output = probe(*OPEN, '--seconds', '35', '--screenshot', str(evidence / 'empty.png'))
+    (evidence / 'empty.log').write_text(output)
+    assert code == 0, output
+    empty = crop(evidence / 'empty.png', ENTRY)
+    assert empty != note, 'empty.png shows the note line'
+    # The same reopen after a soft reset (C: kept) shows that line, after a hard reset (C: cleared) the empty list.
+    for kind, want in (('soft', note), ('hard', empty)):
         code, output = probe('--load', str(state), *CLOSE, '--reset', f'46,{kind}', '--tap', '80,380,195',
                              '--seconds', '86', '--screenshot', str(evidence / f'{kind}.png'))
         (evidence / f'{kind}.log').write_text(output)
         assert code == 0 and f'{kind} reset' in output, output
-        assert (crop(evidence / f'{kind}.png', ENTRY) == note) == kept, f'{kind} reset: note line {"lost" if kept else "kept"}'
+        assert crop(evidence / f'{kind}.png', ENTRY) == want, f'{kind} reset: entry line is not {"the note" if want is note else "empty"}'
 
     # A state cut short is refused.
     data = state.read_bytes()

@@ -61,16 +61,29 @@ struct WinRtc {
     // 32768 Hz ticks into the current second.
     uint32_t sub = 0;
     uint64_t ticks = 0, watchdogs = 0;
-    // The next write of the seconds (0xd04, then 0xd00, as EKern's 0x5000d7fc writes them) is dropped. Set
-    // by the machine on a cold start: EPOC's cold start (EKern 0x50007664) always writes its default time,
-    // 10:10 on 1 Jan of the ROM's year, so dropping it keeps the time the RTC already has.
+    // EPOC's cold start (EKern 0x50007664) always sets its default time, 10:10:00 on 1 Jan of the ROM's year
+    // (the default locale adds no offset). With keepNextSet, set by the machine on a cold start, the first
+    // whole setting of the seconds (both halves, in either order) is dropped when it is such a time, so the RTC
+    // keeps the time it has. It is cleared by that setting or by the first standby, whichever comes first, so
+    // a setting after a cold start that never reached EKern's (one that switched off first) goes in.
     bool keepNextSet = false;
-    void reset(uint32_t start) { seconds = start; match = 0; sub = 0; ticks = watchdogs = 0; keepNextSet = false; }
+    // The halves written since keepNextSet was set (bit 0 0xd00, bit 1 0xd04) and the seconds before them.
+    uint8_t halvesSet = 0;
+    uint32_t keptSeconds = 0;
+    void reset(uint32_t start) {
+        seconds = start; match = 0; sub = 0; ticks = watchdogs = 0; keepNextSet = false; halvesSet = 0; keptSeconds = 0;
+    }
+    // A write of the low (0xd00) or high (0xd04) half of the seconds.
+    void setHalf(bool high, uint32_t v);
+    void endColdStart() { keepNextSet = false; halvesSet = 0; }
+    // 10:10:00 on 1 Jan of a year from 2000, in seconds from 2000.
+    static bool epocDefaultTime(uint32_t seconds);
     void advance(uint64_t n, WinIntc& intc);
     // 32768 Hz ticks to the next tick or second.
     uint64_t ticksToEvent() const { return 512 - (sub & 511); }
     template <class A> void state(A& a) {
-        a.Do32(seconds).Do32(match).Do32(sub).Do64(ticks).Do64(watchdogs).DoBool(keepNextSet).Require(sub < 32768, "rtc");
+        a.Do32(seconds).Do32(match).Do32(sub).Do64(ticks).Do64(watchdogs).DoBool(keepNextSet).Do8(halvesSet).Do32(keptSeconds);
+        a.Require(sub < 32768 && halvesSet < 3, "rtc");
     }
 };
 
