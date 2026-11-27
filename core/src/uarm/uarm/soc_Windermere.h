@@ -1,0 +1,184 @@
+#ifndef FROND_SOC_WINDERMERE_H
+#define FROND_SOC_WINDERMERE_H
+
+// The Windermere ASIC of the Psion Revo (and the 5mx): its register blocks at physical 0x80000000, which EPOC
+// reaches at virtual 0x58000000. Each block keeps its registers; Windermere::access answers an access by
+// offset and gives unknown for anything not modelled, so the machine can stop with the address. Time comes
+// in through advance() in each block's own clock: 512 kHz and 2 kHz for the timers, 32768 Hz for the RTC,
+// the 64 Hz tick and PWRSR's divider. Facts are from the M0 survey of the Revo ROM unless marked.
+
+#include <cstdint>
+#include <functional>
+
+namespace winIrq {
+// INTSR bits (MAME's Windermere layout; TINT 11, EINT2 6, EINT3 7 and RTC match 10 match EKern's use).
+enum : unsigned {
+    extFiq = 0, batteryLow = 1, watchdog = 2, mediaChange = 3, codec = 4, eint1 = 5, eint2 = 6, eint3 = 7,
+    tc1 = 8, tc2 = 9, rtcMatch = 10, tick = 11, uart1 = 12, uart2 = 13, lcd = 14, sspEnd = 15,
+};
+// Sources that go to FIQ, the rest to IRQ.
+constexpr uint32_t fiqMask = 0xf;
+constexpr uint32_t allMask = 0xffff;
+}
+
+enum class WinAccess : uint8_t { ok, unknown };
+
+struct WinIntc {
+    uint32_t raw = 0, enabled = 0;
+    void reset() { raw = enabled = 0; }
+    void raise(unsigned bit) { raw |= 1u << bit; }
+    void clear(unsigned bit) { raw &= ~(1u << bit); }
+    uint32_t status() const { return raw & enabled; }
+    bool irq() const { return status() & ~winIrq::fiqMask; }
+    bool fiq() const { return status() & winIrq::fiqMask; }
+};
+
+// TC1 or TC2: a 16-bit down counter. CTRL bit 7 enables it, bit 6 picks periodic (reload from LOAD at
+// underflow) over free running (wrap to 0xffff), bit 3 picks 512 kHz over 2 kHz (the standby wait runs
+// 0x19 counts with 0x88 and takes about 49 us). ASSUMPTION "Windermere timer underflow": the interrupt and
+// the reload come on the tick after the count reads 0, as on the ARM7100, and a LOAD write sets the count.
+struct WinTimer {
+    uint32_t load = 0, value = 0xffff, ctrl = 0;
+    void reset() { load = 0; value = 0xffff; ctrl = 0; }
+    bool enabled() const { return ctrl & 0x80; }
+    bool periodic() const { return ctrl & 0x40; }
+    bool fastClock() const { return ctrl & 0x08; }
+    // Ticks of its clock; returns the underflows in them.
+    uint64_t advance(uint64_t ticks);
+    // Ticks of its clock to the next underflow, UINT64_MAX while it's off.
+    uint64_t ticksToEvent() const { return enabled() ? uint64_t(value) + 1 : UINT64_MAX; }
+};
+
+// The 32768 Hz domain: the RTC's seconds and match, the 64 Hz tick (TINT) and PWRSR's divider. The watchdog
+// (WEINT, FIQ) fires when a tick comes while the last one is still pending; TEOI clears both.
+struct WinRtc {
+    uint32_t seconds = 0, match = 0;
+    // 32768 Hz ticks into the current second.
+    uint32_t sub = 0;
+    uint64_t ticks = 0, watchdogs = 0;
+    void reset(uint32_t start) { seconds = start; match = 0; sub = 0; }
+    void advance(uint64_t n, WinIntc& intc);
+    // 32768 Hz ticks to the next tick or second.
+    uint64_t ticksToEvent() const { return 512 - (sub & 511); }
+};
+
+// Ports A to E, each 8 bits. A, B and E drive the pins whose DDR bit is set; C and D drive those whose DDR
+// bit is clear (the sense is inverted there). A read gives the latch on driven pins and input on the rest.
+// KSCAN picks what drives the keyboard columns: 0 all high, 1 all low, 2 none, 8 + n column n alone.
+struct WinGpio {
+    enum Port : unsigned { a, b, c, d, e, count };
+    uint8_t data[count]{}, ddr[count]{}, input[count]{};
+    uint8_t kscan = 0, lcdmux = 0;
+    void reset() {
+        for (unsigned p = 0; p < count; ++p) data[p] = ddr[p] = 0;
+        kscan = lcdmux = 0;
+    }
+    uint8_t driven(Port p) const { return p == c || p == d ? uint8_t(~ddr[p]) : ddr[p]; }
+    uint8_t read(Port p) const { return uint8_t((data[p] & driven(p)) | (input[p] & ~driven(p))); }
+    // A pin's level as the board sees it: the latch where driven, else the board's input.
+    bool pin(Port p, unsigned bit) const { return (read(p) >> bit) & 1; }
+    bool output(Port p, unsigned bit) const { return (driven(p) >> bit) & 1; }
+};
+
+// A UART (0x600 UART1, the IrDA one; 0x700 UART2, the RS-232 dock and ECust's debug port). DR sends to the
+// sink; nothing comes in yet, so FLG reads receive FIFO empty, transmit FIFO empty and not busy. FLG bits
+// follow ECust's debug port: bit 4 receive empty, bit 5 transmit full; ASSUMPTION "Windermere UART FLG":
+// bit 3 busy and bit 7 transmit empty, as on the PrimeCell UART.
+struct WinUart {
+    uint32_t fcr = 0, br = 0, con = 0, intm = 0;
+    // UART1's 0x628, unknown (EKern ord90 writes 2): kept as written.
+    uint32_t extra = 0;
+    uint64_t sent = 0;
+    std::function<void(uint8_t)> sink;
+    void reset() { fcr = br = con = intm = extra = 0; }
+    static constexpr uint32_t flgIdle = 0x90;
+};
+
+// The SSP to the ADS7843-type ADC. SSCR0 bits 0-3 are the frame size less one, bit 7 the enable; SSSR bit 2
+// receive not empty, bit 3 busy. Each SSDR write gives one received frame at once. A frame's byte goes out
+// in SSDR bits 15-8 and comes back in bits 7-0 (EKern's ADC read, ord327 and ord461). ASSUMPTION "ADS7843
+// replies": after a command byte (bit 7 set, channel in bits 6-4) the next two frames give the 12-bit
+// result as busy, D11-D5, then D4-D0 in the top five bits, as on the ADS7843.
+struct WinSsp {
+    uint32_t sscr0 = 0, sscr1 = 0, sssr = 0;
+    uint8_t rx[16]{};
+    unsigned rxHead = 0, rxCount = 0;
+    uint16_t result = 0;
+    unsigned phase = 0;  // frames since the last command
+    uint64_t conversions = 0;
+    // The ADC's eight inputs, 12 bits each, set by the board.
+    uint16_t channel[8]{};
+    void reset() { sscr0 = sscr1 = sssr = 0; rxHead = rxCount = 0; phase = 0; result = 0; }
+    void write(uint32_t value);
+    uint32_t read();
+    uint32_t status() const { return (sssr & ~0xcu) | (rxCount ? 4u : 0u); }
+};
+
+// The codec (CODR, CONFG, COLFG, COEOI): kept as written, no sound yet (M10). ASSUMPTION "Windermere COLFG
+// idle": reads 0 while no samples move.
+struct WinCodec {
+    uint32_t confg = 0, lastSample = 0;
+    uint64_t samples = 0;
+    void reset() { confg = lastSample = 0; }
+};
+
+// The LCD controller's registers, kept as written until M3 scans them out. 0x214 and 0x21C are unknown
+// (EKern ord156 and ord157 read them); they keep what was written and start at 0.
+struct WinLcd {
+    uint32_t reg[12]{};  // 0x200 to 0x22c
+    void reset() { for (auto& r : reg) r = 0; }
+};
+
+// Memory configuration, power, pump and buzzer registers kept as written.
+struct WinPower {
+    uint32_t pwrcnt = 0;
+    uint32_t halts = 0, standbys = 0;
+    // PWRSR's flags outside the divider: ASSUMPTION "Windermere PWRSR flags": all 0 (battery power, no
+    // cold start flag) until M6 reads how EKern uses bit 7 and bits 14-15.
+    uint32_t flags = 0;
+    void reset() { pwrcnt = 0; }
+    // PWRCNT bit 2: CPU at 10 x the 3.6864 MHz crystal, else 5 x.
+    bool fastClock() const { return pwrcnt & 4; }
+};
+
+class Windermere {
+   public:
+    static constexpr uint32_t base = 0x80000000, size = 0x1000;
+    static constexpr uint32_t crystal = 3686400;
+
+    void reset(uint32_t rtcStart);
+    // One access at offset (0 to 0xfff) of size bytes. Byte and halfword reads give their part of the word;
+    // narrower writes only reach the byte-wide registers (GPIO, KSCAN, UART CON and the masks) and go in as
+    // the register's value. unknown leaves value alone.
+    WinAccess access(uint32_t offset, unsigned size, bool write, uint32_t& value);
+
+    uint32_t cpuHz() const { return crystal * (power.fastClock() ? 10 : 5); }
+    // Time in each clock domain; underflows and ticks raise their interrupts.
+    void advance(uint64_t ticks512k, uint64_t ticks2k, uint64_t ticks32k);
+
+    WinIntc intc;
+    WinTimer timers[2];
+    WinRtc rtc;
+    WinGpio gpio;
+    WinUart uarts[2];
+    WinSsp ssp;
+    WinCodec codec;
+    WinLcd lcd;
+    WinPower power;
+    uint32_t memcfg1 = 0, memcfg2 = 0, dramcfg = 0, pumpcon = 0, bzcont = 0;
+    // TEOI writes: the ticks EKern has taken.
+    uint64_t tickAcks = 0;
+
+    // A HALT or STBY write, for the machine to idle or stop at.
+    bool haltRequested = false, standbyRequested = false;
+    // After a write to a GPIO data, DDR or KSCAN register, for the board's pins.
+    std::function<void()> pinsChanged;
+    // Port A's inputs while KSCAN drives the columns, for the keyboard (M3); null reads no keys down.
+    std::function<uint8_t(uint8_t kscan)> keyboardRows;
+
+   private:
+    WinAccess gpioAccess(uint32_t word, bool write, uint32_t& value);
+    WinAccess uartAccess(unsigned n, uint32_t reg, bool write, uint32_t& value);
+};
+
+#endif

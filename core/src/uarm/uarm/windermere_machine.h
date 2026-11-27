@@ -1,0 +1,115 @@
+#ifndef FROND_WINDERMERE_MACHINE_H
+#define FROND_WINDERMERE_MACHINE_H
+
+// A Windermere machine (the Psion Revo) on the ARM710T interpreter with the ARM710T cost model, so guest time
+// is the CPU's clocks at the clock PWRCNT picks. Physical map: CS0 and CS1 ROM at 0 and 0x10000000, each
+// repeating through its 256 MiB; the Windermere registers at 0x80000000; DRAM at 0xc0000000 repeating
+// through its bank, with the other three banks (0xd0000000 up) empty for the bootstrap's sizing. Any other
+// access, and any Windermere register not modelled, stops the run with the address and pc.
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "memory_buffer.h"
+#include "revo_board.h"
+#include "revo_eeprom.h"
+#include "soc_Windermere.h"
+
+struct ArmCpu;
+struct ArmMem;
+
+enum class WinStop : uint8_t {
+    running,
+    budget,      // the clock budget ran out
+    refused,     // an access the machine doesn't model
+    idleNoWake,  // halted with no interrupt that can come
+    undefined,   // the CPU took the undefined instruction exception
+    standby,     // STBY written; standby and wake come in M6
+};
+
+struct WinStopInfo {
+    WinStop stop = WinStop::running;
+    uint32_t pc = 0, address = 0, value = 0;
+    uint8_t size = 0;
+    bool write = false;
+    std::string text;
+};
+
+class WindermereMachine {
+   public:
+    static constexpr uint32_t cpuid = 0x41807100;
+    static constexpr uint32_t dramBase = 0xc0000000, bankSize = 0x10000000;
+
+    // nullptr with the reason in error when the machine can't be made. fast picks the Fast engine, which runs
+    // the interpreter on the ARM710T until it has a JIT (M5).
+    static std::unique_ptr<WindermereMachine> create(const WindermereOptions& options, std::vector<uint8_t> rom,
+                                                     bool fast, std::string& error);
+    ~WindermereMachine();
+
+    // Power on: every block to its reset state, the CPU at 0 in SVC with the MMU off.
+    void start();
+    // Runs until the machine stops or about clocks more CPU clocks have passed, halted time included.
+    WinStop run(uint64_t clocks);
+    const WinStopInfo& stopInfo() const { return stopped; }
+    std::string stopText() const;
+
+    uint64_t cycles() const { return cycleCount; }
+    uint64_t idleCycles() const { return idleCount; }
+    uint64_t nanoseconds() const { return elapsedNs; }
+    uint32_t pc() const;
+    ArmCpu* cpu() { return cpuCore; }
+    bool halted() const { return halt; }
+    // Accesses to the empty DRAM banks (the bootstrap's sizing makes some).
+    uint64_t emptyBankAccesses = 0;
+
+    // Keeps the pc of the last n instructions, one instruction per step while on.
+    void keepHistory(size_t n) { history.assign(n, 0); historyNext = 0; }
+    std::vector<uint32_t> recentPcs() const;
+    // Called after each instruction while history is kept, with its pc.
+    std::function<void(uint32_t)> stepHook;
+
+    const uint8_t* dram() const { return ramBuffer; }
+    uint32_t dramBytes() const { return options.ramBytes; }
+
+    // Every register access: pc, physical address, size, write, value.
+    std::function<void(uint32_t, uint32_t, unsigned, bool, uint32_t)> mmioTrace;
+    // Bytes the UARTs send: 0 UART1, 1 UART2.
+    std::function<void(unsigned, uint8_t)> uartSink;
+
+    Windermere soc;
+    RevoEeprom eeprom;
+
+   private:
+    explicit WindermereMachine(const WindermereOptions& options);
+    static bool access(void* context, uint32_t address, uint_fast8_t size, bool write, void* data);
+    bool mmio(uint32_t offset, unsigned size, bool write, uint32_t& value);
+    bool refuse(uint32_t address, unsigned size, bool write, uint32_t value, const std::string& text);
+    static void undefinedTaken(void* context, uint32_t pc, uint32_t instr);
+    void pins();
+    void updateLines();
+    void catchUp();
+    void advance(uint64_t clocks);
+    uint64_t cyclesToEvent() const;
+    void step(uint64_t clocks);
+
+    WindermereOptions options;
+    WinStopInfo stopped;
+    std::vector<uint8_t> romImage;
+    ArmCpu* cpuCore = nullptr;
+    ArmMem* mem = nullptr;
+    uint8_t* ramBuffer = nullptr;
+    MemoryBuffer ramMemory{};
+    bool irqLine = false, fiqLine = false, halt = false;
+    bool undefinedPending = false;
+    uint32_t undefinedPc = 0, undefinedInstr = 0;
+    uint64_t cycleCount = 0, idleCount = 0, elapsedNs = 0, batchAdvanced = 0;
+    // Remainders of each clock domain in CPU clocks times the domain's rate.
+    uint64_t nsRest = 0, rest512k = 0, rest2k = 0, rest32k = 0;
+    std::vector<uint32_t> history;
+    size_t historyNext = 0;
+};
+
+#endif

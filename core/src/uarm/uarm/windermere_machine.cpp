@@ -1,0 +1,341 @@
+#include "windermere_machine.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "CPU.h"
+#include "RAM.h"
+#include "ROM.h"
+#include "mem.h"
+#include "pace_patch.h"
+#include "patch_dispatch.h"
+#include "system_state.h"
+#include "xscale_cost.h"
+
+namespace {
+    constexpr uint32_t cs1Base = 0x10000000, csSize = 0x10000000;
+    // Most clocks one interpreter call runs, so timers and interrupts are seen this often.
+    constexpr uint32_t batch = 256;
+    constexpr uint32_t hz512k = 512000, hz2k = 2000, hz32k = 32768;
+
+    uint64_t mulDiv(uint64_t a, uint64_t b, uint64_t c, uint64_t& rest) {
+        const __uint128_t total = __uint128_t(a) * b + rest;
+        rest = uint64_t(total % c);
+        return uint64_t(total / c);
+    }
+}
+
+std::unique_ptr<WindermereMachine> WindermereMachine::create(const WindermereOptions& options, std::vector<uint8_t> rom,
+                                                             bool fast, std::string& error) {
+    const uint32_t chip = options.romChipBytes;
+    if (!chip || (chip & (chip - 1)) || chip > csSize || rom.size() > 2 * uint64_t(chip) || rom.size() % 4 || rom.empty()) {
+        error = "the ROM must fit two chip selects of a power of two each";
+        return nullptr;
+    }
+    if (!options.ramBytes || (options.ramBytes & (options.ramBytes - 1)) || options.ramBytes > bankSize ||
+        options.ramBytes % MEMORY_BUFFER_GRANULARITY) {
+        error = "DRAM must be a power of two up to 256 MiB";
+        return nullptr;
+    }
+    if (!cpuSetFastEngine(fast)) {
+        error = "the engine could not be picked";
+        return nullptr;
+    }
+    std::unique_ptr<WindermereMachine> m(new WindermereMachine(options));
+    // Each chip select holds romChipBytes; a short image reads as 0xff past its end.
+    m->romImage.assign(2 * size_t(chip), 0xff);
+    std::memcpy(m->romImage.data(), rom.data(), rom.size());
+    m->mem = memInit();
+    // uARM has no teardown for the bus or CPU, which live as long as the process, as with the other machines.
+    // The bus has one ROM slot, so CS0 (the bootstrap and EKern) gets it and CS1 goes through access().
+    romInit(m->mem, 0, m->romImage.data(), chip);
+    if (!memoryBufferAllocate(&m->ramMemory, options.ramBytes)) {
+        error = "DRAM could not be allocated";
+        return nullptr;
+    }
+    m->ramBuffer = m->ramMemory.buffer;
+    ramSetNoFramebuffer(ramInit(m->mem, nullptr, dramBase, options.ramBytes, &m->ramMemory, true));
+    // CS1, the copies past the first in CS0 and the DRAM bank, everything between and the empty banks go
+    // through access(), which folds the copies and refuses the rest.
+    bool mapped = true;
+    if (chip < csSize) {
+        mapped &= memRegionAdd(m->mem, chip, csSize - chip, access, m.get());
+    }
+    mapped &= memRegionAdd(m->mem, cs1Base, csSize, access, m.get());
+    mapped &= memRegionAdd(m->mem, 2 * csSize, dramBase - 2 * csSize, access, m.get());
+    if (options.ramBytes < bankSize)
+        mapped &= memRegionAdd(m->mem, dramBase + options.ramBytes, bankSize - options.ramBytes, access, m.get());
+    // The bus's regions end below 4 GiB, so the last byte stays unmapped.
+    mapped &= memRegionAdd(m->mem, dramBase + bankSize, 0xffffffffu - (dramBase + bankSize), access, m.get());
+    if (!mapped) {
+        error = "the bus could not be mapped";
+        return nullptr;
+    }
+    auto* patches = initPatchDispatch();
+    m->cpuCore = cpuInit(0, m->mem, ARM_MEMORY_SYSTEM_MMU, false, false, -1, cpuid, 0, patches, new PacePatch{},
+                         createSystemState(), ArmCpuModel::arm710t);
+    if (!m->cpuCore) {
+        error = "the ARM710T could not be made";
+        return nullptr;
+    }
+    patchDispatchSetCpu(patches, m->cpuCore);
+    cpuSetCostModel(m->cpuCore, true, uint8_t(cost::Core::arm710t), true);
+    cpuSetUndefinedHook(m->cpuCore, undefinedTaken, m.get());
+    m->start();
+    return m;
+}
+
+WindermereMachine::WindermereMachine(const WindermereOptions& options) : options(options) {
+    for (unsigned n = 0; n < 2; ++n)
+        soc.uarts[n].sink = [this, n](uint8_t byte) { if (uartSink) uartSink(n, byte); };
+    for (unsigned c = 0; c < 8; ++c) soc.ssp.channel[c] = options.adc[c];
+    soc.pinsChanged = [this] { pins(); };
+    eeprom.load(options.eeprom);
+}
+
+WindermereMachine::~WindermereMachine() {
+    cpuDropJit(cpuCore);
+    if (ramMemory.buffer) memoryBufferRelease(&ramMemory);
+}
+
+void WindermereMachine::start() {
+    soc.reset(options.rtcStart);
+    for (unsigned p = 0; p < WinGpio::count; ++p) soc.gpio.input[p] = options.pinLevels[p];
+    eeprom.resetPins();
+    pins();
+    cpuReset(cpuCore, 0);
+    if (irqLine) cpuIrq(cpuCore, false, false);
+    if (fiqLine) cpuIrq(cpuCore, true, false);
+    irqLine = fiqLine = halt = false;
+    stopped = {};
+    undefinedPending = false;
+}
+
+uint32_t WindermereMachine::pc() const { return cpuGetRegisters(cpuCore)[15]; }
+
+std::vector<uint32_t> WindermereMachine::recentPcs() const {
+    std::vector<uint32_t> out;
+    for (size_t i = 0; i < history.size(); ++i) out.push_back(history[(historyNext + i) % history.size()]);
+    return out;
+}
+
+// An undefined instruction stops the run: EPOC's boot isn't known to use any on purpose.
+void WindermereMachine::undefinedTaken(void* context, uint32_t pc, uint32_t instr) {
+    auto& m = *static_cast<WindermereMachine*>(context);
+    if (m.undefinedPending) return;
+    m.undefinedPending = true;
+    m.undefinedPc = pc;
+    m.undefinedInstr = instr;
+}
+
+bool WindermereMachine::refuse(uint32_t address, unsigned size, bool write, uint32_t value, const std::string& text) {
+    if (stopped.stop == WinStop::running || stopped.stop == WinStop::budget) {
+        stopped.stop = WinStop::refused;
+        stopped.pc = cpuGetCurInstrPC(cpuCore);
+        stopped.address = address;
+        stopped.size = uint8_t(size);
+        stopped.write = write;
+        stopped.value = value;
+        stopped.text = text;
+    }
+    cpuSetSlowPath(cpuCore, SLOW_PATH_REASON_RESCHEDULE);
+    return false;
+}
+
+std::string WindermereMachine::stopText() const {
+    char line[256];
+    switch (stopped.stop) {
+        case WinStop::running: return "running";
+        case WinStop::budget: return "clock budget reached";
+        case WinStop::refused:
+            if (stopped.write)
+                std::snprintf(line, sizeof line, "refused %u-byte write of %08x at %08x, pc %08x: ", stopped.size,
+                              stopped.value, stopped.address, stopped.pc);
+            else
+                std::snprintf(line, sizeof line, "refused %u-byte read at %08x, pc %08x: ", stopped.size,
+                              stopped.address, stopped.pc);
+            return line + stopped.text;
+        case WinStop::idleNoWake: return "halted with no interrupt that can come";
+        case WinStop::undefined:
+            std::snprintf(line, sizeof line, "undefined instruction %08x at %08x (or a form the CPU doesn't model)",
+                          stopped.value, stopped.pc);
+            return line;
+        case WinStop::standby: return "STBY written (standby isn't modelled yet)";
+    }
+    return "?";
+}
+
+bool WindermereMachine::access(void* context, uint32_t address, uint_fast8_t size, bool write, void* data) {
+    auto& m = *static_cast<WindermereMachine*>(context);
+    const uint32_t chip = m.options.romChipBytes;
+    // ROM copies: each chip select repeats its chip.
+    if (address < 2 * csSize) {
+        const uint32_t at = (address >= cs1Base ? chip : 0) + (address & (chip - 1));
+        if (write) return m.refuse(address, size, write, 0, "write to ROM");
+        if ((address & (chip - 1)) + size > chip) return m.refuse(address, size, write, 0, "ROM access across a copy");
+        std::memcpy(data, m.romImage.data() + at, size);
+        return true;
+    }
+    // DRAM copies through the first bank.
+    if (address >= dramBase && address < dramBase + bankSize) {
+        const uint32_t at = address & (m.options.ramBytes - 1);
+        if (at + size > m.options.ramBytes) return m.refuse(address, size, write, 0, "DRAM access across a copy");
+        if (write) std::memcpy(m.ramBuffer + at, data, size);
+        else std::memcpy(data, m.ramBuffer + at, size);
+        return true;
+    }
+    // The empty banks: writes go nowhere, reads give 0. ASSUMPTION "Windermere empty DRAM bank": an empty
+    // bank reads 0, which fails the bootstrap's pattern test as any value but the written one would.
+    if (address >= dramBase + bankSize) {
+        ++m.emptyBankAccesses;
+        if (!write) std::memset(data, 0, size);
+        return true;
+    }
+    if (address >= Windermere::base && address < Windermere::base + Windermere::size) {
+        if (size != 1 && size != 2 && size != 4) return m.refuse(address, size, write, 0, "register access wider than a word");
+        if (address & (size - 1)) return m.refuse(address, size, write, 0, "unaligned register access");
+        uint32_t value = 0;
+        if (write) std::memcpy(&value, data, size);
+        if (!m.mmio(address - Windermere::base, size, write, value)) return false;
+        if (!write) std::memcpy(data, &value, size);
+        return true;
+    }
+    uint32_t value = 0;
+    if (write && size <= 4) std::memcpy(&value, data, size);
+    return m.refuse(address, size, write, value, "nothing is mapped here");
+}
+
+bool WindermereMachine::mmio(uint32_t offset, unsigned size, bool write, uint32_t& value) {
+    // The registers see the time at the instruction doing the access, and the batch ends after it, as the
+    // access may have moved the next event.
+    catchUp();
+    cpuSetSlowPath(cpuCore, SLOW_PATH_REASON_RESCHEDULE);
+    const uint32_t written = value;
+    if (soc.access(offset, size, write, value) != WinAccess::ok) {
+        char text[64];
+        std::snprintf(text, sizeof text, "Windermere register %03x isn't modelled", offset);
+        return refuse(Windermere::base + offset, size, write, written, text);
+    }
+    if (mmioTrace) mmioTrace(cpuGetCurInstrPC(cpuCore), Windermere::base + offset, size, write, value);
+    updateLines();
+    return true;
+}
+
+// The board's pins after a GPIO change: the EEPROM on PB0 (CS), PB1 (clock), PE2 (data in), PE3 (data out).
+void WindermereMachine::pins() {
+    const WinGpio& g = soc.gpio;
+    eeprom.pins(g.pin(WinGpio::b, 0), g.pin(WinGpio::b, 1), g.output(WinGpio::e, 2), g.pin(WinGpio::e, 2));
+    uint8_t& e = soc.gpio.input[WinGpio::e];
+    e = uint8_t((e & ~8u) | (eeprom.dataOut() ? 8u : 0u));
+}
+
+void WindermereMachine::updateLines() {
+    const bool irq = soc.intc.irq(), fiq = soc.intc.fiq();
+    if (irq != irqLine) { cpuIrq(cpuCore, false, irq); irqLine = irq; }
+    if (fiq != fiqLine) { cpuIrq(cpuCore, true, fiq); fiqLine = fiq; }
+}
+
+void WindermereMachine::catchUp() {
+    const uint64_t done = cpuCyclesInProgress(cpuCore);
+    if (done > batchAdvanced) {
+        advance(done - batchAdvanced);
+        batchAdvanced = done;
+    }
+}
+
+// Moves every clock domain on by clocks at the CPU clock as it is now.
+void WindermereMachine::advance(uint64_t clocks) {
+    const uint64_t hz = soc.cpuHz();
+    if (!clocks) return;
+    cycleCount += clocks;
+    const uint64_t ns = mulDiv(clocks, 1000000000, hz, nsRest);
+    elapsedNs += ns;
+    const uint64_t t512k = mulDiv(clocks, hz512k, hz, rest512k);
+    const uint64_t t2k = mulDiv(clocks, hz2k, hz, rest2k);
+    const uint64_t t32k = mulDiv(clocks, hz32k, hz, rest32k);
+    soc.advance(t512k, t2k, t32k);
+    eeprom.advance(ns);
+    updateLines();
+}
+
+// CPU clocks to the next timer underflow, tick or second, UINT64_MAX with none due.
+uint64_t WindermereMachine::cyclesToEvent() const {
+    const uint64_t hz = soc.cpuHz();
+    uint64_t best = UINT64_MAX;
+    auto consider = [&](uint64_t ticks, uint64_t domainHz, uint64_t rest) {
+        if (ticks == UINT64_MAX) return;
+        // Clocks c with (c * domainHz + rest) / hz >= ticks.
+        const __uint128_t need = __uint128_t(ticks) * hz;
+        const uint64_t c = need <= rest ? 1 : uint64_t((need - rest + domainHz - 1) / domainHz);
+        best = std::min(best, std::max<uint64_t>(c, 1));
+    };
+    for (const WinTimer& t : soc.timers) {
+        if (!t.enabled()) continue;
+        if (t.fastClock()) consider(t.ticksToEvent(), hz512k, rest512k);
+        else consider(t.ticksToEvent(), hz2k, rest2k);
+    }
+    consider(soc.rtc.ticksToEvent(), hz32k, rest32k);
+    return best;
+}
+
+void WindermereMachine::step(uint64_t clocks) {
+    batchAdvanced = 0;
+    const uint32_t ran = cpuCycleAnyKind(cpuCore, uint32_t(std::max<uint64_t>(clocks, 1)));
+    const uint64_t total = ran ? ran : 1;
+    advance(total - std::min(total, batchAdvanced));
+    batchAdvanced = 0;
+    if (undefinedPending && stopped.stop == WinStop::running) {
+        stopped.stop = WinStop::undefined;
+        stopped.pc = undefinedPc;
+        stopped.value = undefinedInstr;
+    }
+    undefinedPending = false;
+    if (soc.haltRequested) {
+        soc.haltRequested = false;
+        halt = true;
+    }
+    if (soc.standbyRequested && stopped.stop == WinStop::running) {
+        soc.standbyRequested = false;
+        stopped.stop = WinStop::standby;
+        stopped.pc = pc();
+    }
+}
+
+WinStop WindermereMachine::run(uint64_t clocks) {
+    if (stopped.stop == WinStop::budget) stopped.stop = WinStop::running;
+    if (stopped.stop != WinStop::running) return stopped.stop;
+    const uint64_t target = cycleCount + clocks;
+    while (stopped.stop == WinStop::running) {
+        if (cycleCount >= target) {
+            stopped.stop = WinStop::budget;
+            break;
+        }
+        // HALT: time goes on to the next event; any interrupt INTENS lets through ends it.
+        if (halt) {
+            if (soc.intc.status()) {
+                halt = false;
+                continue;
+            }
+            uint64_t skip = cyclesToEvent();
+            if (skip == UINT64_MAX) {
+                stopped.stop = WinStop::idleNoWake;
+                stopped.pc = pc();
+                break;
+            }
+            skip = std::min(skip, target - cycleCount);
+            idleCount += skip;
+            advance(skip);
+            continue;
+        }
+        const uint64_t n = history.empty() ? std::min<uint64_t>({batch, cyclesToEvent(), target - cycleCount}) : 1;
+        const uint32_t stepPc = pc();
+        if (!history.empty()) {
+            history[historyNext] = stepPc;
+            historyNext = (historyNext + 1) % history.size();
+        }
+        step(n);
+        if (!history.empty() && stepHook) stepHook(stepPc);
+    }
+    return stopped.stop;
+}

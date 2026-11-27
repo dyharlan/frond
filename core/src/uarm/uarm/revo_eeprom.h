@@ -1,0 +1,80 @@
+#ifndef FROND_REVO_EEPROM_H
+#define FROND_REVO_EEPROM_H
+
+// The Revo's 93C46-type serial EEPROM (64 words of 16 bits) and the contents Frond gives a new machine.
+// ECust bit-bangs it on PB0 (CS), PB1 (clock), PE2 (data in) and PE3 (data out) and reads all 64 words
+// MSB first. The 128 bytes must XOR to 0x42, else the getters that check it give 0 or -2.
+// ASSUMPTION "Revo EEPROM byte order": word n holds bytes 2n (low half) and 2n + 1 (high half).
+
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+#include "Microwire64x16.h"
+
+struct RevoEepromContents {
+    std::array<uint8_t, 128> bytes{};
+};
+
+namespace revoEeprom {
+constexpr uint8_t checksum = 0x42;
+// Byte 3 bits 0-2 give the RAM size as 0x2000 << n KiB (inferred from ECust's getter).
+// Bytes 0x28 to 0x37 hold the serial number: a length (15 at most) and the text XORed with "PSIONPSIONPSION".
+// Bytes 0x3a and 0x3b, low nibble: the locale, 0 UK, 2 US.
+// ASSUMPTION "Revo EEPROM checksum byte": byte 0x7f has no other use and takes up the XOR.
+inline RevoEepromContents make(uint32_t ramBytes, const std::string& serial, uint8_t locale) {
+    RevoEepromContents c;
+    unsigned n = 0;
+    while (n < 7 && (0x2000u << n) * 1024u < ramBytes) ++n;
+    c.bytes[3] = uint8_t(n);
+    static constexpr char key[] = "PSIONPSIONPSION";
+    const size_t len = serial.size() < 15 ? serial.size() : 15;
+    c.bytes[0x28] = uint8_t(len);
+    for (size_t i = 0; i < len; ++i) c.bytes[0x29 + i] = uint8_t(serial[i] ^ key[i]);
+    c.bytes[0x3a] = uint8_t(0xf0 | (locale & 0xf));
+    c.bytes[0x3b] = uint8_t(0xf0 | (locale & 0xf));
+    uint8_t x = 0;
+    for (size_t i = 0; i < 127; ++i) x ^= c.bytes[i];
+    c.bytes[0x7f] = uint8_t(x ^ checksum);
+    return c;
+}
+inline bool valid(const RevoEepromContents& c) {
+    uint8_t x = 0;
+    for (uint8_t b : c.bytes) x ^= b;
+    return x == checksum;
+}
+}
+
+// The chip on the board: Microwire64x16 with the contents loaded.
+class RevoEeprom {
+   public:
+    void load(const RevoEepromContents& c) {
+        Microwire64x16::State s = chip.Save();
+        for (unsigned w = 0; w < 64; ++w) s.words[w] = uint16_t(c.bytes[2 * w] | c.bytes[2 * w + 1] << 8);
+        chip.Load(s);
+    }
+    RevoEepromContents contents() const {
+        RevoEepromContents c;
+        const auto& s = chip.Save();
+        for (unsigned w = 0; w < 64; ++w) {
+            c.bytes[2 * w] = uint8_t(s.words[w]);
+            c.bytes[2 * w + 1] = uint8_t(s.words[w] >> 8);
+        }
+        return c;
+    }
+    // The pins as ECust drives them; data in only counts while PE2 is an output.
+    void pins(bool cs, bool clock, bool dataDriven, bool data) { chip.Pins(cs, clock, dataDriven, data); }
+    // PE3: the chip's output, high while it doesn't drive it (ASSUMPTION "Revo EEPROM DO pull-up").
+    bool dataOut() const {
+        const auto o = chip.DataOut();
+        return o.driven ? o.high : true;
+    }
+    void advance(uint64_t ns) { chip.Advance(ns); }
+    void resetPins() { chip.ResetPins(); }
+
+   private:
+    Microwire64x16 chip;
+};
+
+#endif

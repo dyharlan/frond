@@ -3447,6 +3447,29 @@ test-acx100: prepare
 test-rx1950-boot: $(OBJ_ROOT)/rx1950-boot
 	python3 tests/rx1950-boot.py $(OBJ_ROOT)/rx1950-boot
 
+# The Windermere machine (the Psion Revo): its blocks and the boot probe, which runs a Revo ROM to EKern's
+# scheduler ticks. Not in the core build yet (M4 adds the device); the tools take their own copies.
+WINDERMERE_SOURCES = core/src/uarm/uarm/soc_Windermere.cpp core/src/uarm/uarm/windermere_timers.cpp \
+	core/src/uarm/uarm/windermere_ssp.cpp
+WINDERMERE_HEADERS = core/src/uarm/uarm/soc_Windermere.h core/src/uarm/uarm/windermere_machine.h \
+	core/src/uarm/uarm/revo_board.h core/src/uarm/uarm/revo_eeprom.h core/src/uarm/uarm/Microwire64x16.h
+.PHONY: revo-boot-probe test-windermere-blocks
+revo-boot-probe: $(OBJ_ROOT)/revo-boot-probe
+$(OBJ_ROOT)/revo-boot-probe: out/frond tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp \
+		$(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' > $(OBJ_ROOT)/revo-core.rsp
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp $(WINDERMERE_SOURCES) \
+		@$(OBJ_ROOT)/revo-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
+
+# Each block's registers, timer underflows, the tick and its watchdog, the RTC, GPIO DDR sense, the ADC
+# replies and the EEPROM read through the pins.
+test: test-windermere-blocks
+test-windermere-blocks: prepare tests/windermere-blocks.cpp $(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm \
+		tests/windermere-blocks.cpp $(WINDERMERE_SOURCES) -o $(OBJ_ROOT)/test-windermere-blocks
+	$(OBJ_ROOT)/test-windermere-blocks
+
 .PHONY: test-linked-card-lock test-linked-card-lock-wine
 test-linked-card-lock:
 	bash tests/linked-card-lock.sh $(if $(filter windows,$(HOST_OS)),windows,linux)

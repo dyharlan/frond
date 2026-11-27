@@ -1,0 +1,220 @@
+// Boots a Psion Revo ROM on the Windermere machine and reports how far it gets.
+//
+//   revo-boot-probe --rom ROM.bin [--engine exact|fast] [--seconds S] [--ticks N] [--mmio-trace N]
+//                   [--trace FILE] [--history N] [--history-from S] [--break PC] [--digest] [--every N]
+//                   [--any-rom] [--peek VA]...
+//
+// The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
+// --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
+// default) a line gives the guest time, ticks raised and taken, the pc and the mode. --mmio-trace keeps the
+// first N register accesses, in FILE with --trace or on stdout. --history keeps the last N pcs for the stop
+// report, from guest time S with --history-from (it steps one instruction at a time while on); --break stops
+// when the pc reaches PC, with the history kept (64 pcs unless --history says). --digest prints the registers and hashes of DRAM and the block state, to compare engines. UART
+// output goes to stdout a line at a time. The last line says why the run stopped.
+
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "CPU.h"
+#include "revo_board.h"
+#include "windermere_machine.h"
+
+namespace {
+constexpr uint32_t ekernStart = 0x50003100, ekernEnd = 0x50003100 + 0x27b04;
+
+const char* modeName(uint32_t cpsr) {
+    switch (cpsr & 31) {
+        case 0x10: return "usr";
+        case 0x11: return "fiq";
+        case 0x12: return "irq";
+        case 0x13: return "svc";
+        case 0x17: return "abt";
+        case 0x1b: return "und";
+        case 0x1f: return "sys";
+    }
+    return "?";
+}
+
+uint64_t fnv(const void* data, size_t n, uint64_t h = 1469598103934665603ull) {
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+}
+
+int main(int argc, char** argv) {
+    std::string romPath, tracePath;
+    bool fast = false, digest = false, anyRom = false;
+    double seconds = 2;
+    uint64_t ticksWanted = 0, traceLimit = 0, every = 16;
+    size_t historyLength = 0;
+    double historyFrom = 0;
+    bool breakSet = false;
+    uint32_t breakPc = 0;
+    std::vector<uint32_t> peeks;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto next = [&]() -> const char* {
+            if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", a.c_str()); std::exit(2); }
+            return argv[++i];
+        };
+        if (a == "--rom") romPath = next();
+        else if (a == "--engine") {
+            const std::string e = next();
+            if (e != "exact" && e != "fast") { std::fprintf(stderr, "--engine is exact or fast\n"); return 2; }
+            fast = e == "fast";
+        } else if (a == "--seconds") seconds = std::strtod(next(), nullptr);
+        else if (a == "--ticks") ticksWanted = std::strtoull(next(), nullptr, 0);
+        else if (a == "--mmio-trace") traceLimit = std::strtoull(next(), nullptr, 0);
+        else if (a == "--trace") tracePath = next();
+        else if (a == "--history") historyLength = std::strtoull(next(), nullptr, 0);
+        else if (a == "--history-from") historyFrom = std::strtod(next(), nullptr);
+        else if (a == "--break") { breakPc = uint32_t(std::strtoul(next(), nullptr, 0)); breakSet = true; }
+        else if (a == "--every") every = std::strtoull(next(), nullptr, 0);
+        else if (a == "--digest") digest = true;
+        else if (a == "--any-rom") anyRom = true;
+        else if (a == "--peek") peeks.push_back(uint32_t(std::strtoul(next(), nullptr, 0)));
+        else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
+    }
+    if (romPath.empty()) { std::fprintf(stderr, "--rom ROM.bin is needed\n"); return 2; }
+    std::ifstream in(romPath, std::ios::binary);
+    std::vector<uint8_t> rom((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (rom.empty()) { std::fprintf(stderr, "%s: can't read it\n", romPath.c_str()); return 1; }
+    if (const std::string why = revoBoard::checkRom(rom); !why.empty() && !anyRom) {
+        std::fprintf(stderr, "%s: %s\n", romPath.c_str(), why.c_str());
+        return 1;
+    }
+
+    // A fixed RTC start, so runs repeat: 2026-01-01 00:00:00 as Unix seconds. ASSUMPTION "Revo RTC epoch":
+    // the RTC counts Unix seconds; M4 checks the clock EPOC shows.
+    WindermereOptions options = revoBoard::revo(1767225600u);
+    std::string error;
+    auto machine = WindermereMachine::create(options, rom, fast, error);
+    if (!machine) { std::fprintf(stderr, "machine: %s\n", error.c_str()); return 1; }
+    if (breakSet && !historyLength) historyLength = 64;
+    bool historyOn = false, hitBreak = false;
+    auto historyCheck = [&] {
+        if (historyOn || !historyLength || machine->nanoseconds() < uint64_t(historyFrom * 1e9)) return;
+        machine->keepHistory(historyLength);
+        historyOn = true;
+    };
+    historyCheck();
+
+    FILE* trace = stdout;
+    if (!tracePath.empty()) {
+        trace = std::fopen(tracePath.c_str(), "w");
+        if (!trace) { std::fprintf(stderr, "%s: can't write it\n", tracePath.c_str()); return 1; }
+    }
+    uint64_t traced = 0;
+    if (traceLimit) {
+        machine->mmioTrace = [&](uint32_t pc, uint32_t pa, unsigned size, bool write, uint32_t value) {
+            if (traced >= traceLimit) return;
+            ++traced;
+            std::fprintf(trace, "%.6f pc %08x %s%u %08x = %08x\n", machine->nanoseconds() / 1e9, pc, write ? "W" : "R",
+                         size, pa, value);
+        };
+    }
+    std::string lines[2];
+    machine->uartSink = [&](unsigned n, uint8_t byte) {
+        if (byte == '\n' || lines[n].size() > 200) {
+            std::printf("uart%u: %s\n", n + 1, lines[n].c_str());
+            lines[n].clear();
+        } else if (byte != '\r') {
+            lines[n] += char(byte);
+        }
+    };
+
+    const uint64_t limitNs = uint64_t(seconds * 1e9);
+    uint64_t reported = 0;
+    bool mmuSeen = false;
+    // A slice of 1/256 s at the fast clock, so ticks show up as they're taken.
+    const uint64_t slice = 36864000 / 256;
+    while (machine->nanoseconds() < limitNs && !hitBreak) {
+        historyCheck();
+        if (historyOn && breakSet) {
+            // One instruction at a time to the break.
+            WinStop stop = WinStop::budget;
+            for (uint64_t start = machine->cycles(); machine->cycles() - start < slice; ) {
+                stop = machine->run(1);
+                if (stop != WinStop::budget) break;
+                if (machine->pc() == breakPc) { hitBreak = true; break; }
+            }
+            if (stop != WinStop::budget) break;
+        } else if (machine->run(slice) != WinStop::budget) break;
+        const uint32_t pc = machine->pc();
+        if (!mmuSeen && pc >= 0x50000000 && pc < 0x51000000) {
+            mmuSeen = true;
+            std::printf("%.6f s: running from virtual ROM, pc %08x\n", machine->nanoseconds() / 1e9, pc);
+        }
+        const uint64_t acks = machine->soc.tickAcks;
+        if (every && acks / every != reported / every) {
+            const uint32_t cpsr = cpuGetRegExternal(machine->cpu(), ARM_REG_NUM_CPSR);
+            std::printf("%.6f s: ticks %" PRIu64 " raised, %" PRIu64 " taken, pc %08x%s %s, INTENS %04x%s\n",
+                        machine->nanoseconds() / 1e9, machine->soc.rtc.ticks, acks, pc,
+                        pc >= ekernStart && pc < ekernEnd ? " (EKern)" : "", modeName(cpsr), machine->soc.intc.enabled,
+                        machine->halted() ? " halted" : "");
+        }
+        reported = acks;
+        if (ticksWanted && acks >= ticksWanted) break;
+    }
+    for (unsigned n = 0; n < 2; ++n)
+        if (!lines[n].empty()) std::printf("uart%u: %s\n", n + 1, lines[n].c_str());
+
+    const uint32_t* r = cpuGetRegisters(machine->cpu());
+    const uint32_t cpsr = cpuGetRegExternal(machine->cpu(), ARM_REG_NUM_CPSR);
+    std::printf("time %.6f s, %" PRIu64 " clocks (%" PRIu64 " halted), CPU at %u Hz\n", machine->nanoseconds() / 1e9,
+                machine->cycles(), machine->idleCycles(), machine->soc.cpuHz());
+    std::printf("ticks %" PRIu64 " raised, %" PRIu64 " taken, %" PRIu64 " watchdog; HALT %u, INTENS %04x, INTSR raw %04x\n",
+                machine->soc.rtc.ticks, machine->soc.tickAcks, machine->soc.rtc.watchdogs, machine->soc.power.halts,
+                machine->soc.intc.enabled, machine->soc.intc.raw);
+    std::printf("TC1 ctrl %02x load %04x, TC2 ctrl %02x load %04x; RTC %08x; DRAMCFG %08x MEMCFG1 %08x; ADC %" PRIu64
+                " conversions; UART1 %" PRIu64 " bytes, UART2 %" PRIu64 "; empty bank accesses %" PRIu64 "\n",
+                machine->soc.timers[0].ctrl, machine->soc.timers[0].load, machine->soc.timers[1].ctrl,
+                machine->soc.timers[1].load, machine->soc.rtc.seconds, machine->soc.dramcfg, machine->soc.memcfg1,
+                machine->soc.ssp.conversions, machine->soc.uarts[0].sent, machine->soc.uarts[1].sent,
+                machine->emptyBankAccesses);
+    std::printf("regs:");
+    for (unsigned i = 0; i < 16; ++i) std::printf(" r%u=%08x", i, r[i]);
+    std::printf(" cpsr=%08x (%s)\n", cpsr, modeName(cpsr));
+    for (const uint32_t va : peeks) {
+        uint32_t word = 0;
+        if (cpuInspectRead(machine->cpu(), va, &word, 4)) std::printf("peek %08x: %08x\n", va, word);
+        else std::printf("peek %08x: not mapped\n", va);
+    }
+    if (digest) {
+        // FNV-1a over DRAM and the blocks' registers that hold state.
+        const Windermere& s = machine->soc;
+        std::vector<uint32_t> blocks = {s.intc.raw, s.intc.enabled, s.rtc.seconds, s.rtc.match, s.rtc.sub,
+                                        s.power.pwrcnt, s.memcfg1, s.memcfg2, s.dramcfg, s.pumpcon, s.bzcont};
+        for (const auto& t : s.timers) blocks.insert(blocks.end(), {t.load, t.value, t.ctrl});
+        for (unsigned p = 0; p < WinGpio::count; ++p) blocks.insert(blocks.end(), {s.gpio.data[p], s.gpio.ddr[p]});
+        for (uint32_t v : s.lcd.reg) blocks.push_back(v);
+        std::vector<uint32_t> regs(r, r + 16);
+        regs.push_back(cpsr);
+        std::printf("digest: clocks %" PRIu64 " idle %" PRIu64 " dram %016" PRIx64 " blocks %016" PRIx64 " regs %016" PRIx64 "\n",
+                    machine->cycles(), machine->idleCycles(), fnv(machine->dram(), machine->dramBytes()),
+                    fnv(blocks.data(), blocks.size() * 4), fnv(regs.data(), regs.size() * 4));
+    }
+    if (historyOn) {
+        std::printf("last pcs:");
+        for (const uint32_t pc : machine->recentPcs()) std::printf(" %08x", pc);
+        std::printf("\n");
+    }
+    const WinStop stop = machine->stopInfo().stop;
+    if (hitBreak) {
+        std::printf("stopped: break at %08x\n", breakPc);
+    } else if (stop == WinStop::running || stop == WinStop::budget) {
+        if (ticksWanted && machine->soc.tickAcks >= ticksWanted) std::printf("stopped: %" PRIu64 " ticks taken\n", machine->soc.tickAcks);
+        else std::printf("stopped: guest time limit\n");
+    } else {
+        std::printf("stopped: %s\n", machine->stopText().c_str());
+    }
+    if (trace != stdout) std::fclose(trace);
+    return stop == WinStop::running || stop == WinStop::budget ? 0 : 3;
+}
