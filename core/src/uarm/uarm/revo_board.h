@@ -27,8 +27,13 @@ struct WindermereOptions {
     // 1300 mV reference (1479) and channel 2 a battery at 3000 mV (3413), which boots to the desktop;
     // 2500 mV still switches off. M6 finds the real scale.
     uint16_t adc[8] = {0, 0, 3413, 0, 0, 0, 1479, 0};
-    // RTC seconds at power on.
+    // RTC seconds at power on, from 2000-01-01 00:00: EPOC keeps the RTC as seconds from that TTime (EKern's
+    // base at 0x80000c90, used by 0x5000c5e0 and 0x5000c628).
     uint32_t rtcStart = 0;
+    // EPOC's cold start always sets its default time (10:10 on 1 Jan of the ROM's year) over the RTC. Frond
+    // drops that one setting so a new or hard reset Revo keeps the RTC's time, as a Palm keeps its clock.
+    // Off, the guest's default time stands, as on the real Revo.
+    bool keepClockOnColdStart = true;
     RevoEepromContents eeprom = revoEeprom::make(8u << 20, "FROND0000000001", 0);
 };
 
@@ -134,6 +139,17 @@ inline uint8_t shade(uint8_t level, unsigned contrast) {
     double dark = floor + level / 15.0 * gain;
     if (dark > 1) dark = 1;
     return uint8_t(255 - int(dark * 255 + 0.5));
+}
+
+// Seconds from 2000-01-01 00:00 to a calendar date and time (proleptic Gregorian), as the RTC counts them;
+// negative before 2000.
+inline int64_t secondsFrom2000(int year, int month, int day, int hour, int minute, int second) {
+    const int64_t y = year - (month <= 2);
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const int64_t yoe = y - era * 400;
+    const int64_t doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+    const int64_t days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 730425;
+    return ((days * 24 + hour) * 60 + minute) * 60 + second;
 }
 
 inline WindermereOptions revo(uint32_t rtcStart) {

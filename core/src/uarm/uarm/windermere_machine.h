@@ -48,17 +48,20 @@ class WindermereMachine {
                                                      bool fast, std::string& error);
     ~WindermereMachine();
 
-    // Power on: every block to its reset state, the CPU at 0 in SVC with the MMU off.
-    void start();
-    // The reset button: as start() with DRAM and the RTC kept, so EPOC warm boots with C: as it was.
+    // Power on: every block to its reset state, the CPU at 0 in SVC with the MMU off, PWRSR's cold start
+    // flag set. With options.keepClockOnColdStart EPOC's first clock setting is dropped (WinRtc::keepNextSet).
+    void start() { boot(true); }
+    // The reset button: as start() with DRAM and the RTC kept and no cold start flag, so EPOC warm boots
+    // with C: as it was.
     void softReset();
-    // A cold start: DRAM cleared (C: goes with it), the RTC at rtcSeconds, then start().
+    // A cold start, as for all power taken away: DRAM cleared (C: goes with it), the RTC at rtcSeconds, then
+    // start().
     void hardReset(uint32_t rtcSeconds);
 
     // The whole machine between two run calls: CPU, its cost model, DRAM, the blocks, the EEPROM, the inputs
     // and the clocks. loadState checks all of it before taking any, so a refused state leaves this machine
     // as it was. The ROM and options aren't in it; a state only loads into a machine made with the same ones.
-    static constexpr uint32_t stateVersion = 1;
+    static constexpr uint32_t stateVersion = 2;
     bool saveState(std::vector<uint8_t>& out, std::string& why);
     bool loadState(const uint8_t* data, size_t size, std::string& why);
     // Moves the RTC on by seconds, as for a machine closed that long.
@@ -116,6 +119,7 @@ class WindermereMachine {
 
    private:
     explicit WindermereMachine(const WindermereOptions& options);
+    void boot(bool cold);
     static bool access(void* context, uint32_t address, uint_fast8_t size, bool write, void* data);
     bool mmio(uint32_t offset, unsigned size, bool write, uint32_t& value);
     bool refuse(uint32_t address, unsigned size, bool write, uint32_t value, const std::string& text);

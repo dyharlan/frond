@@ -113,8 +113,12 @@ WindermereMachine::~WindermereMachine() {
 }
 
 // Guest time and the clock counts carry on through a reset; they start at 0 with the machine.
-void WindermereMachine::start() {
+void WindermereMachine::boot(bool cold) {
     soc.reset(options.rtcStart);
+    if (cold) {
+        soc.power.flags |= WinPower::coldStart;
+        soc.rtc.keepNextSet = options.keepClockOnColdStart;
+    }
     for (unsigned p = 0; p < WinGpio::count; ++p) soc.gpio.input[p] = options.pinLevels[p];
     for (unsigned c = 0; c < 8; ++c) soc.ssp.channel[c] = options.adc[c];
     eeprom.resetPins();
@@ -137,7 +141,7 @@ void WindermereMachine::start() {
 
 void WindermereMachine::softReset() {
     const uint32_t seconds = soc.rtc.seconds, sub = soc.rtc.sub;
-    start();
+    boot(false);
     soc.rtc.seconds = seconds;
     soc.rtc.sub = sub;
 }

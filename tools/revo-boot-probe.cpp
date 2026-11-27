@@ -4,7 +4,8 @@
 //                   [--trace FILE] [--history N] [--history-from S] [--break PC] [--digest] [--every N]
 //                   [--any-rom] [--peek VA]... [--adc CH,VALUE]... [--screenshot PNG] [--shot T,PNG]...
 //                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
-//                   [--save STATE] [--load STATE] [--reset T,soft|hard]...
+//                   [--save STATE] [--load STATE] [--forward S] [--reset T,soft|hard]...
+//                   [--rtc SECONDS] [--guest-clock]
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
@@ -22,7 +23,10 @@
 // Esc is also the On key, which wakes the Revo from standby. --contrast adds N to the guest's contrast
 // setting, as the user's control would. --save writes the machine's state (saveState) when the run stops,
 // --load starts from one: the run carries on from the time it was saved, and all times stay from power on.
-// --reset presses the reset button (soft, DRAM and RTC kept) or cold starts (hard, DRAM cleared) at T.
+// --forward moves the RTC on by S seconds after the load, as the runner does for the time a session was
+// closed. --reset presses the reset button (soft, DRAM and RTC kept) or cold starts (hard, DRAM cleared, the
+// RTC kept) at T. --rtc sets the RTC at power on in seconds from 2000-01-01 (2026-01-01 00:00 by default);
+// --guest-clock lets EPOC's cold start set its own default time over it, as the real Revo does.
 
 #include <algorithm>
 #include <cinttypes>
@@ -109,6 +113,10 @@ int main(int argc, char** argv) {
     uint32_t breakPc = 0;
     std::vector<uint32_t> peeks;
     std::string screenshotPath, savePath, loadPath;
+    // 2026-01-01 00:00:00 in seconds from 2000-01-01, fixed so runs repeat.
+    uint32_t rtcStart = 820540800u;
+    uint64_t forwardSeconds = 0;
+    bool guestClock = false;
     std::vector<std::pair<unsigned, uint16_t>> adcSet;
     // Scripted input: each key press and tap gives a down and an up event.
     struct Input {
@@ -189,6 +197,9 @@ int main(int argc, char** argv) {
         }
         else if (a == "--save") savePath = next();
         else if (a == "--load") loadPath = next();
+        else if (a == "--forward") forwardSeconds = std::strtoull(next(), nullptr, 0);
+        else if (a == "--rtc") rtcStart = uint32_t(std::strtoul(next(), nullptr, 0));
+        else if (a == "--guest-clock") guestClock = true;
         else if (a == "--reset") {
             const std::string v = next();
             const size_t comma = v.find(',');
@@ -208,9 +219,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // A fixed RTC start, so runs repeat: 2026-01-01 00:00:00 as Unix seconds. ASSUMPTION "Revo RTC epoch":
-    // the RTC counts Unix seconds; M4 checks the clock EPOC shows.
-    WindermereOptions options = revoBoard::revo(1767225600u);
+    WindermereOptions options = revoBoard::revo(rtcStart);
+    options.keepClockOnColdStart = !guestClock;
     for (const auto& [ch, v] : adcSet) options.adc[ch] = v;
     std::string error;
     auto machine = WindermereMachine::create(options, rom, fast, error);
@@ -226,6 +236,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::printf("%.6f s: state loaded from %s\n", machine->nanoseconds() / 1e9, loadPath.c_str());
+        if (forwardSeconds) machine->forwardClock(forwardSeconds);
     }
     if (breakSet && !historyLength) historyLength = 64;
     bool historyOn = false, hitBreak = false;

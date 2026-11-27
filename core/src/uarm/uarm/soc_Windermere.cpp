@@ -116,12 +116,13 @@ WinAccess Windermere::access(uint32_t offset, unsigned size, bool write, uint32_
                 break;
             case 0xc40: rw(bzcont); break;
             case 0xd00:
-                if (write) rtc.seconds = (rtc.seconds & 0xffff0000u) | (v & 0xffff);
+                if (write && rtc.keepNextSet) rtc.keepNextSet = false;
+                else if (write) rtc.seconds = (rtc.seconds & 0xffff0000u) | (v & 0xffff);
                 else v = rtc.seconds & 0xffff;
                 break;
             case 0xd04:
-                if (write) rtc.seconds = (rtc.seconds & 0xffff) | (v << 16);
-                else v = rtc.seconds >> 16;
+                if (write && !rtc.keepNextSet) rtc.seconds = (rtc.seconds & 0xffff) | (v << 16);
+                else if (!write) v = rtc.seconds >> 16;
                 break;
             case 0xd08:
                 if (write) rtc.match = (rtc.match & 0xffff0000u) | (v & 0xffff);

@@ -225,6 +225,14 @@ void testStandby() {
     const uint64_t ticks = m->soc.rtc.ticks;
     assert(m->run(36864000 / 8) == WinStop::budget && m->inStandby() && m->soc.rtc.ticks > ticks);
     assert(cpuGetRegisters(m->cpu())[2] == 0);
+    // Another key doesn't: the keyboard has no interrupt (EKeyb polls) and only Esc drives the wake-up pin.
+    const auto* enter = revoBoard::findKey("enter");
+    assert(enter && !(enter->column == revoBoard::onColumn && enter->row == revoBoard::onRow));
+    m->setKey(enter->column, enter->row, true);
+    assert(m->run(368640) == WinStop::budget && m->inStandby());
+    assert(cpuGetRegisters(m->cpu())[2] == 0 && !(m->soc.power.flags & Windermere::wuon));
+    assert(!(m->soc.intc.raw & (1u << winIrq::eint2)));
+    m->setKey(enter->column, enter->row, false);
     // On does; the CPU goes on after the STBY write (and takes no interrupt, as IRQs are off after reset).
     m->setKey(revoBoard::onColumn, revoBoard::onRow, true);
     assert(m->run(36864) == WinStop::budget && !m->inStandby());
@@ -245,6 +253,49 @@ void testMaskedWake() {
     wr(*m, 0x508, (1u << winIrq::eint2) | (1u << winIrq::eint3));
     assert(m->run(36864) == WinStop::budget && !m->inStandby());
     assert(cpuGetRegisters(m->cpu())[2] == 1);
+}
+
+// The clock on a cold start: PWRSR's cold start flag is set at power on and on a hard reset, not on a soft
+// one, and STFCLR clears it. The first setting of the seconds after a cold start (EPOC's default time) is
+// dropped, later ones go in; a soft reset keeps the RTC and drops nothing; a hard reset keeps the RTC too.
+void testColdStartClock() {
+    auto setRtc = [](WindermereMachine& m, uint32_t s) { wr(m, 0xd04, s >> 16); wr(m, 0xd00, s & 0xffff); };
+    auto rtc = [](WindermereMachine& m) { return rd(m, 0xd00) | rd(m, 0xd04) << 16; };
+    WindermereOptions o = revoBoard::revo(849106553);
+    std::string error;
+    auto m = WindermereMachine::create(o, std::vector<uint8_t>{0xfe, 0xff, 0xff, 0xea}, false, error);
+    assert(m);
+    assert(rd(*m, 0x400) & WinPower::coldStart);
+    wr(*m, 0x41c, 0);
+    assert(!(rd(*m, 0x400) & WinPower::coldStart));
+    setRtc(*m, 36600);
+    assert(rtc(*m) == 849106553);
+    setRtc(*m, 900000000);
+    assert(rtc(*m) == 900000000);
+
+    m->softReset();
+    assert(!(rd(*m, 0x400) & WinPower::coldStart) && rtc(*m) == 900000000);
+    setRtc(*m, 900000100);
+    assert(rtc(*m) == 900000100);
+
+    m->hardReset(m->soc.rtc.seconds);
+    assert((rd(*m, 0x400) & WinPower::coldStart) && rtc(*m) == 900000100);
+    setRtc(*m, 36600);
+    assert(rtc(*m) == 900000100);
+
+    // Off, EPOC's own setting goes in, as on the real Revo.
+    o.keepClockOnColdStart = false;
+    auto real = WindermereMachine::create(o, std::vector<uint8_t>{0xfe, 0xff, 0xff, 0xea}, false, error);
+    assert(real);
+    setRtc(*real, 36600);
+    assert(rtc(*real) == 36600);
+
+    // The runner's host time: seconds from 2000-01-01.
+    assert(revoBoard::secondsFrom2000(2000, 1, 1, 0, 0, 0) == 0);
+    assert(revoBoard::secondsFrom2000(2000, 1, 1, 10, 10, 0) == 36600);
+    assert(revoBoard::secondsFrom2000(2000, 3, 1, 0, 0, 0) == 60 * 86400);
+    assert(revoBoard::secondsFrom2000(2026, 11, 27, 14, 55, 53) == 849106553);
+    assert(revoBoard::secondsFrom2000(1999, 12, 31, 23, 59, 59) == -1);
 }
 
 // Across a reset: On held is the pin's level only (no WUON, no EINT2), the --adc levels come back on the
@@ -333,6 +384,7 @@ int main() {
     testStandby();
     testMaskedWake();
     testReset();
+    testColdStartClock();
     testState();
     std::puts("windermere-machine: ok");
     return 0;

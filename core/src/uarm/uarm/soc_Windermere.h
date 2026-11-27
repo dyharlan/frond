@@ -61,12 +61,16 @@ struct WinRtc {
     // 32768 Hz ticks into the current second.
     uint32_t sub = 0;
     uint64_t ticks = 0, watchdogs = 0;
-    void reset(uint32_t start) { seconds = start; match = 0; sub = 0; ticks = watchdogs = 0; }
+    // The next write of the seconds (0xd04, then 0xd00, as EKern's 0x5000d7fc writes them) is dropped. Set
+    // by the machine on a cold start: EPOC's cold start (EKern 0x50007664) always writes its default time,
+    // 10:10 on 1 Jan of the ROM's year, so dropping it keeps the time the RTC already has.
+    bool keepNextSet = false;
+    void reset(uint32_t start) { seconds = start; match = 0; sub = 0; ticks = watchdogs = 0; keepNextSet = false; }
     void advance(uint64_t n, WinIntc& intc);
     // 32768 Hz ticks to the next tick or second.
     uint64_t ticksToEvent() const { return 512 - (sub & 511); }
     template <class A> void state(A& a) {
-        a.Do32(seconds).Do32(match).Do32(sub).Do64(ticks).Do64(watchdogs).Require(sub < 32768, "rtc");
+        a.Do32(seconds).Do32(match).Do32(sub).Do64(ticks).Do64(watchdogs).DoBool(keepNextSet).Require(sub < 32768, "rtc");
     }
 };
 
@@ -173,11 +177,14 @@ bool winLcdDecode(const WinLcd& lcd, const std::function<bool(uint32_t, void*, s
 struct WinPower {
     uint32_t pwrcnt = 0;
     uint32_t halts = 0, standbys = 0;
-    // PWRSR's flags outside the divider: ASSUMPTION "Windermere PWRSR flags": all 0 (battery power, no
-    // cold start flag) until M6 reads how EKern uses bit 7 and bits 14-15. Bit 9 (WUON) latches a press of
+    // PWRSR's flags outside the divider. EKern's startup reason (0x5000d10c) reads bit 13 as a cold start
+    // (power on), bit 12 as a power fail and bit 11 as a warm start; with none it's the reset button. It clears
+    // them with STFCLR after. The machine sets coldStart at power on and on a hard reset. ASSUMPTION
+    // "Windermere PWRSR flags": no DC (bit 7) and bits 14-15 at 0 until M6. Bit 9 (WUON) latches a press of
     // the wake-up pin, bit 8 (WUDR) reads the pin; EKern's standby loop (0x5000e2c4) reads both after an
     // EINT2 wake and only wakes for good with WUON set. ASSUMPTION "Windermere WUON and WUDR": the
     // ARM7100 family's SYSFLG layout, WUON cleared by STFCLR.
+    static constexpr uint32_t coldStart = 0x2000;
     uint32_t flags = 0;
     bool wakeLevel = false;
     void reset() { pwrcnt = 0; halts = standbys = 0; flags = 0; wakeLevel = false; }
