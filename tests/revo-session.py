@@ -2,17 +2,19 @@
 """Psion Revo saved state on the real ROM, through revo-boot-probe.
 
 A Jotter note is typed on C: and the state saved; a fresh process loads it, closes Jotter and opens it again.
-The loaded run must end on the same digest and screen as the run that went on without saving, and the note
-must be there (a hard reset's empty Jotter looks different). A state cut short is refused (other ROMs' states
-are refused in tests/windermere-machine.cpp).
+The loaded run must end on the same digest and screen as the run that went on without saving. With the same
+input around a reset, the note's line in Jotter's entry list is still there after a soft reset and gone after
+a hard one. A state cut short is refused (other ROMs' states are refused in tests/windermere-machine.cpp).
 REVO_ROM is the 1.06 (390) image; without it the test is skipped (exit 77). Evidence goes in REVO_EVIDENCE,
 a new folder, or a temporary one under build/.
 """
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = Path(os.environ.get('FROND_OBJ') or ROOT / 'build/out') / 'revo-boot-probe'
@@ -28,6 +30,31 @@ def probe(*args):
     result = subprocess.run([str(PROBE), '--rom', os.environ['REVO_ROM'], '--every', '0', *args],
                             capture_output=True, text=True, timeout=900)
     return result.returncode, result.stdout + result.stderr
+
+
+# Jotter's entry list, top line: the note's title ("hello frond") or nothing.
+ENTRY = (278, 2, 424, 20)
+
+
+def grey_png(path):
+    """Width, height and rows of the probe's 8-bit grey PNGs (filter 0 on every row)."""
+    data = Path(path).read_bytes()
+    at, packed, width, height = 8, b'', 0, 0
+    while at < len(data):
+        size, kind = struct.unpack('>I4s', data[at:at + 8])
+        body = data[at + 8:at + 8 + size]
+        if kind == b'IHDR':
+            width, height = struct.unpack('>II', body[:8])
+        elif kind == b'IDAT':
+            packed += body
+        at += 12 + size
+    raw = zlib.decompress(packed)
+    return [raw[y * (width + 1) + 1:(y + 1) * (width + 1)] for y in range(height)]
+
+
+def crop(path, box):
+    left, top, right, bottom = box
+    return [row[left:right] for row in grey_png(path)[top:bottom]]
 
 
 def digest(output):
@@ -57,12 +84,16 @@ def main():
     assert digest(loaded) == digest(straight), (digest(loaded), digest(straight))
     assert (evidence / 'loaded.png').read_bytes() == (evidence / 'straight.png').read_bytes()
 
-    # The same reopen after a hard reset finds Jotter empty.
-    code, wiped = probe('--load', str(state), *CLOSE, '--reset', '46,hard', '--tap', '80,380,195',
-                        '--seconds', '86', '--screenshot', str(evidence / 'wiped.png'))
-    (evidence / 'wiped.log').write_text(wiped)
-    assert code == 0, wiped
-    assert (evidence / 'wiped.png').read_bytes() != (evidence / 'loaded.png').read_bytes()
+    # The note's line in the entry list, as the loaded run shows it.
+    note = crop(evidence / 'loaded.png', ENTRY)
+    assert any(any(p != note[0][0] for p in row) for row in note), 'no note line in loaded.png'
+    # The same reopen after a soft reset (C: kept) shows that line, after a hard reset (C: cleared) not.
+    for kind, kept in (('soft', True), ('hard', False)):
+        code, output = probe('--load', str(state), *CLOSE, '--reset', f'46,{kind}', '--tap', '80,380,195',
+                             '--seconds', '86', '--screenshot', str(evidence / f'{kind}.png'))
+        (evidence / f'{kind}.log').write_text(output)
+        assert code == 0 and f'{kind} reset' in output, output
+        assert (crop(evidence / f'{kind}.png', ENTRY) == note) == kept, f'{kind} reset: note line {"lost" if kept else "kept"}'
 
     # A state cut short is refused.
     data = state.read_bytes()
