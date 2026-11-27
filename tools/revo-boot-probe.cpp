@@ -98,6 +98,16 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> peeks;
     std::string screenshotPath;
     std::vector<std::pair<unsigned, uint16_t>> adcSet;
+    // Scripted input: each key press and tap gives a down and an up event.
+    struct Input {
+        double at;
+        bool pen, down;
+        unsigned column, row;
+        int x, y;
+        std::string what;
+    };
+    std::vector<Input> inputs;
+    int userContrast = 0;
     struct Shot { double at; std::string path; };
     std::vector<Shot> shots;
     for (int i = 1; i < argc; ++i) {
@@ -128,6 +138,34 @@ int main(int argc, char** argv) {
             if (ch > 7 || comma == std::string::npos) { std::fprintf(stderr, "--adc CH,VALUE with CH 0 to 7\n"); return 2; }
             adcSet.push_back({ch, uint16_t(std::strtoul(v.c_str() + comma + 1, nullptr, 0) & 0xfff)});
         }
+        else if (a == "--key") {
+            // T,NAME[,MS], NAME from revoBoard::revoKeys or COLUMN:ROW.
+            const std::string v = next();
+            const size_t c1 = v.find(','), c2 = v.find(',', c1 == std::string::npos ? c1 : c1 + 1);
+            if (c1 == std::string::npos) { std::fprintf(stderr, "--key T,NAME[,MS]\n"); return 2; }
+            const double at = std::strtod(v.c_str(), nullptr);
+            const std::string name = v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
+            const double ms = c2 == std::string::npos ? 100 : std::strtod(v.c_str() + c2 + 1, nullptr);
+            unsigned column = 0, row = 0;
+            if (const revoBoard::RevoKey* k = revoBoard::findKey(name)) {
+                column = k->column;
+                row = k->row;
+            } else if (std::sscanf(name.c_str(), "%u:%u", &column, &row) != 2 || column > 7 || row > 6) {
+                std::fprintf(stderr, "--key: unknown key %s\n", name.c_str());
+                return 2;
+            }
+            inputs.push_back({at, false, true, column, row, 0, 0, "key " + name});
+            inputs.push_back({at + ms / 1000, false, false, column, row, 0, 0, "key " + name});
+        } else if (a == "--tap") {
+            // T,X,Y[,MS] in LCD pixels.
+            const std::string v = next();
+            double at = 0, ms = 100;
+            int x = 0, y = 0;
+            if (std::sscanf(v.c_str(), "%lf,%d,%d,%lf", &at, &x, &y, &ms) < 3) { std::fprintf(stderr, "--tap T,X,Y[,MS]\n"); return 2; }
+            const std::string what = "tap " + std::to_string(x) + "," + std::to_string(y);
+            inputs.push_back({at, true, true, 0, 0, x, y, what});
+            inputs.push_back({at + ms / 1000, true, false, 0, 0, x, y, what});
+        } else if (a == "--contrast") userContrast = int(std::strtol(next(), nullptr, 0));
         else if (a == "--screenshot") screenshotPath = next();
         else if (a == "--shot") {
             const std::string v = next();
@@ -154,6 +192,7 @@ int main(int argc, char** argv) {
     std::string error;
     auto machine = WindermereMachine::create(options, rom, fast, error);
     if (!machine) { std::fprintf(stderr, "machine: %s\n", error.c_str()); return 1; }
+    machine->userContrast = userContrast;
     if (breakSet && !historyLength) historyLength = 64;
     bool historyOn = false, hitBreak = false;
     auto historyCheck = [&] {
@@ -189,25 +228,47 @@ int main(int argc, char** argv) {
 
     auto shoot = [&](const std::string& path) {
         WinFrame frame;
-        if (!machine->screen(frame)) {
+        std::vector<uint8_t> grey;
+        unsigned w = 0, h = 0;
+        if (!machine->screen(frame) || !machine->screenGrey(grey, w, h)) {
             std::printf("%.6f s: no screen to save for %s (DBAR1 %08x)\n", machine->nanoseconds() / 1e9, path.c_str(),
                         machine->soc.lcd.frame());
             return;
         }
-        std::vector<uint8_t> grey(frame.level.size());
-        for (size_t i = 0; i < grey.size(); ++i) grey[i] = uint8_t(255 - frame.level[i] * 17);
-        if (!writePng(path, frame.width, frame.height, grey)) {
+        if (!writePng(path, w, h, grey)) {
             std::fprintf(stderr, "%s: can't write it\n", path.c_str());
             return;
         }
-        std::printf("%.6f s: screen %ux%u at %u bpp%s saved to %s\n", machine->nanoseconds() / 1e9, frame.width,
-                    frame.height, frame.bpp, machine->soc.lcd.on() ? "" : " (panel off)", path.c_str());
+        std::printf("%.6f s: screen %ux%u at %u bpp, contrast %u%s saved to %s\n", machine->nanoseconds() / 1e9, w, h,
+                    frame.bpp, machine->contrast(), machine->soc.lcd.on() ? "" : " (panel off)", path.c_str());
     };
     size_t nextShot = 0;
     std::sort(shots.begin(), shots.end(), [](const Shot& x, const Shot& y) { return x.at < y.at; });
     auto shotsDue = [&] {
         while (nextShot < shots.size() && machine->nanoseconds() >= uint64_t(shots[nextShot].at * 1e9))
             shoot(shots[nextShot++].path);
+    };
+
+    std::stable_sort(inputs.begin(), inputs.end(), [](const Input& x, const Input& y) { return x.at < y.at; });
+    size_t nextInput = 0;
+    auto inputsDue = [&] {
+        while (nextInput < inputs.size() && machine->nanoseconds() >= uint64_t(inputs[nextInput].at * 1e9)) {
+            const Input& in = inputs[nextInput++];
+            if (in.pen) machine->setPen(in.down, in.x, in.y);
+            else machine->setKey(in.column, in.row, in.down);
+            std::printf("%.6f s: %s %s%s\n", machine->nanoseconds() / 1e9, in.what.c_str(), in.down ? "down" : "up",
+                        machine->inStandby() ? " (in standby)" : "");
+        }
+    };
+    // CPU clocks to the next input or shot, at least 1.
+    auto clocksToNext = [&](uint64_t most) {
+        uint64_t next = UINT64_MAX;
+        if (nextInput < inputs.size()) next = uint64_t(inputs[nextInput].at * 1e9);
+        if (nextShot < shots.size()) next = std::min(next, uint64_t(shots[nextShot].at * 1e9));
+        if (next == UINT64_MAX) return most;
+        const uint64_t now = machine->nanoseconds();
+        if (next <= now) return uint64_t(1);
+        return std::max<uint64_t>(1, std::min<uint64_t>(most, (next - now) * machine->soc.cpuHz() / 1000000000 + 1));
     };
 
     const uint64_t limitNs = uint64_t(seconds * 1e9);
@@ -217,6 +278,7 @@ int main(int argc, char** argv) {
     const uint64_t slice = 36864000 / 256;
     while (machine->nanoseconds() < limitNs && !hitBreak) {
         historyCheck();
+        inputsDue();
         if (historyOn && breakSet) {
             // One instruction at a time to the break.
             WinStop stop = WinStop::budget;
@@ -226,7 +288,7 @@ int main(int argc, char** argv) {
                 if (machine->pc() == breakPc) { hitBreak = true; break; }
             }
             if (stop != WinStop::budget) break;
-        } else if (machine->run(slice) != WinStop::budget) break;
+        } else if (machine->run(clocksToNext(slice)) != WinStop::budget) break;
         shotsDue();
         const uint32_t pc = machine->pc();
         if (!mmuSeen && pc >= 0x50000000 && pc < 0x51000000) {
@@ -239,7 +301,7 @@ int main(int argc, char** argv) {
             std::printf("%.6f s: ticks %" PRIu64 " raised, %" PRIu64 " taken, pc %08x%s %s, INTENS %04x%s\n",
                         machine->nanoseconds() / 1e9, machine->soc.rtc.ticks, acks, pc,
                         pc >= ekernStart && pc < ekernEnd ? " (EKern)" : "", modeName(cpsr), machine->soc.intc.enabled,
-                        machine->halted() ? " halted" : "");
+                        machine->inStandby() ? " standby" : machine->halted() ? " halted" : "");
         }
         reported = acks;
         if (ticksWanted && acks >= ticksWanted) break;

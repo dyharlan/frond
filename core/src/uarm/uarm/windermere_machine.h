@@ -27,7 +27,6 @@ enum class WinStop : uint8_t {
     refused,     // an access the machine doesn't model
     idleNoWake,  // halted with no interrupt that can come
     undefined,   // the CPU took the undefined instruction exception
-    standby,     // STBY written; standby and wake come in M6
 };
 
 struct WinStopInfo {
@@ -62,6 +61,19 @@ class WindermereMachine {
     uint32_t pc() const;
     ArmCpu* cpu() { return cpuCore; }
     bool halted() const { return halt; }
+    // In standby after a STBY write: the CPU waits like HALT for an interrupt INTENS lets through.
+    bool inStandby() const { return standby; }
+
+    // Inputs. A key at its matrix spot (revoKeys); Esc also drives the wake-up pin (the On key).
+    void setKey(unsigned column, unsigned row, bool down);
+    bool keyDown(unsigned column, unsigned row) const { return column < 8 && row < 7 && (matrix[column] >> row) & 1; }
+    // The pen on the panel at LCD pixel x, y (outside the LCD for the panel around it): EINT3 follows it
+    // and the touch channels read the point (revoBoard::touchReading).
+    void setPen(bool down, int x = 0, int y = 0);
+    bool penDown() const { return pen; }
+    // Screen contrast, 0 to 31: the guest's setting plus the user's offset, clamped.
+    unsigned contrast() const;
+    int userContrast = 0;
     // Accesses to the empty DRAM banks (the bootstrap's sizing makes some).
     uint64_t emptyBankAccesses = 0;
 
@@ -74,8 +86,11 @@ class WindermereMachine {
     const uint8_t* dram() const { return ramBuffer; }
     // Reads physical DRAM (the first bank and its copies); false outside it.
     bool readDram(uint32_t address, void* data, size_t n) const;
+    bool writeDram(uint32_t address, const void* data, size_t n);
     // The frame the LCD shows now (winLcdDecode); false if DBAR1 isn't in DRAM or the depth isn't known.
     bool screen(WinFrame& out) const;
+    // The frame as greys at contrast() (revoBoard::shade), width x height bytes.
+    bool screenGrey(std::vector<uint8_t>& grey, unsigned& width, unsigned& height) const;
     uint32_t dramBytes() const { return options.ramBytes; }
 
     // Every register access: pc, physical address, size, write, value.
@@ -106,7 +121,9 @@ class WindermereMachine {
     ArmMem* mem = nullptr;
     uint8_t* ramBuffer = nullptr;
     MemoryBuffer ramMemory{};
-    bool irqLine = false, fiqLine = false, halt = false;
+    bool irqLine = false, fiqLine = false, halt = false, standby = false, pen = false;
+    uint8_t matrix[8]{};
+    uint8_t keyboardRows(uint8_t kscan) const;
     bool undefinedPending = false;
     uint32_t undefinedPc = 0, undefinedInstr = 0;
     uint64_t cycleCount = 0, idleCount = 0, elapsedNs = 0, batchAdvanced = 0;

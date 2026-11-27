@@ -98,6 +98,7 @@ WindermereMachine::WindermereMachine(const WindermereOptions& options) : options
         soc.uarts[n].sink = [this, n](uint8_t byte) { if (uartSink) uartSink(n, byte); };
     for (unsigned c = 0; c < 8; ++c) soc.ssp.channel[c] = options.adc[c];
     soc.pinsChanged = [this] { pins(); };
+    soc.keyboardRows = [this](uint8_t kscan) { return keyboardRows(kscan); };
     eeprom.load(options.eeprom);
 }
 
@@ -117,7 +118,11 @@ void WindermereMachine::start() {
     cpuReset(cpuCore, 0);
     if (irqLine) cpuIrq(cpuCore, false, false);
     if (fiqLine) cpuIrq(cpuCore, true, false);
-    irqLine = fiqLine = halt = false;
+    irqLine = fiqLine = halt = standby = false;
+    // Keys held and the pen stay where they are across a reset.
+    soc.wakePin(keyDown(revoBoard::onColumn, revoBoard::onRow));
+    soc.intc.raw &= ~(1u << winIrq::eint2);
+    if (pen) soc.intc.raise(winIrq::eint3);
     stopped = {};
     undefinedPending = false;
 }
@@ -135,6 +140,64 @@ bool WindermereMachine::readDram(uint32_t address, void* data, size_t n) const {
     auto* out = static_cast<uint8_t*>(data);
     for (size_t i = 0; i < n; ++i) out[i] = ramBuffer[(address - dramBase + i) & (options.ramBytes - 1)];
     return true;
+}
+
+bool WindermereMachine::writeDram(uint32_t address, const void* data, size_t n) {
+    if (address < dramBase || address - dramBase >= bankSize || n > options.ramBytes) return false;
+    auto* in = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; ++i) ramBuffer[(address - dramBase + i) & (options.ramBytes - 1)] = in[i];
+    return true;
+}
+
+bool WindermereMachine::screenGrey(std::vector<uint8_t>& grey, unsigned& width, unsigned& height) const {
+    WinFrame frame;
+    if (!screen(frame)) return false;
+    const unsigned c = contrast();
+    width = frame.width;
+    height = frame.height;
+    grey.resize(frame.level.size());
+    for (size_t i = 0; i < grey.size(); ++i) grey[i] = revoBoard::shade(frame.level[i], c);
+    return true;
+}
+
+unsigned WindermereMachine::contrast() const {
+    const int c = int(revoBoard::contrast(soc.gpio.data[WinGpio::b], soc.gpio.data[WinGpio::d])) + userContrast;
+    return unsigned(c < 0 ? 0 : c > 31 ? 31 : c);
+}
+
+void WindermereMachine::setKey(unsigned column, unsigned row, bool down) {
+    if (column >= 8 || row >= 7) return;
+    if (down) matrix[column] |= uint8_t(1u << row);
+    else matrix[column] &= uint8_t(~(1u << row));
+    if (column == revoBoard::onColumn && row == revoBoard::onRow) {
+        soc.wakePin(down);
+        updateLines();
+    }
+}
+
+// Port A while KSCAN drives the columns: 0 all high, 8 + n column n alone; 1 (all low) and 2 (none) give
+// no rows.
+uint8_t WindermereMachine::keyboardRows(uint8_t kscan) const {
+    uint8_t rows = 0;
+    if (kscan == 0)
+        for (uint8_t m : matrix) rows |= m;
+    else if (kscan >= 8)
+        rows = matrix[kscan - 8];
+    return rows & 0x7f;
+}
+
+void WindermereMachine::setPen(bool down, int x, int y) {
+    pen = down;
+    if (down) {
+        uint16_t rawX = 0, rawY = 0;
+        revoBoard::touchReading(x, y, rawX, rawY);
+        soc.ssp.channel[revoBoard::touchXChannel] = rawX;
+        soc.ssp.channel[revoBoard::touchYChannel] = rawY;
+        soc.intc.raise(winIrq::eint3);
+    } else {
+        soc.intc.clear(winIrq::eint3);
+    }
+    updateLines();
 }
 
 bool WindermereMachine::screen(WinFrame& out) const {
@@ -182,7 +245,6 @@ std::string WindermereMachine::stopText() const {
             std::snprintf(line, sizeof line, "undefined instruction %08x at %08x (or a form the CPU doesn't model)",
                           stopped.value, stopped.pc);
             return line;
-        case WinStop::standby: return "STBY written (standby isn't modelled yet)";
     }
     return "?";
 }
@@ -314,10 +376,9 @@ void WindermereMachine::step(uint64_t clocks) {
         soc.haltRequested = false;
         halt = true;
     }
-    if (soc.standbyRequested && stopped.stop == WinStop::running) {
+    if (soc.standbyRequested) {
         soc.standbyRequested = false;
-        stopped.stop = WinStop::standby;
-        stopped.pc = pc();
+        standby = true;
     }
 }
 
@@ -330,10 +391,12 @@ WinStop WindermereMachine::run(uint64_t clocks) {
             stopped.stop = WinStop::budget;
             break;
         }
-        // HALT: time goes on to the next event; any interrupt INTENS lets through ends it.
-        if (halt) {
+        // HALT and standby: time goes on to the next event; any interrupt INTENS lets through ends them.
+        // ASSUMPTION "Windermere standby": every clock domain runs on in standby as in HALT (EKern stops
+        // TC1 and TC2 first), and the same interrupts end it.
+        if (halt || standby) {
             if (soc.intc.status()) {
-                halt = false;
+                halt = standby = false;
                 continue;
             }
             uint64_t skip = cyclesToEvent();

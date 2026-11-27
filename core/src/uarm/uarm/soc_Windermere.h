@@ -154,9 +154,13 @@ struct WinPower {
     uint32_t pwrcnt = 0;
     uint32_t halts = 0, standbys = 0;
     // PWRSR's flags outside the divider: ASSUMPTION "Windermere PWRSR flags": all 0 (battery power, no
-    // cold start flag) until M6 reads how EKern uses bit 7 and bits 14-15.
+    // cold start flag) until M6 reads how EKern uses bit 7 and bits 14-15. Bit 9 (WUON) latches a press of
+    // the wake-up pin, bit 8 (WUDR) reads the pin; EKern's standby loop (0x5000e2c4) reads both after an
+    // EINT2 wake and only wakes for good with WUON set. ASSUMPTION "Windermere WUON and WUDR": the
+    // ARM7100 family's SYSFLG layout, WUON cleared by STFCLR.
     uint32_t flags = 0;
-    void reset() { pwrcnt = 0; halts = standbys = 0; flags = 0; }
+    bool wakeLevel = false;
+    void reset() { pwrcnt = 0; halts = standbys = 0; flags = 0; wakeLevel = false; }
     // PWRCNT bit 2: CPU at 10 x the 3.6864 MHz crystal, else 5 x.
     bool fastClock() const { return pwrcnt & 4; }
 };
@@ -171,6 +175,16 @@ class Windermere {
     // narrower writes only reach the byte-wide registers (GPIO, KSCAN, UART CON and the masks) and go in as
     // the register's value. unknown leaves value alone.
     WinAccess access(uint32_t offset, unsigned size, bool write, uint32_t& value);
+
+    // The wake-up pin (the On key on the Revo): a press raises EINT2 and sets WUON.
+    void wakePin(bool level) {
+        if (level && !power.wakeLevel) {
+            power.flags |= wuon;
+            intc.raise(winIrq::eint2);
+        }
+        power.wakeLevel = level;
+    }
+    static constexpr uint32_t wudr = 1u << 8, wuon = 1u << 9;
 
     uint32_t cpuHz() const { return crystal * (power.fastClock() ? 10 : 5); }
     // Time in each clock domain; underflows and ticks raise their interrupts.
