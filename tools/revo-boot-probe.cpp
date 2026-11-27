@@ -12,6 +12,7 @@
 // when the pc reaches PC, with the history kept (64 pcs unless --history says). --digest prints the registers and hashes of DRAM and the block state, to compare engines. UART
 // output goes to stdout a line at a time. The last line says why the run stopped.
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +21,8 @@
 #include <iterator>
 #include <string>
 #include <vector>
+
+#include <zlib.h>
 
 #include "CPU.h"
 #include "revo_board.h"
@@ -41,6 +44,41 @@ const char* modeName(uint32_t cpsr) {
     return "?";
 }
 
+void put32(std::string& s, uint32_t v) {
+    for (int b = 24; b >= 0; b -= 8) s += char(v >> b);
+}
+
+// An 8-bit grey PNG.
+bool writePng(const std::string& path, unsigned w, unsigned h, const std::vector<uint8_t>& grey) {
+    std::vector<uint8_t> raw;
+    raw.reserve(size_t(w + 1) * h);
+    for (unsigned y = 0; y < h; ++y) {
+        raw.push_back(0);
+        raw.insert(raw.end(), grey.begin() + size_t(y) * w, grey.begin() + size_t(y + 1) * w);
+    }
+    uLongf packedSize = compressBound(raw.size());
+    std::vector<uint8_t> packed(packedSize);
+    if (compress2(packed.data(), &packedSize, raw.data(), raw.size(), 9) != Z_OK) return false;
+    std::string png = "\x89PNG\r\n\x1a\n";
+    auto chunk = [&](const char* type, const std::string& body) {
+        put32(png, uint32_t(body.size()));
+        const std::string typed = std::string(type, 4) + body;
+        png += typed;
+        put32(png, uint32_t(crc32(0, reinterpret_cast<const Bytef*>(typed.data()), uInt(typed.size()))));
+    };
+    std::string ihdr;
+    put32(ihdr, w);
+    put32(ihdr, h);
+    ihdr += std::string("\x08\x00\x00\x00\x00", 5);
+    chunk("IHDR", ihdr);
+    chunk("IDAT", std::string(reinterpret_cast<const char*>(packed.data()), packedSize));
+    chunk("IEND", "");
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = std::fwrite(png.data(), 1, png.size(), f) == png.size();
+    return std::fclose(f) == 0 && ok;
+}
+
 uint64_t fnv(const void* data, size_t n, uint64_t h = 1469598103934665603ull) {
     const uint8_t* p = static_cast<const uint8_t*>(data);
     for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
@@ -58,6 +96,9 @@ int main(int argc, char** argv) {
     bool breakSet = false;
     uint32_t breakPc = 0;
     std::vector<uint32_t> peeks;
+    std::string screenshotPath;
+    struct Shot { double at; std::string path; };
+    std::vector<Shot> shots;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> const char* {
@@ -79,6 +120,13 @@ int main(int argc, char** argv) {
         else if (a == "--every") every = std::strtoull(next(), nullptr, 0);
         else if (a == "--digest") digest = true;
         else if (a == "--any-rom") anyRom = true;
+        else if (a == "--screenshot") screenshotPath = next();
+        else if (a == "--shot") {
+            const std::string v = next();
+            const size_t comma = v.find(',');
+            if (comma == std::string::npos) { std::fprintf(stderr, "--shot T,PATH\n"); return 2; }
+            shots.push_back({std::strtod(v.c_str(), nullptr), v.substr(comma + 1)});
+        }
         else if (a == "--peek") peeks.push_back(uint32_t(std::strtoul(next(), nullptr, 0)));
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
@@ -130,6 +178,29 @@ int main(int argc, char** argv) {
         }
     };
 
+    auto shoot = [&](const std::string& path) {
+        WinFrame frame;
+        if (!machine->screen(frame)) {
+            std::printf("%.6f s: no screen to save for %s (DBAR1 %08x)\n", machine->nanoseconds() / 1e9, path.c_str(),
+                        machine->soc.lcd.frame());
+            return;
+        }
+        std::vector<uint8_t> grey(frame.level.size());
+        for (size_t i = 0; i < grey.size(); ++i) grey[i] = uint8_t(255 - frame.level[i] * 17);
+        if (!writePng(path, frame.width, frame.height, grey)) {
+            std::fprintf(stderr, "%s: can't write it\n", path.c_str());
+            return;
+        }
+        std::printf("%.6f s: screen %ux%u at %u bpp%s saved to %s\n", machine->nanoseconds() / 1e9, frame.width,
+                    frame.height, frame.bpp, machine->soc.lcd.on() ? "" : " (panel off)", path.c_str());
+    };
+    size_t nextShot = 0;
+    std::sort(shots.begin(), shots.end(), [](const Shot& x, const Shot& y) { return x.at < y.at; });
+    auto shotsDue = [&] {
+        while (nextShot < shots.size() && machine->nanoseconds() >= uint64_t(shots[nextShot].at * 1e9))
+            shoot(shots[nextShot++].path);
+    };
+
     const uint64_t limitNs = uint64_t(seconds * 1e9);
     uint64_t reported = 0;
     bool mmuSeen = false;
@@ -147,6 +218,7 @@ int main(int argc, char** argv) {
             }
             if (stop != WinStop::budget) break;
         } else if (machine->run(slice) != WinStop::budget) break;
+        shotsDue();
         const uint32_t pc = machine->pc();
         if (!mmuSeen && pc >= 0x50000000 && pc < 0x51000000) {
             mmuSeen = true;
@@ -163,6 +235,7 @@ int main(int argc, char** argv) {
         reported = acks;
         if (ticksWanted && acks >= ticksWanted) break;
     }
+    if (!screenshotPath.empty()) shoot(screenshotPath);
     for (unsigned n = 0; n < 2; ++n)
         if (!lines[n].empty()) std::printf("uart%u: %s\n", n + 1, lines[n].c_str());
 
@@ -182,6 +255,12 @@ int main(int argc, char** argv) {
     std::printf("regs:");
     for (unsigned i = 0; i < 16; ++i) std::printf(" r%u=%08x", i, r[i]);
     std::printf(" cpsr=%08x (%s)\n", cpsr, modeName(cpsr));
+    {
+        const Windermere& s = machine->soc;
+        std::printf("lcd:");
+        for (unsigned i = 0; i < 12; ++i) std::printf(" %03x=%08x", 0x200 + 4 * i, s.lcd.reg[i]);
+        std::printf(" pumpcon=%08x lcdmux=%02x\n", s.pumpcon, s.gpio.lcdmux);
+    }
     for (const uint32_t va : peeks) {
         uint32_t word = 0;
         if (cpuInspectRead(machine->cpu(), va, &word, 4)) std::printf("peek %08x: %08x\n", va, word);

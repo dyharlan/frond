@@ -72,6 +72,10 @@ class WindermereMachine {
     std::function<void(uint32_t)> stepHook;
 
     const uint8_t* dram() const { return ramBuffer; }
+    // Reads physical DRAM (the first bank and its copies); false outside it.
+    bool readDram(uint32_t address, void* data, size_t n) const;
+    // The frame the LCD shows now (winLcdDecode); false if DBAR1 isn't in DRAM or the depth isn't known.
+    bool screen(WinFrame& out) const;
     uint32_t dramBytes() const { return options.ramBytes; }
 
     // Every register access: pc, physical address, size, write, value.

@@ -130,6 +130,17 @@ std::vector<uint32_t> WindermereMachine::recentPcs() const {
     return out;
 }
 
+bool WindermereMachine::readDram(uint32_t address, void* data, size_t n) const {
+    if (address < dramBase || address - dramBase >= bankSize || n > options.ramBytes) return false;
+    auto* out = static_cast<uint8_t*>(data);
+    for (size_t i = 0; i < n; ++i) out[i] = ramBuffer[(address - dramBase + i) & (options.ramBytes - 1)];
+    return true;
+}
+
+bool WindermereMachine::screen(WinFrame& out) const {
+    return winLcdDecode(soc.lcd, [this](uint32_t pa, void* d, size_t n) { return readDram(pa, d, n); }, out);
+}
+
 // An undefined instruction stops the run: EPOC's boot isn't known to use any on purpose.
 void WindermereMachine::undefinedTaken(void* context, uint32_t pc, uint32_t instr) {
     auto& m = *static_cast<WindermereMachine*>(context);

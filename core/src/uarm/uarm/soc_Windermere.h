@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 namespace winIrq {
 // INTSR bits (MAME's Windermere layout; TINT 11, EINT2 6, EINT3 7 and RTC match 10 match EKern's use).
@@ -122,12 +123,31 @@ struct WinCodec {
     void reset() { confg = lastSample = 0; }
 };
 
-// The LCD controller's registers, kept as written until M3 scans them out. 0x214 and 0x21C are unknown
+// The LCD controller's registers. LCDCTL bit 0 turns the panel on, DBAR1 is the frame's physical address,
+// LCDT0 bits 4-9 give the width (+16) and LCDT1 bits 0-9 the height (+1). 0x214 and 0x21C are unknown
 // (EKern ord156 and ord157 read them); they keep what was written and start at 0.
 struct WinLcd {
     uint32_t reg[12]{};  // 0x200 to 0x22c
     void reset() { for (auto& r : reg) r = 0; }
+    bool on() const { return reg[0] & 1; }
+    uint32_t frame() const { return reg[4]; }
+    unsigned width() const { return (reg[8] & 0x3f0) + 16; }
+    unsigned height() const { return (reg[9] & 0x3ff) + 1; }
 };
+
+// One frame as the panel shows it: each pixel's palette value, 0 (clear) to 15 (darkest).
+struct WinFrame {
+    unsigned width = 0, height = 0, bpp = 0;
+    uint16_t palette[16]{};
+    std::vector<uint8_t> level;
+};
+
+// The frame at lcd.frame(): 16 palette words, then the pixels, rows packed, the first pixel in each byte's
+// low bits. Palette word 0 bits 12-13 give the depth, 0 1 bpp, 1 2 bpp, 2 4 bpp (ASSUMPTION "Windermere
+// palette depth": EPOC writes 0x200e for its 16 greys; 3 for 8 bpp isn't used by EPOC and gives false). Each
+// word's low 4 bits are the level its pixel value shows. read(pa, dst, n) fills n bytes, false if it can't.
+// With the panel off every pixel is 0.
+bool winLcdDecode(const WinLcd& lcd, const std::function<bool(uint32_t, void*, size_t)>& read, WinFrame& out);
 
 // Memory configuration, power, pump and buzzer registers kept as written.
 struct WinPower {
