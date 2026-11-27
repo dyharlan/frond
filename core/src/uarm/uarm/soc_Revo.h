@@ -20,13 +20,14 @@ class SocRevo : public SoC {
    public:
     static constexpr int penLeft = -46, penTop = -18, penRight = 512, penBottom = 210;
 
-    // rtcStart is the RTC's seconds at power on (EPOC counts from 2000-01-01). nullptr with the reason in
-    // error for anything but a Revo ROM image.
+    // rtcStart is the RTC's seconds at power on, from 2000-01-01 00:00 (EPOC's own cold start setting is
+    // dropped, WindermereOptions::keepClockOnColdStart). nullptr with the reason in error for anything but a
+    // Revo ROM image.
     static SocRevo* Create(const uint8_t* rom, size_t size, uint32_t rtcStart, std::string& error);
 
     // The reset button: a warm boot with C: kept.
     void Reset() override;
-    // A cold start: DRAM cleared, so C: is empty, with the RTC from rtcStart again.
+    // A cold start: DRAM cleared, so C: is empty, with the RTC running on.
     void HardReset() override;
     bool HardResetSupported() const override { return true; }
     uint64_t Run(uint64_t maxCycles, uint64_t cyclesPerSecond) override;
@@ -53,6 +54,9 @@ class SocRevo : public SoC {
     void ForwardClock(uint64_t seconds) override;
     bool PenPanel(int& left, int& top, int& right, int& bottom) const override;
 
+    // Run stops after about 12 ms of host time, or when host input is waiting, even short of the time asked
+    // for, so the app keeps up. Off, it ends on guest time only.
+    void SetHostTimeLimit(bool on) { hostTimeLimit = on; }
     bool Halted() const { return halted; }
     std::string StopText() const { return halted ? machine->stopText() : std::string(); }
     WindermereMachine& Machine() { return *machine; }
@@ -78,8 +82,7 @@ class SocRevo : public SoC {
 
     std::vector<uint8_t> rom, saved;
     std::unique_ptr<WindermereMachine> machine;
-    uint32_t rtcStart{0};
-    bool halted{false};
+    bool halted{false}, hostTimeLimit{true};
     // Guest time the pen and each key last went down: an up waits until it has been down minHoldNs, so a
     // quick host click still reaches EKeyb's scan and Exyin's readings.
     static constexpr uint64_t minHoldNs = 80000000;

@@ -1008,17 +1008,27 @@ namespace {
             // The ARM710T has no JIT yet; Fast runs the interpreter too.
             cpuSetFastEngine(false);
             if (fastEngine) cerr << "Psion Revo: the Fast engine is not available yet, running Exact" << endl;
-            // A new machine's RTC is the host's time, in seconds from 2000-01-01, or a fixed time where runs must
-            // repeat. EPOC sets its own time on a cold start.
-            const int64_t now = int64_t(std::time(nullptr)) - 946684800;
+            // A new machine's RTC is the host's local time, in seconds from 2000-01-01, as EPOC's default
+            // locale adds no offset; 2000-01-01 00:00 where runs must repeat. The machine keeps it through
+            // EPOC's cold start (WindermereOptions::keepClockOnColdStart).
             const bool repeatable = options.emulatedTime || options.runFor || options.script;
+            int64_t now = 0;
+            if (!repeatable) {
+                const time_t host = std::time(nullptr);
+                tm local{};
+                if (localtime_r(&host, &local))
+                    now = revoBoard::secondsFrom2000(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
+                                                     local.tm_hour, local.tm_min, local.tm_sec);
+            }
             string why;
             soc = SocRevo::Create(static_cast<const uint8_t*>(nor.data), nor.size,
-                                  repeatable || now <= 0 ? 0 : uint32_t(now), why);
+                                  now <= 0 || now > int64_t(UINT32_MAX) ? 0 : uint32_t(now), why);
             if (!soc) {
                 cerr << "Psion Revo: " << why << endl;
                 return false;
             }
+            // On emulated time each Run ends on guest time only, so replayed input lands at the same guest times.
+            static_cast<SocRevo*>(soc)->SetHostTimeLimit(!options.emulatedTime);
         } else {
             if (!cpuSetFastEngine(fastEngine)) cerr << "the Fast engine isn't built in here, running Exact" << endl;
             soc = (board == DeviceBoard5::paravirtual)
@@ -1061,6 +1071,12 @@ namespace {
             (memory.size != soc->GetMemoryData().size || !savestate.size)) {
             cerr << (sessionDevice == deviceTypeTX ? "TX" : "Spitz")
                  << " session requires complete RAM and CPU/peripheral state" << endl;
+            return false;
+        }
+        // The Revo's DRAM, C: with it, is only in the saved state: without one the next save would replace
+        // C: with a fresh ROM boot's.
+        if (sessionDevice == deviceTypePsionRevo && !savestate.size) {
+            cerr << "Psion Revo session has no saved machine state" << endl;
             return false;
         }
 
@@ -1842,8 +1858,10 @@ namespace {
                 uint64_t now = timestampUsec();
                 performance.BeginWork();
                 if (options.runFor && now - startedAt >= uint64_t(*options.runFor) * 1000000) {
+                    auto* revoSoc = dynamic_cast<SocRevo*>(soc);
                     cout << "bounded run complete; PC=0x" << hex
-                         << (soc->GetCpu() ? cpuGetRegExternal(soc->GetCpu(), 15) : 0) << dec
+                         << (soc->GetCpu() ? cpuGetRegExternal(soc->GetCpu(), 15)
+                             : revoSoc ? revoSoc->Machine().pc() : 0) << dec
                          << ", LCD=" << soc->LcdEnabled() << endl;
                     if (spitz) {
                         cout << "Spitz: " << soc->GetTime() / 1000000 << " ms guest time at "

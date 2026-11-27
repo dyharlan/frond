@@ -25,7 +25,6 @@ SocRevo* SocRevo::Create(const uint8_t* data, size_t size, uint32_t rtcStart, st
     }
     std::unique_ptr<SocRevo> soc(new SocRevo());
     soc->rom.assign(data, data + size);
-    soc->rtcStart = rtcStart;
     soc->machine = WindermereMachine::create(revoBoard::revo(rtcStart), soc->rom, false, error);
     if (!soc->machine) return nullptr;
     soc->displayConfiguration = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
@@ -83,7 +82,8 @@ void SocRevo::Reset() {
 
 void SocRevo::HardReset() {
     SoC::Reset();
-    machine->hardReset(rtcStart);
+    // The RTC runs on through it, as its own battery would keep it.
+    machine->hardReset(machine->soc.rtc.seconds);
     StateChanged();
 }
 
@@ -183,8 +183,8 @@ uint64_t SocRevo::Run(uint64_t maxCycles, uint64_t cyclesPerSecond) {
             break;
         }
         if (machine->nanoseconds() >= before + wanted) break;
-        if (std::chrono::steady_clock::now() - started >= runHostLimit) break;
-        if (HostInputPending()) break;
+        if (hostTimeLimit && std::chrono::steady_clock::now() - started >= runHostLimit) break;
+        if (hostTimeLimit && HostInputPending()) break;
     }
     if (halted) return maxCycles;
     const uint64_t elapsed = machine->nanoseconds() - before;
