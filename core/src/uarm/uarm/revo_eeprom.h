@@ -4,7 +4,7 @@
 // The Revo's 93C46-type serial EEPROM (64 words of 16 bits) and the contents Frond gives a new machine.
 // ECust bit-bangs it on PB0 (CS), PB1 (clock), PE2 (data in) and PE3 (data out) and reads all 64 words
 // MSB first. The 128 bytes must XOR to 0x42, else the getters that check it give 0 or -2.
-// ASSUMPTION "Revo EEPROM byte order": word n holds bytes 2n (low half) and 2n + 1 (high half).
+// Word n holds bytes 2n (low half) and 2n + 1 (high half), as ECust stores it.
 
 #include <array>
 #include <cstdint>
@@ -32,6 +32,18 @@ inline RevoEepromContents make(uint32_t ramBytes, const std::string& serial, uin
     const size_t len = serial.size() < 15 ? serial.size() : 15;
     c.bytes[0x28] = uint8_t(len);
     for (size_t i = 0; i < len; ++i) c.bytes[0x29 + i] = uint8_t(serial[i] ^ key[i]);
+    // EKern's battery settings (0x50005338): words 7, 8, 9, 0x11 and the high byte of 0x13, each 0xff (or
+    // 0xffff) for EKern's own default. Zero would leave its charge range empty and divide by zero (a
+    // USER-EXEC 3 fault and a restart). Frond gives EKern's defaults; word 8's low byte stays 0xff.
+    auto word = [&](unsigned w, uint16_t v) {
+        c.bytes[2 * w] = uint8_t(v);
+        c.bytes[2 * w + 1] = uint8_t(v >> 8);
+    };
+    word(7, 0x01f4);
+    word(8, 0x4eff);
+    word(9, 0x6459);
+    word(0x11, 0x026c);
+    c.bytes[0x27] = 0x1e;
     c.bytes[0x3a] = uint8_t(0xf0 | (locale & 0xf));
     c.bytes[0x3b] = uint8_t(0xf0 | (locale & 0xf));
     uint8_t x = 0;

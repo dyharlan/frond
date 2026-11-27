@@ -194,6 +194,7 @@ void testEeprom() {
     const RevoEepromContents c = revoEeprom::make(8u << 20, "FROND0000000001", 2);
     assert(revoEeprom::valid(c) && c.bytes[3] == 0 && c.bytes[0x3a] == 0xf2 && c.bytes[0x28] == 15);
     assert(char(c.bytes[0x29] ^ 'P') == 'F');
+    assert(c.bytes[0x22] == 0x6c && c.bytes[0x23] == 0x02 && c.bytes[0x27] == 0x1e && c.bytes[0x10] == 0xff);
     assert(revoEeprom::make(16u << 20, "", 0).bytes[3] == 1);
     Windermere w;
     w.reset(0);
