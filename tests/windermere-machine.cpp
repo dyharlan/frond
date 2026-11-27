@@ -1,0 +1,248 @@
+// The Windermere machine with the Revo board, without firmware: the LCD frame at each depth with its
+// palette and the contrast, the keyboard matrix through KSCAN with keys held together, the On key on the
+// wake-up pin, the pen on EINT3 with its readings through the SSP, and standby ended by the On key. The
+// ROM is a few hand-made instructions; registers are reached through soc.access as the guest would.
+
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "CPU.h"
+#include "revo_board.h"
+#include "windermere_machine.h"
+
+namespace {
+uint32_t rd(WindermereMachine& m, uint32_t off, unsigned size = 4) {
+    uint32_t v = 0xdeadbeef;
+    assert(m.soc.access(off, size, false, v) == WinAccess::ok);
+    return v;
+}
+void wr(WindermereMachine& m, uint32_t off, uint32_t v, unsigned size = 4) {
+    assert(m.soc.access(off, size, true, v) == WinAccess::ok);
+}
+
+std::unique_ptr<WindermereMachine> make(std::vector<uint32_t> program = {0xeafffffe}) {
+    std::vector<uint8_t> rom(program.size() * 4);
+    for (size_t i = 0; i < program.size(); ++i)
+        for (unsigned b = 0; b < 4; ++b) rom[4 * i + b] = uint8_t(program[i] >> (8 * b));
+    std::string error;
+    auto m = WindermereMachine::create(revoBoard::revo(0), rom, false, error);
+    if (!m) std::fprintf(stderr, "machine: %s\n", error.c_str());
+    assert(m);
+    return m;
+}
+
+// The LCD as EPOC sets it up: 480 x 160, frame at 0xc000d000.
+constexpr uint32_t frameBase = 0xc000d000;
+void lcdOn(WindermereMachine& m) {
+    wr(m, 0x210, frameBase);
+    wr(m, 0x220, 0x010109d0);
+    wr(m, 0x224, 0x0101089f);
+    wr(m, 0x200, 3);
+}
+
+void writePalette(WindermereMachine& m, unsigned depth) {
+    uint8_t head[32];
+    for (unsigned i = 0; i < 16; ++i) {
+        // Level 15 - i, so value 0 is the darkest, with the depth in word 0.
+        const uint16_t w = uint16_t((15 - i) | (i == 0 ? depth << 12 : 0));
+        head[2 * i] = uint8_t(w);
+        head[2 * i + 1] = uint8_t(w >> 8);
+    }
+    assert(m.writeDram(frameBase, head, sizeof head));
+}
+
+void testFrame() {
+    auto m = make();
+    lcdOn(*m);
+    const unsigned w = 480, h = 160;
+    for (unsigned depth = 0; depth < 3; ++depth) {
+        const unsigned bpp = 1u << depth, values = 1u << bpp;
+        writePalette(*m, depth);
+        // Pixel n gets value n % values, packed from each byte's low bits.
+        std::vector<uint8_t> pixels(w * h * bpp / 8);
+        for (unsigned p = 0; p < w * h; ++p)
+            pixels[p * bpp / 8] |= uint8_t((p % values) << (bpp * (p % (8 / bpp))));
+        assert(m->writeDram(frameBase + 32, pixels.data(), pixels.size()));
+        WinFrame f;
+        assert(m->screen(f));
+        assert(f.width == w && f.height == h && f.bpp == bpp && f.level.size() == w * h);
+        for (unsigned p = 0; p < w * h; ++p) assert(f.level[p] == 15 - p % values);
+    }
+    // 8 bpp isn't known.
+    writePalette(*m, 3);
+    WinFrame f;
+    assert(!m->screen(f));
+    // Panel off: all clear.
+    writePalette(*m, 2);
+    wr(*m, 0x200, 2);
+    assert(m->screen(f) && f.bpp == 4);
+    for (uint8_t l : f.level) assert(l == 0);
+    // A frame outside DRAM.
+    wr(*m, 0x200, 3);
+    wr(*m, 0x210, 0x80000000);
+    assert(!m->screen(f));
+}
+
+void testContrast() {
+    auto m = make();
+    lcdOn(*m);
+    writePalette(*m, 2);
+    std::vector<uint8_t> px(240, 0x10);  // pixels alternate value 0 (level 15) and 1 (level 14)
+    assert(m->writeDram(frameBase + 32, px.data(), px.size()));
+    // ECust's setting 10: PB2-5 = ~10 & 15 = 5, PD5 = 1 (bit 4 of ~10).
+    wr(*m, 0xe04, 5 << 2);
+    wr(*m, 0xe0c, 1 << 5);
+    assert(m->contrast() == 10);
+    std::vector<uint8_t> grey;
+    unsigned w = 0, h = 0;
+    assert(m->screenGrey(grey, w, h) && w == 480 && h == 160);
+    assert(grey[0] == 0 && grey[1] == revoBoard::shade(14, 10) && grey[480 * 2] == 0);
+    // Every level is evenly spaced at the default, and darker at a higher setting.
+    for (unsigned l = 0; l < 16; ++l) assert(revoBoard::shade(uint8_t(l), 10) == 255 - l * 17);
+    assert(revoBoard::shade(8, 20) < revoBoard::shade(8, 10) && revoBoard::shade(8, 0) > revoBoard::shade(8, 10));
+    assert(revoBoard::shade(0, 31) < 255 && revoBoard::shade(0, 20) == 255);
+    // The user's offset moves it and clamps.
+    m->userContrast = 5;
+    assert(m->contrast() == 15);
+    m->userContrast = 40;
+    assert(m->contrast() == 31);
+    m->userContrast = -40;
+    assert(m->contrast() == 0);
+    m->userContrast = 0;
+    wr(*m, 0xe04, 0);
+    wr(*m, 0xe0c, 0);
+    assert(m->contrast() == 31);
+}
+
+// Port A as EKeyb reads it after picking columns with KSCAN.
+uint8_t scan(WindermereMachine& m, uint32_t kscan) {
+    wr(m, 0xe28, kscan, 1);
+    return uint8_t(rd(m, 0xe00, 1) & 0x7f);
+}
+
+void testKeyboard() {
+    auto m = make();
+    wr(*m, 0xe10, 0, 1);  // port A all inputs
+    for (unsigned c = 0; c < 8; ++c) assert(scan(*m, 8 + c) == 0);
+    assert(scan(*m, 0) == 0);
+    // Every key in the table reads at its own spot alone.
+    for (const auto& k : revoBoard::revoKeys) {
+        m->setKey(k.column, k.row, true);
+        assert(scan(*m, 0) == 1u << k.row && scan(*m, 1) == 0 && scan(*m, 2) == 0);
+        for (unsigned c = 0; c < 8; ++c) assert(scan(*m, 8 + c) == (c == k.column ? 1u << k.row : 0));
+        m->setKey(k.column, k.row, false);
+    }
+    // Several held, in one column and across columns: each column reads only its own, no ghosts.
+    const auto* a = revoBoard::findKey("a");
+    const auto* s = revoBoard::findKey("s");
+    const auto* q = revoBoard::findKey("q");
+    const auto* shift = revoBoard::findKey("lshift");
+    const auto* space = revoBoard::findKey("space");
+    assert(a && s && q && shift && space && a->column == s->column);
+    for (const auto* k : {a, s, q, shift, space}) m->setKey(k->column, k->row, true);
+    assert(scan(*m, 8 + a->column) == ((1u << a->row) | (1u << s->row)));
+    assert(scan(*m, 8 + q->column) == 1u << q->row);
+    assert(scan(*m, 8 + shift->column) == ((1u << shift->row) | (1u << space->row)));
+    assert(scan(*m, 0) == ((1u << a->row) | (1u << s->row) | (1u << q->row) | (1u << shift->row) | (1u << space->row)));
+    for (unsigned c = 0; c < 8; ++c)
+        if (c != a->column && c != q->column && c != shift->column) assert(scan(*m, 8 + c) == 0);
+    m->setKey(s->column, s->row, false);
+    assert(scan(*m, 8 + a->column) == 1u << a->row);
+    // A row pin the guest drives reads its latch, not the key.
+    wr(*m, 0xe00, 0, 1);
+    wr(*m, 0xe10, 1u << a->row, 1);
+    assert(!(scan(*m, 8 + a->column) & (1u << a->row)));
+    // Names and spots.
+    assert(revoBoard::findKey("esc")->column == revoBoard::onColumn && revoBoard::findKey("esc")->row == revoBoard::onRow);
+    assert(!revoBoard::findKey("nope"));
+}
+
+void testOnKey() {
+    auto m = make();
+    assert(!(rd(*m, 0x504) & (1u << winIrq::eint2)) && !(rd(*m, 0x400) & 0x300));
+    m->setKey(revoBoard::onColumn, revoBoard::onRow, true);
+    assert(rd(*m, 0x504) & (1u << winIrq::eint2));
+    assert((rd(*m, 0x400) & 0x300) == 0x300);
+    wr(*m, 0x420, 0);  // E2EOI
+    assert(!(rd(*m, 0x504) & (1u << winIrq::eint2)));
+    // Held: no new edge.
+    m->setKey(revoBoard::onColumn, revoBoard::onRow, true);
+    assert(!(rd(*m, 0x504) & (1u << winIrq::eint2)));
+    m->setKey(revoBoard::onColumn, revoBoard::onRow, false);
+    assert((rd(*m, 0x400) & 0x300) == 0x200);
+    wr(*m, 0x41c, 0);  // STFCLR
+    assert(!(rd(*m, 0x400) & 0x300));
+    // Other keys don't touch the pin.
+    m->setKey(0, 0, true);
+    assert(!(rd(*m, 0x504) & (1u << winIrq::eint2)) && !(rd(*m, 0x400) & 0x300));
+}
+
+// One ADS7843 conversion as EKern does it: command, 0, 0 out; the 2nd and 3rd frames back hold the result.
+uint16_t convert(WindermereMachine& m, unsigned channel) {
+    wr(m, 0xb00, 0x87);
+    for (uint32_t f : {(0x80u | channel << 4) << 8, 0u, 0u}) wr(m, 0xb0c, f);
+    uint32_t r[3];
+    for (auto& v : r) v = rd(m, 0xb0c);
+    return uint16_t(((r[1] & 0x7f) << 5) | ((r[2] & 0xf8) >> 3));
+}
+
+void testPen() {
+    auto m = make();
+    assert(!(rd(*m, 0x504) & (1u << winIrq::eint3)));
+    // Points on the LCD and on the panel around it come back where they went in.
+    const int points[][2] = {{0, 0}, {479, 159}, {240, 80}, {455, 105}, {12, 140}, {-30, 40}, {200, 190}};
+    for (const auto& p : points) {
+        m->setPen(true, p[0], p[1]);
+        assert(m->penDown() && (rd(*m, 0x504) & (1u << winIrq::eint3)));
+        const uint16_t rawX = convert(*m, revoBoard::touchXChannel), rawY = convert(*m, revoBoard::touchYChannel);
+        int x = 0, y = 0;
+        revoBoard::touchPoint(rawX, rawY, x, y);
+        assert(x == p[0] && y == p[1]);
+    }
+    // The interrupt reaches the CPU only once enabled, and goes with the pen.
+    wr(*m, 0x508, 1u << winIrq::eint3);
+    assert(rd(*m, 0x500) & (1u << winIrq::eint3));
+    m->setPen(false);
+    assert(!m->penDown() && !(rd(*m, 0x504) & (1u << winIrq::eint3)) && !rd(*m, 0x500));
+    // Readings run from the left of the LCD to the right as X grows, and from the bottom up as Y grows.
+    uint16_t x0, y0, x1, y1;
+    revoBoard::touchReading(0, 0, x0, y0);
+    revoBoard::touchReading(479, 159, x1, y1);
+    assert(x1 > x0 && y1 < y0);
+}
+
+void testStandby() {
+    // mov r0, #0x80000000; mov r1, #0x40; str r1, [r0, #0x508] (INTENS EINT2); str r1, [r0, #0x40c] (STBY);
+    // mov r2, #1; b .
+    auto m = make({0xe3a00102, 0xe3a01040, 0xe5801508, 0xe580140c, 0xe3a02001, 0xeafffffe});
+    assert(m->run(36864) == WinStop::budget);
+    assert(m->inStandby() && m->soc.power.standbys == 1);
+    // Time runs on in standby: the tick keeps counting but isn't enabled, so nothing wakes it.
+    const uint64_t ticks = m->soc.rtc.ticks;
+    assert(m->run(36864000 / 8) == WinStop::budget && m->inStandby() && m->soc.rtc.ticks > ticks);
+    assert(cpuGetRegisters(m->cpu())[2] == 0);
+    // A key that isn't On doesn't wake it.
+    m->setKey(0, 0, true);
+    assert(m->run(36864) == WinStop::budget && m->inStandby());
+    // On does; the CPU goes on after the STBY write (and takes no interrupt, as IRQs are off after reset).
+    m->setKey(revoBoard::onColumn, revoBoard::onRow, true);
+    assert(m->run(36864) == WinStop::budget && !m->inStandby());
+    assert(cpuGetRegisters(m->cpu())[2] == 1);
+    assert(m->idleCycles() > 36864000 / 8);
+}
+}
+
+int main() {
+    testFrame();
+    testContrast();
+    testKeyboard();
+    testOnKey();
+    testPen();
+    testStandby();
+    std::puts("windermere-machine: ok");
+    return 0;
+}

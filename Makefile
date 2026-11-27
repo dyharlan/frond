@@ -3453,7 +3453,7 @@ WINDERMERE_SOURCES = core/src/uarm/uarm/soc_Windermere.cpp core/src/uarm/uarm/wi
 	core/src/uarm/uarm/windermere_ssp.cpp core/src/uarm/uarm/windermere_lcd.cpp
 WINDERMERE_HEADERS = core/src/uarm/uarm/soc_Windermere.h core/src/uarm/uarm/windermere_machine.h \
 	core/src/uarm/uarm/revo_board.h core/src/uarm/uarm/revo_eeprom.h core/src/uarm/uarm/Microwire64x16.h
-.PHONY: revo-boot-probe test-windermere-blocks
+.PHONY: revo-boot-probe test-windermere-blocks test-windermere-machine
 revo-boot-probe: $(OBJ_ROOT)/revo-boot-probe
 $(OBJ_ROOT)/revo-boot-probe: out/frond tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp \
 		$(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
@@ -3469,6 +3469,18 @@ test-windermere-blocks: prepare tests/windermere-blocks.cpp $(WINDERMERE_SOURCES
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm \
 		tests/windermere-blocks.cpp $(WINDERMERE_SOURCES) -o $(OBJ_ROOT)/test-windermere-blocks
 	$(OBJ_ROOT)/test-windermere-blocks
+
+# The machine with the Revo board and a hand-made ROM: LCD depths, palette and contrast, the keyboard
+# matrix, the On key, the pen and its readings, and standby.
+test: test-windermere-machine
+test-windermere-machine: $(OBJ_ROOT)/test-windermere-machine
+	$(OBJ_ROOT)/test-windermere-machine
+$(OBJ_ROOT)/test-windermere-machine: out/frond tests/windermere-machine.cpp core/src/uarm/uarm/windermere_machine.cpp \
+		$(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' ! -name 'soc_Windermere*' ! -name 'windermere_*' > $(OBJ_ROOT)/revo-machine-test.rsp
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tests/windermere-machine.cpp core/src/uarm/uarm/windermere_machine.cpp $(WINDERMERE_SOURCES) \
+		@$(OBJ_ROOT)/revo-machine-test.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
 
 .PHONY: test-linked-card-lock test-linked-card-lock-wine
 test-linked-card-lock:

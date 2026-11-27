@@ -2,15 +2,24 @@
 //
 //   revo-boot-probe --rom ROM.bin [--engine exact|fast] [--seconds S] [--ticks N] [--mmio-trace N]
 //                   [--trace FILE] [--history N] [--history-from S] [--break PC] [--digest] [--every N]
-//                   [--any-rom] [--peek VA]...
+//                   [--any-rom] [--peek VA]... [--adc CH,VALUE]... [--screenshot PNG] [--shot T,PNG]...
+//                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
 // default) a line gives the guest time, ticks raised and taken, the pc and the mode. --mmio-trace keeps the
 // first N register accesses, in FILE with --trace or on stdout. --history keeps the last N pcs for the stop
 // report, from guest time S with --history-from (it steps one instruction at a time while on); --break stops
-// when the pc reaches PC, with the history kept (64 pcs unless --history says). --digest prints the registers and hashes of DRAM and the block state, to compare engines. UART
-// output goes to stdout a line at a time. The last line says why the run stopped.
+// when the pc reaches PC, with the history kept (64 pcs unless --history says). --digest prints the
+// registers and hashes of DRAM and the block state, to compare engines. UART output goes to stdout a line at
+// a time. The last line says why the run stopped.
+//
+// --adc sets an ADC input (12 bits) in place of the board's. --shot saves the screen as a grey PNG at guest
+// time T, --screenshot when the run stops. Input is scripted in guest seconds: --key holds a key
+// (revoBoard::revoKeys names such as esc, enter, down, a, or COLUMN:ROW) from T for MS milliseconds (100),
+// --tap puts the pen on LCD pixel X, Y (outside the LCD for the panel around it) from T for MS (100).
+// Esc is also the On key, which wakes the Revo from standby. --contrast adds N to the guest's contrast
+// setting, as the user's control would.
 
 #include <algorithm>
 #include <cinttypes>
