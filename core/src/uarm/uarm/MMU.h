@@ -101,6 +101,8 @@ bool mmuStaleDcacheOpen(const struct ArmMmu *mmu);
 uint32_t mmuStaleTranslate(struct ArmMmu *mmu, uint32_t va);
 // ARM920 TTBR and M changes preserve guest TLB entries until guest maintenance.
 void mmuSetTTPArm920(struct ArmMmu *mmu, uint32_t ttp);
+// The ARM7 MMU of the ARM710T: fine tables and tiny pages are reserved and fault.
+void mmuSetArm710(struct ArmMmu *mmu);
 
 void mmuSetS(struct ArmMmu *mmu, bool on);
 void mmuSetR(struct ArmMmu *mmu, bool on);

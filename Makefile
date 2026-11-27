@@ -1439,6 +1439,16 @@ $(OBJ_ROOT)/test-arm920-fcse: out/frond tests/arm920-fcse.cpp
 test-arm920-fcse: $(OBJ_ROOT)/test-arm920-fcse
 	$(OBJ_ROOT)/test-arm920-fcse
 
+# The ARM710T on the interpreter: v4T decode, CP15, the page walk and its faults, the abort model, cost hooks.
+.PHONY: test-arm710-cpu
+test: test-arm710-cpu
+$(OBJ_ROOT)/test-arm710-cpu: out/frond tests/arm710-cpu.cpp
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' > $(OBJ_ROOT)/arm710-cpu-core.rsp
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tests/arm710-cpu.cpp @$(OBJ_ROOT)/arm710-cpu-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
+test-arm710-cpu: $(OBJ_ROOT)/test-arm710-cpu
+	$(OBJ_ROOT)/test-arm710-cpu
+
 # The ARM920T in Fast against Exact when page table entries change under translated code, with and without a flush.
 .PHONY: test-arm920-jit-tables
 test: test-arm920-jit-tables

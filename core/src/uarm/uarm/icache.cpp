@@ -21,6 +21,57 @@ void icacheConfigureArm920(struct icache* ic) {
     std::memset(ic->arm920Victim, 0, sizeof(ic->arm920Victim));
 }
 
+void icacheConfigureArm710(struct icache* ic) {
+    ic->arm710 = true;
+    ic->arm920ContinuationCount = 0;
+}
+
+void icacheSetArm710FetchHook(struct icache* ic, void (*hook)(void*, uint32_t, bool), void* ctx) {
+    ic->arm710FetchHook = hook;
+    ic->arm710FetchHookCtx = ctx;
+}
+
+// One ARM710T fetch from memory through the MMU. *cacheable is the cost model's view (MMU on and C set).
+static bool icachePrvArm710Word(struct icache* ic, uint32_t va, unsigned size, bool privileged, uint_fast8_t* fsr,
+                                uint32_t* word, bool* cacheable) {
+    ArmMmu* const mmu = ic->memorySystem.mmu;
+    const auto r = mmuTranslate(mmu, va, privileged, false);
+    if (!MMU_TRANSLATE_RESULT_OK(r)) {
+        *fsr = MMU_TRANSLATE_RESULT_FSR(r);
+        return false;
+    }
+    const uint32_t pa = MMU_TRANSLATE_RESULT_PA(r);
+    *cacheable = mmuIsOn(mmu) && MMU_TRANSLATE_RESULT_CACHEABLE(r);
+    if (size == 2) {
+        uint16_t halfword;
+        if (memInstructionFetch<2>(ic->mem, pa, &halfword)) {
+            *word = halfword;
+            return true;
+        }
+    } else if (memInstructionFetch<4>(ic->mem, pa, word)) return true;
+    *fsr = 8;  // External abort on an instruction access.
+    return false;
+}
+
+void icacheArm710PrepareMmuSwitch(struct icache* ic, uint32_t nextPc, bool privileged) {
+    uint32_t words[2]{};
+    uint8_t faults[2]{};
+    unsigned count = 0;
+    while (count < 2) {
+        uint_fast8_t fsr = 0;
+        bool cacheable;
+        const bool ok = icachePrvArm710Word(ic, nextPc + count * 4, 4, privileged, &fsr, words + count, &cacheable);
+        if (ok && ic->arm710FetchHook) ic->arm710FetchHook(ic->arm710FetchHookCtx, nextPc + count * 4, cacheable);
+        faults[count] = ok ? 0 : fsr;
+        ++count;
+        if (!ok) break;
+    }
+    ic->arm920ContinuationPc = nextPc;
+    std::memcpy(ic->arm920Continuation, words, count * sizeof(uint32_t));
+    std::memcpy(ic->arm920ContinuationFault, faults, count);
+    ic->arm920ContinuationCount = count;
+}
+
 // Drops every line of the decode cache, which only the ARM920T Fast engine fills for this CPU.
 static void icachePrvArm920DropDecoded(struct icache* ic) {
     if (++ic->revision == 0) {
@@ -552,7 +603,56 @@ bool icacheFetch(struct icache* ic, uint32_t va, bool privileged, uint_fast8_t* 
 
     // msys is the interpreter kind: only the ARM920T's has an ARM920T I-cache, and only the others have
     // the XScale fetch buffers.
-    if constexpr (armKindIsArm920(msys)) {
+    if constexpr (armKindIsArm710(msys)) {
+        uint32_t word;
+        if (ic->arm920ContinuationCount && (va & ~3u) == ic->arm920ContinuationPc) {
+            const uint8_t fault = ic->arm920ContinuationFault[0];
+            word = ic->arm920Continuation[0];
+            if constexpr (sz == 2) word = (word >> ((va & 2) * 8)) & 0xffff;
+            if (sz == 4 || (va & 2)) {
+                --ic->arm920ContinuationCount;
+                if (ic->arm920ContinuationCount) {
+                    ic->arm920Continuation[0] = ic->arm920Continuation[1];
+                    ic->arm920ContinuationFault[0] = ic->arm920ContinuationFault[1];
+                }
+                ic->arm920ContinuationPc += 4;
+            }
+            if (fault) {
+                ic->arm920ContinuationCount = 0;
+                *fsrP = fault;
+                return false;
+            }
+        } else {
+            ic->arm920ContinuationCount = 0;
+            bool cacheable;
+            if (!icachePrvArm710Word(ic, va, sz, privileged, fsrP, &word, &cacheable)) return false;
+            if (ic->arm710FetchHook) ic->arm710FetchHook(ic->arm710FetchHookCtx, va, cacheable);
+        }
+        if constexpr (sz == 2) {
+            auto& m = ic->arm920DecodedThumb[(word ^ (word >> 11)) & 2047];
+            if (!m.valid || m.word != word) {
+                m.decoded = cpuDecodeThumb<msys>(word, m.instr);
+                m.cost = icachePrvCost<2>(ic, word);
+                m.word = word;
+                m.valid = true;
+            }
+            instr = m.instr;
+            decoded = m.decoded;
+            ic->lastCost = m.cost;
+        } else {
+            auto& m = ic->arm920DecodedArm[(word ^ (word >> 12) ^ (word >> 24)) & 4095];
+            if (!m.valid || m.word != word) {
+                m.decoded = cpuDecodeArm<msys>(word);
+                m.cost = icachePrvCost<4>(ic, word);
+                m.word = word;
+                m.valid = true;
+            }
+            instr = word;
+            decoded = m.decoded;
+            ic->lastCost = m.cost;
+        }
+        return true;
+    } else if constexpr (armKindIsArm920(msys)) {
         uint32_t word;
         if (ic->arm920ContinuationCount && (va & ~3u) != ic->arm920ContinuationPc)
             icacheArm920Branch(ic);
@@ -796,3 +896,4 @@ bool icacheFetch(struct icache* ic, uint32_t va, bool privileged, uint_fast8_t* 
 DEFINE_FETCH_MSYS(ARM_MEMORY_SYSTEM_MMU);
 DEFINE_FETCH_MSYS(ARM_MEMORY_SYSTEM_MPU);
 DEFINE_FETCH_MSYS(ARM_MEMORY_SYSTEM_ARM920T);
+DEFINE_FETCH_MSYS(ARM_MEMORY_SYSTEM_ARM710T);
