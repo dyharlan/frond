@@ -12,6 +12,7 @@ void WinSsp::write(uint32_t value) {
     if (out & 0x80) {
         result = channel[(out >> 4) & 7] & 0xfff;
         ++conversions;
+        ++channelConversions[(out >> 4) & 7];
         phase = 1;
     }
     if (rxCount < sizeof rx) {

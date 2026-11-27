@@ -21,9 +21,12 @@ struct WindermereOptions {
     // (no key, no dock, no DC) until M3 and M6 read what each pin means, but PD7, the HDQ line to the
     // BQ2018 fuel gauge, which idles high (pulled up).
     uint8_t pinLevels[5] = {0, 0, 0, 0x80, 0};
-    // ADC inputs, 12 bits. ASSUMPTION "Revo ADC battery levels": channels 2 and 6 (EKern reads 6 at boot)
-    // at 3000, a battery that is neither flat nor full, until M6 finds the scale.
-    uint16_t adc[8] = {0, 0, 3000, 0, 0, 0, 3000, 0};
+    // ADC inputs, 12 bits. EKern (0x50004130, 0x50004224) takes each as n * 3600 / 4096 and the battery as
+    // channel 2 * 1300 / channel 6, in mV, then a percentage from a table over 2050 to 3300 mV; at 0 % with
+    // no DC power it shows Recharge! and switches off. ASSUMPTION "Revo ADC battery levels": channel 6 is a
+    // 1300 mV reference (1479) and channel 2 a battery at 3000 mV (3413), which boots to the desktop;
+    // 2500 mV still switches off. M6 finds the real scale.
+    uint16_t adc[8] = {0, 0, 3413, 0, 0, 0, 1479, 0};
     // RTC seconds at power on.
     uint32_t rtcStart = 0;
     RevoEepromContents eeprom = revoEeprom::make(8u << 20, "FROND0000000001", 0);

@@ -97,6 +97,7 @@ int main(int argc, char** argv) {
     uint32_t breakPc = 0;
     std::vector<uint32_t> peeks;
     std::string screenshotPath;
+    std::vector<std::pair<unsigned, uint16_t>> adcSet;
     struct Shot { double at; std::string path; };
     std::vector<Shot> shots;
     for (int i = 1; i < argc; ++i) {
@@ -120,6 +121,13 @@ int main(int argc, char** argv) {
         else if (a == "--every") every = std::strtoull(next(), nullptr, 0);
         else if (a == "--digest") digest = true;
         else if (a == "--any-rom") anyRom = true;
+        else if (a == "--adc") {
+            const std::string v = next();
+            const unsigned ch = unsigned(std::strtoul(v.c_str(), nullptr, 0));
+            const size_t comma = v.find(',');
+            if (ch > 7 || comma == std::string::npos) { std::fprintf(stderr, "--adc CH,VALUE with CH 0 to 7\n"); return 2; }
+            adcSet.push_back({ch, uint16_t(std::strtoul(v.c_str() + comma + 1, nullptr, 0) & 0xfff)});
+        }
         else if (a == "--screenshot") screenshotPath = next();
         else if (a == "--shot") {
             const std::string v = next();
@@ -142,6 +150,7 @@ int main(int argc, char** argv) {
     // A fixed RTC start, so runs repeat: 2026-01-01 00:00:00 as Unix seconds. ASSUMPTION "Revo RTC epoch":
     // the RTC counts Unix seconds; M4 checks the clock EPOC shows.
     WindermereOptions options = revoBoard::revo(1767225600u);
+    for (const auto& [ch, v] : adcSet) options.adc[ch] = v;
     std::string error;
     auto machine = WindermereMachine::create(options, rom, fast, error);
     if (!machine) { std::fprintf(stderr, "machine: %s\n", error.c_str()); return 1; }
@@ -260,6 +269,9 @@ int main(int argc, char** argv) {
         std::printf("lcd:");
         for (unsigned i = 0; i < 12; ++i) std::printf(" %03x=%08x", 0x200 + 4 * i, s.lcd.reg[i]);
         std::printf(" pumpcon=%08x lcdmux=%02x\n", s.pumpcon, s.gpio.lcdmux);
+        std::printf("adc conversions by channel:");
+        for (unsigned c = 0; c < 8; ++c) std::printf(" %" PRIu64, s.ssp.channelConversions[c]);
+        std::printf("\n");
     }
     for (const uint32_t va : peeks) {
         uint32_t word = 0;

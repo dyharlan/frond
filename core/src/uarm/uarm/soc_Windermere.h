@@ -106,7 +106,7 @@ struct WinSsp {
     unsigned rxHead = 0, rxCount = 0;
     uint16_t result = 0;
     unsigned phase = 0;  // frames since the last command
-    uint64_t conversions = 0;
+    uint64_t conversions = 0, channelConversions[8]{};
     // The ADC's eight inputs, 12 bits each, set by the board.
     uint16_t channel[8]{};
     void reset() { sscr0 = sscr1 = sssr = 0; rxHead = rxCount = 0; phase = 0; result = 0; }
