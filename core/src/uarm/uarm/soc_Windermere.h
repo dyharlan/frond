@@ -56,7 +56,7 @@ struct WinRtc {
     // 32768 Hz ticks into the current second.
     uint32_t sub = 0;
     uint64_t ticks = 0, watchdogs = 0;
-    void reset(uint32_t start) { seconds = start; match = 0; sub = 0; }
+    void reset(uint32_t start) { seconds = start; match = 0; sub = 0; ticks = watchdogs = 0; }
     void advance(uint64_t n, WinIntc& intc);
     // 32768 Hz ticks to the next tick or second.
     uint64_t ticksToEvent() const { return 512 - (sub & 511); }
@@ -136,7 +136,7 @@ struct WinPower {
     // PWRSR's flags outside the divider: ASSUMPTION "Windermere PWRSR flags": all 0 (battery power, no
     // cold start flag) until M6 reads how EKern uses bit 7 and bits 14-15.
     uint32_t flags = 0;
-    void reset() { pwrcnt = 0; }
+    void reset() { pwrcnt = 0; halts = standbys = 0; flags = 0; }
     // PWRCNT bit 2: CPU at 10 x the 3.6864 MHz crystal, else 5 x.
     bool fastClock() const { return pwrcnt & 4; }
 };

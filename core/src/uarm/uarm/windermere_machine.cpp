@@ -49,7 +49,14 @@ std::unique_ptr<WindermereMachine> WindermereMachine::create(const WindermereOpt
     m->mem = memInit();
     // uARM has no teardown for the bus or CPU, which live as long as the process, as with the other machines.
     // The bus has one ROM slot, so CS0 (the bootstrap and EKern) gets it and CS1 goes through access().
-    romInit(m->mem, 0, m->romImage.data(), chip);
+    // A write to the first copy stops the run like one to the others.
+    romSetWriteHook(romInit(m->mem, 0, m->romImage.data(), chip),
+                    [](void* context, uint32_t pa, uint_fast8_t size, const void* data) {
+                        uint32_t value = 0;
+                        if (size <= 4) std::memcpy(&value, data, size);
+                        return static_cast<WindermereMachine*>(context)->refuse(pa, size, true, value, "write to ROM");
+                    },
+                    m.get());
     if (!memoryBufferAllocate(&m->ramMemory, options.ramBytes)) {
         error = "DRAM could not be allocated";
         return nullptr;
@@ -100,6 +107,9 @@ WindermereMachine::~WindermereMachine() {
 }
 
 void WindermereMachine::start() {
+    cycleCount = idleCount = elapsedNs = batchAdvanced = 0;
+    nsRest = rest512k = rest2k = rest32k = 0;
+    emptyBankAccesses = 0;
     soc.reset(options.rtcStart);
     for (unsigned p = 0; p < WinGpio::count; ++p) soc.gpio.input[p] = options.pinLevels[p];
     eeprom.resetPins();
@@ -224,10 +234,7 @@ bool WindermereMachine::mmio(uint32_t offset, unsigned size, bool write, uint32_
 
 // The board's pins after a GPIO change: the EEPROM on PB0 (CS), PB1 (clock), PE2 (data in), PE3 (data out).
 void WindermereMachine::pins() {
-    const WinGpio& g = soc.gpio;
-    eeprom.pins(g.pin(WinGpio::b, 0), g.pin(WinGpio::b, 1), g.output(WinGpio::e, 2), g.pin(WinGpio::e, 2));
-    uint8_t& e = soc.gpio.input[WinGpio::e];
-    e = uint8_t((e & ~8u) | (eeprom.dataOut() ? 8u : 0u));
+    revoEepromPins(soc, eeprom);
 }
 
 void WindermereMachine::updateLines() {
@@ -256,6 +263,7 @@ void WindermereMachine::advance(uint64_t clocks) {
     const uint64_t t32k = mulDiv(clocks, hz32k, hz, rest32k);
     soc.advance(t512k, t2k, t32k);
     eeprom.advance(ns);
+    revoEepromSample(soc, eeprom);
     updateLines();
 }
 

@@ -3457,7 +3457,7 @@ WINDERMERE_HEADERS = core/src/uarm/uarm/soc_Windermere.h core/src/uarm/uarm/wind
 revo-boot-probe: $(OBJ_ROOT)/revo-boot-probe
 $(OBJ_ROOT)/revo-boot-probe: out/frond tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp \
 		$(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
-	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' > $(OBJ_ROOT)/revo-core.rsp
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' ! -name 'soc_Windermere*' ! -name 'windermere_*' > $(OBJ_ROOT)/revo-core.rsp
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
 		tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp $(WINDERMERE_SOURCES) \
 		@$(OBJ_ROOT)/revo-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@

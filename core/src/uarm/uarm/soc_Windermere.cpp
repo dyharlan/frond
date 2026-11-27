@@ -13,6 +13,7 @@ void Windermere::reset(uint32_t rtcStart) {
     // ASSUMPTION "Windermere MEMCFG1 at reset": 0, a 32-bit CS0. The bootstrap then sets CS1 to 32 bits too.
     memcfg1 = memcfg2 = dramcfg = pumpcon = bzcont = 0;
     haltRequested = standbyRequested = false;
+    tickAcks = 0;
 }
 
 void Windermere::advance(uint64_t ticks512k, uint64_t ticks2k, uint64_t ticks32k) {
@@ -44,7 +45,8 @@ WinAccess Windermere::access(uint32_t offset, unsigned size, bool write, uint32_
         else f();
     };
 
-    if (word >= 0x200 && word <= 0x22c) {
+    // Only the LCD registers EKern and ECust use; 0x208, 0x20c, 0x22c and the rest stop the machine.
+    if (word >= 0x200 && word <= 0x228 && word != 0x208 && word != 0x20c) {
         rw(lcd.reg[(word - 0x200) / 4]);
     } else if (word >= 0x600 && word < 0x620) {
         result = uartAccess(0, word - 0x600, write, v);

@@ -12,6 +12,7 @@
 #include <string>
 
 #include "Microwire64x16.h"
+#include "soc_Windermere.h"
 
 struct RevoEepromContents {
     std::array<uint8_t, 128> bytes{};
@@ -88,5 +89,18 @@ class RevoEeprom {
    private:
     Microwire64x16 chip;
 };
+
+// PE3 takes the EEPROM's output; called after the chip's pins or time change.
+inline void revoEepromSample(Windermere& soc, const RevoEeprom& eeprom) {
+    uint8_t& e = soc.gpio.input[WinGpio::e];
+    e = uint8_t((e & ~8u) | (eeprom.dataOut() ? 8u : 0u));
+}
+
+// The board's wiring after a GPIO change: PB0 (CS), PB1 (clock), PE2 (data in), PE3 (data out).
+inline void revoEepromPins(Windermere& soc, RevoEeprom& eeprom) {
+    const WinGpio& g = soc.gpio;
+    eeprom.pins(g.pin(WinGpio::b, 0), g.pin(WinGpio::b, 1), g.output(WinGpio::e, 2), g.pin(WinGpio::e, 2));
+    revoEepromSample(soc, eeprom);
+}
 
 #endif

@@ -27,7 +27,7 @@ bool unknown(Windermere& w, uint32_t off, bool write, unsigned size = 4) {
 void testUnknown() {
     Windermere w;
     w.reset(0);
-    for (uint32_t off : {0x008u, 0x0fcu, 0x230u, 0x510u, 0x518u, 0x620u, 0x800u, 0xa10u, 0xb08u, 0xc10u,
+    for (uint32_t off : {0x008u, 0x0fcu, 0x208u, 0x20cu, 0x22cu, 0x230u, 0x510u, 0x518u, 0x620u, 0x800u, 0xa10u, 0xb08u, 0xc10u,
                          0xc44u, 0xd14u, 0xe30u, 0xffcu})
         assert(unknown(w, off, false) && unknown(w, off, true));
     // Write-only and read-only registers the other way.
@@ -190,6 +190,18 @@ void testUartAndSsp() {
 
 // Reads the EEPROM as ECust does: CS high, start bit, read opcode 10, six address bits, then 16 data bits
 // MSB first on PE3, each bit on a clock rising edge on PB1.
+// Counters and rests a run leaves behind are all back at zero after reset, so a second start matches a first.
+void testReset() {
+    Windermere w;
+    w.reset(5);
+    w.rtc.ticks = w.rtc.watchdogs = w.tickAcks = 9;
+    w.power.halts = w.power.standbys = w.power.flags = 3;
+    w.lcd.reg[2] = 1;
+    w.reset(5);
+    assert(!w.rtc.ticks && !w.rtc.watchdogs && !w.tickAcks);
+    assert(!w.power.halts && !w.power.standbys && !w.power.flags && !w.lcd.reg[2]);
+}
+
 void testEeprom() {
     const RevoEepromContents c = revoEeprom::make(8u << 20, "FROND0000000001", 2);
     assert(revoEeprom::valid(c) && c.bytes[3] == 0 && c.bytes[0x3a] == 0xf2 && c.bytes[0x28] == 15);
@@ -200,11 +212,7 @@ void testEeprom() {
     w.reset(0);
     RevoEeprom e;
     e.load(c);
-    w.pinsChanged = [&] {
-        const WinGpio& g = w.gpio;
-        e.pins(g.pin(WinGpio::b, 0), g.pin(WinGpio::b, 1), g.output(WinGpio::e, 2), g.pin(WinGpio::e, 2));
-        w.gpio.input[WinGpio::e] = uint8_t((w.gpio.input[WinGpio::e] & ~8u) | (e.dataOut() ? 8u : 0u));
-    };
+    w.pinsChanged = [&] { revoEepromPins(w, e); };
     wr(w, 0xe14, 0x3f, 1);
     wr(w, 0xe24, 7, 1);
     uint8_t b = 0, pe = 0;
@@ -240,6 +248,7 @@ int main() {
     testRtcAndPower();
     testGpio();
     testUartAndSsp();
+    testReset();
     testEeprom();
     std::printf("windermere-blocks: ok\n");
     return 0;

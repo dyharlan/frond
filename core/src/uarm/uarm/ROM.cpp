@@ -17,6 +17,8 @@ struct ArmRom {
     uint32_t *dataPeephole;
     bool ownsData;
     bool protectedFlash;
+    RomWriteHook writeHook;
+    void *writeHookContext;
 };
 
 template <int size>
@@ -67,7 +69,10 @@ static bool access(uint8_t *source, void *bufP) {
 template <int size, bool write>
 bool romAccessF(void *userData, uint32_t pa, void *bufP) {
     struct ArmRom *rom = (struct ArmRom *)userData;
-    if constexpr (write) return rom->protectedFlash;
+    if constexpr (write) {
+        if (rom->writeHook) return rom->writeHook(rom->writeHookContext, pa, size, bufP);
+        return rom->protectedFlash;
+    }
 
     return access<size>((uint8_t *)rom->data + (pa - rom->base), bufP);
 }
@@ -85,7 +90,11 @@ DECLARE_ACCESS_F_SIZE(32)
 DECLARE_ACCESS_F_SIZE(64)
 
 bool romAccessF(void *userData, uint32_t pa, uint_fast8_t size, bool write, void *bufP) {
-    if (write) return static_cast<ArmRom*>(userData)->protectedFlash;
+    if (write) {
+        ArmRom *rom = static_cast<ArmRom*>(userData);
+        if (rom->writeHook) return rom->writeHook(rom->writeHookContext, pa, size, bufP);
+        return rom->protectedFlash;
+    }
 
     switch (size) {
         case 1:
@@ -168,6 +177,11 @@ struct ArmRom *romInit(struct ArmMem *mem, uint32_t adr, void *data, uint32_t si
 }
 
 void romSetProtectedFlash(ArmRom* rom) { rom->protectedFlash = true; }
+
+void romSetWriteHook(ArmRom* rom, RomWriteHook hook, void *context) {
+    rom->writeHook = hook;
+    rom->writeHookContext = context;
+}
 
 void romRelease(struct ArmRom *rom) {
     if (!rom) return;
