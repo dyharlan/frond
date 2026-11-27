@@ -17,9 +17,9 @@ struct WindermereOptions {
     uint32_t romChipBytes = 4u << 20;
     // DRAM on the first bank (0xc0000000), repeating through its 256 MiB; the other three banks are empty.
     uint32_t ramBytes = 8u << 20;
-    // Board inputs on ports A to E where the pin isn't driven. ASSUMPTION "Revo idle pins": all low
-    // (no key, no dock, no DC) until M3 and M6 read what each pin means, but PD7, the HDQ line to the
-    // BQ2018 fuel gauge, which idles high (pulled up).
+    // Board inputs on ports A to E where the pin isn't driven (keys come in through keyboardRows).
+    // ASSUMPTION "Revo idle pins": all low (no dock, no DC) until M6 reads what each pin means, but PD7,
+    // the HDQ line to the BQ2018 fuel gauge, which idles high (pulled up).
     uint8_t pinLevels[5] = {0, 0, 0, 0x80, 0};
     // ADC inputs, 12 bits. EKern (0x50004130, 0x50004224) takes each as n * 3600 / 4096 and the battery as
     // channel 2 * 1300 / channel 6, in mV, then a percentage from a table over 2050 to 3300 mV; at 0 % with

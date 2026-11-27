@@ -207,7 +207,7 @@ class Windermere {
     bool haltRequested = false, standbyRequested = false;
     // After a write to a GPIO data, DDR or KSCAN register, for the board's pins.
     std::function<void()> pinsChanged;
-    // Port A's inputs while KSCAN drives the columns, for the keyboard (M3); null reads no keys down.
+    // Port A's inputs while KSCAN drives the columns (the board's key matrix); null reads no keys down.
     std::function<uint8_t(uint8_t kscan)> keyboardRows;
 
    private:
