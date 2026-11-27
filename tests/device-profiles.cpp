@@ -25,6 +25,7 @@ static void palmIiiProfile();
 static void vzProfiles();
 static void t415();
 static void rx1950();
+static void psionRevo();
 // The VZ Palms: the m125, m500 and WorkPad c500, on the Dana's board.
 static bool vzPalm(const DeviceProfile5& p) { return p.board == DeviceBoard5::vz328 && !deviceTypeIsDana5(p.deviceType); }
 static void originalHz();
@@ -73,11 +74,12 @@ int main() {
                 : p.deviceType == deviceTypeDanaWireless ? ram == (16u << 20)
                 : p.deviceType == deviceTypeRx1950 ? ram == (32u << 20)
                 : p.deviceType == deviceTypeSpitz ? ram == (64u << 20)
+                : p.deviceType == deviceTypePsionRevo ? ram == (8u << 20)
                 : ram == (32u << 20) || (p.deviceType != deviceTypeTX && p.deviceType != deviceTypeZire72 && ram == (16u << 20));
             assert(deviceConfigurationSupportsRamSize(p.deviceType, ram) == expected);
         }
-        for (int mode : {INT_MIN, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, INT_MAX}) {
-            const bool expected = mode >= 1 && mode <= 11 &&
+        for (int mode : {INT_MIN, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, INT_MAX}) {
+            const bool expected = mode >= 1 && mode <= 12 &&
                 ((p.deviceType == deviceTypePV && mode <= 8) || mode == int(p.defaultDisplay));
             assert(deviceConfigurationDeviceSupportsDisplayMode(p.deviceType, DisplayMode(mode)) == expected);
         }
@@ -120,7 +122,7 @@ int main() {
         nor.resize(at + 12);
         assert(!inspect().profile && !inspect().hasHeader);
     }
-    assert(desktopCount == 27 && names.size() == 31 && types.size() == 29);
+    assert(desktopCount == 27 && names.size() == 32 && types.size() == 30);
     assert(std::string(deviceName5(deviceTypeTX)) == "palm-tx" && std::string(deviceName5(deviceTypeE2)) == "palm-e2");
     assert(deviceProfileNamed5("palm-tx")->capabilities.serial && deviceProfileNamed5("palm-e2")->capabilities.serial);
     // Unknown names are refused, including numbers, old ids, case and prefixes.
@@ -128,7 +130,7 @@ int main() {
         assert(!deviceProfileNamed5(name) && deviceTypeNamed5(name) == deviceTypeInvalid);
     }
     assert(!deviceProfileNamed5(nullptr) && !deviceName5(deviceTypeInvalid) && !deviceName5(99));
-    for (int id : {INT_MIN, -1, int(deviceTypeSpitz) + 1, 99, INT_MAX}) {
+    for (int id : {INT_MIN, -1, int(deviceTypePsionRevo) + 1, 99, INT_MAX}) {
         assert(!deviceProfile5(id) && !deviceProfileSupportsDesktop5(id));
         assert(!deviceProfileSupportsRam5(id, 32u << 20));
         assert(!deviceProfileSupportsDisplay5(id, 6));
@@ -457,6 +459,7 @@ int main() {
     danaInventory();
     danaWirelessInventory();
     originalHz();
+    psionRevo();
 
     // Public header layout and IDs from RomInfo5, no dump data.
     for (auto hal : {0x68737072u, 0x446d4752u, 0x50765076u, 0x615a3732u, 0x12345678u}) {
@@ -580,9 +583,45 @@ static void originalHz() {
         const bool pxa25x = p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeFrankenE2 || p.deviceType == deviceTypeTG50;
         assert(deviceProfileOriginalHz5(p.deviceType) ==
                (pxa270 ? 312000000u : pxa25x ? 200000000u : p.deviceType == deviceTypeRx1950 ? 296352000u :
-                p.deviceType == deviceTypeSpitz ? 416000000u : 100000000u));
+                p.deviceType == deviceTypeSpitz ? 416000000u : p.deviceType == deviceTypePsionRevo ? 36864000u : 100000000u));
     }
     assert(deviceProfileOriginalHz5(deviceTypeInvalid) == 100000000 && deviceProfileOriginalHz5(deviceTypeIIIx) == 100000000);
+}
+
+// Psion Revo: the Windermere board, run by frond from its ROM image (told by its EPOC header) but not offered
+// yet, and not a Palm OS runner device.
+static void psionRevo() {
+    const auto* p = deviceProfileNamed5("psion-revo");
+    assert(p && p->deviceType == deviceTypePsionRevo && deviceProfile5(deviceTypePsionRevo) == p);
+    assert(p->board == DeviceBoard5::windermereRevo && p->detect == DeviceDetect5::epocRom && p->art == DeviceArt::revo);
+    assert(p->cohort == DeviceCohort5::epoc && p->support == DeviceSupport5::staged && p->group == DeviceGroup5::psion);
+    assert(!p->frontend.available && !deviceProfileSupportsDesktop5(p->deviceType));
+    assert(!deviceProfileRunnerEligible5(p->deviceType) && !deviceProfileRuns68k5(p->deviceType));
+    assert(deviceProfileOs5(*p) == DeviceOs5::epoc && std::string(deviceGroupName5(p->group)) == "Psion");
+    assert(std::find(std::begin(deviceGroups5), std::end(deviceGroups5), DeviceGroup5::psion) == std::end(deviceGroups5));
+    assert(p->norSize == (8u << 20) && p->nandSize == 0 && p->minRam == (8u << 20) && p->maxRam == (8u << 20));
+    const auto display = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
+    assert(display.width == 480 && display.height == 160 && display.graffitiHeight == 50);
+    assert(deviceConfigurationDisplayConfigForMode(DisplayMode::mode_480x160).graffitiHeight == 0);
+
+    std::vector<uint8_t> rom(8u << 20);
+    put32(rom, 0, 0xea00003e);
+    put32(rom, 4, 0xea0003cc);
+    put32(rom, 0x8c, 0x50000000);
+    put32(rom, 0x90, uint32_t(rom.size()));
+    assert(deviceProfileEpocRom5(rom.data(), rom.size()) == DeviceEpocRom5::revo);
+    assert(deviceProfileEpocRom5(rom.data(), rom.size() - 1) == DeviceEpocRom5::none);
+    assert(deviceProfileEpocRom5(nullptr, rom.size()) == DeviceEpocRom5::none);
+    for (size_t at : {0, 4, 0x8c, 0x90}) {
+        auto bad = rom;
+        bad[at] ^= 1;
+        assert(deviceProfileEpocRom5(bad.data(), bad.size()) == DeviceEpocRom5::none);
+    }
+    rom.resize(16u << 20);
+    assert(deviceProfileEpocRom5(rom.data(), rom.size()) == DeviceEpocRom5::none);
+    put32(rom, 0x90, uint32_t(rom.size()));
+    assert(deviceProfileEpocRom5(rom.data(), rom.size()) == DeviceEpocRom5::revoPlus);
+    std::cout << "PASS: Psion Revo profile and EPOC ROM detection\n";
 }
 
 // Palm IIIx: an ez328 board for frond-68k on the desktop, told from its ROM's big-endian card header alone.

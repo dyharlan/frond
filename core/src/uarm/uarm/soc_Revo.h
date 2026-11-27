@@ -1,0 +1,98 @@
+#ifndef FROND_SOC_REVO_H
+#define FROND_SOC_REVO_H
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "SoC.h"
+#include "windermere_machine.h"
+
+// The Psion Revo in the normal runtime: the Windermere machine (windermere_machine.h) with the Revo board
+// (revo_board.h). EPOC, so no PACE or guest calls. The session's NOR is the ROM image; DRAM, with the C:
+// drive in it, is in the saved state. One per process, as the CPU is.
+//
+// Input: host keys revoKey(column, row) are the keyboard, keyIdPower is Esc (the On key) and the four
+// arrow ids are the arrow keys. The pen reaches the panel past the LCD for the icon bar (penLeft to
+// penRight, penTop to penBottom in LCD pixels).
+class SocRevo : public SoC {
+   public:
+    static constexpr int penLeft = -46, penTop = -18, penRight = 512, penBottom = 210;
+
+    // rtcStart is the RTC's seconds at power on (EPOC counts from 2000-01-01). nullptr with the reason in
+    // error for anything but a Revo ROM image.
+    static SocRevo* Create(const uint8_t* rom, size_t size, uint32_t rtcStart, std::string& error);
+
+    // The reset button: a warm boot with C: kept.
+    void Reset() override;
+    // A cold start: DRAM cleared, so C: is empty, with the RTC from rtcStart again.
+    void HardReset() override;
+    bool HardResetSupported() const override { return true; }
+    uint64_t Run(uint64_t maxCycles, uint64_t cyclesPerSecond) override;
+    uint64_t CoreHz() const override;
+    bool RunToPaceSyscall(uint16_t, uint64_t, uint64_t) override { return false; }
+    bool ExecuteInjected(uint64_t, uint64_t) override { return false; }
+    bool Save() override;
+    bool Load(size_t savestateSize, void* savestateData) override;
+    Buffer GetRomData() override { return {.size = rom.size(), .data = rom.data()}; }
+    Buffer GetSavestate() override { return {.size = saved.size(), .data = saved.data()}; }
+    void DumpMMU() override {}
+    void JamKey(enum KeyId key, uint32_t durationMsec) override;
+    bool PrepareM68kSupport() override { return false; }
+    bool GuestServicesSupported() const override { return false; }
+    uint64_t GetTime() override { return machine->nanoseconds(); }
+    uint32_t* GetPendingFrame(uint32_t& firstDirtyLine, uint32_t& lastDirtyLine) override;
+    void ResetPendingFrame() override;
+    DeviceType5 GetDeviceType() override { return deviceTypePsionRevo; }
+    DisplayMode GetDisplayMode() override { return DisplayMode::mode_480x160; }
+    void SuspendTimerInterrupts(bool) override {}
+    // Off in standby or with the panel off.
+    bool LcdEnabled() override { return !machine->inStandby() && machine->soc.lcd.on(); }
+    bool PowerSleeping() const override { return machine->inStandby(); }
+    void ForwardClock(uint64_t seconds) override;
+    bool PenPanel(int& left, int& top, int& right, int& bottom) const override;
+
+    bool Halted() const { return halted; }
+    std::string StopText() const { return halted ? machine->stopText() : std::string(); }
+    WindermereMachine& Machine() { return *machine; }
+
+   protected:
+    void OnSetFramebufferDirty() override { redraw = true; }
+    bool OnSleep() override { return false; }
+    void OnWakeup() override {}
+    void OnSetAudioQueue(struct AudioQueue*) override {}
+    void OnSetPcmOutputEnabled() override {}
+    void OnSetPcmSuspended() override {}
+    void OnSdInsert() override {}
+    void OnSdRemount() override {}
+    void OnSdEject() override {}
+
+   private:
+    SocRevo() = default;
+    void PumpInput();
+    // After a load or reset: host keys and pen up, the frame drawn again.
+    void StateChanged();
+    // The matrix spot of a host key, false for a key the Revo hasn't got.
+    static bool KeySpot(KeyId key, unsigned& column, unsigned& row);
+
+    std::vector<uint8_t> rom, saved;
+    std::unique_ptr<WindermereMachine> machine;
+    uint32_t rtcStart{0};
+    bool halted{false};
+    // Guest time the pen and each key last went down: an up waits until it has been down minHoldNs, so a
+    // quick host click still reaches EKeyb's scan and Exyin's readings.
+    static constexpr uint64_t minHoldNs = 80000000;
+    uint64_t penDownAt{0}, keyDownAt[8][7]{};
+    // Keys held through JamKey, let go when guest time reaches untilNs.
+    struct Jam { KeyId key; uint64_t untilNs; };
+    std::vector<Jam> jams;
+    // The frame handed out, 0xffBBGGRR, and its rows changed since the last ResetPendingFrame.
+    std::vector<uint32_t> pixels;
+    uint32_t dirtyFirst{UINT32_MAX}, dirtyLast{0};
+    bool pending{false}, redraw{true};
+    // Guest ns Run still owes the main loop, as cycles.
+    uint64_t creditRemainder{0};
+};
+
+#endif

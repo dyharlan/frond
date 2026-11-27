@@ -1,0 +1,237 @@
+#include "soc_Revo.h"
+
+#include <algorithm>
+#include <chrono>
+#include <iostream>
+
+#include "device_configuration.h"
+#include "revo_board.h"
+
+namespace {
+// Each machine run covers up to sliceNs of guest time, so input lands within a millisecond of it.
+constexpr uint64_t sliceNs = 1000000;
+// Run stops after this much host time even short of the guest time asked for, so the app keeps up.
+constexpr auto runHostLimit = std::chrono::milliseconds(12);
+
+uint32_t abgr(uint8_t grey) { return 0xff000000u | uint32_t(grey) << 16 | uint32_t(grey) << 8 | grey; }
+}  // namespace
+
+SocRevo* SocRevo::Create(const uint8_t* data, size_t size, uint32_t rtcStart, std::string& error) {
+    if (deviceProfileEpocRom5(data, size) != DeviceEpocRom5::revo) {
+        error = deviceProfileEpocRom5(data, size) == DeviceEpocRom5::revoPlus
+                    ? "a 16 MiB Revo Plus ROM, which Frond doesn't run yet"
+                    : "not a Psion Revo ROM image (8 MiB, EPOC Release 5)";
+        return nullptr;
+    }
+    std::unique_ptr<SocRevo> soc(new SocRevo());
+    soc->rom.assign(data, data + size);
+    soc->rtcStart = rtcStart;
+    soc->machine = WindermereMachine::create(revoBoard::revo(rtcStart), soc->rom, false, error);
+    if (!soc->machine) return nullptr;
+    soc->displayConfiguration = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
+    soc->ramSize = soc->machine->dramBytes();
+    soc->StateChanged();
+    // The owner keeps it for the life of the process, like the machine inside.
+    return soc.release();
+}
+
+// The clock PWRCNT picks. The machine has no clock multiplier yet, so Faster runs as Original.
+uint64_t SocRevo::CoreHz() const { return machine->soc.cpuHz(); }
+
+bool SocRevo::KeySpot(KeyId key, unsigned& column, unsigned& row) {
+    auto spot = [&](const char* name) {
+        const auto* k = revoBoard::findKey(name);
+        column = k->column;
+        row = k->row;
+        return true;
+    };
+    switch (key) {
+        case keyIdPower: return spot("esc");
+        case keyIdUp: return spot("up");
+        case keyIdDown: return spot("down");
+        case keyIdLeft: return spot("left");
+        case keyIdRight: return spot("right");
+        default: break;
+    }
+    const int n = int(key) - int(keyIdKeyboard);
+    if (n < 0 || n >= 8 * 7) return false;
+    column = unsigned(n / 7);
+    row = unsigned(n % 7);
+    return true;
+}
+
+void SocRevo::StateChanged() {
+    const auto stop = machine->stopInfo().stop;
+    halted = stop != WinStop::running && stop != WinStop::budget;
+    jams.clear();
+    // The host's keys and pen are up now.
+    for (unsigned c = 0; c < 8; ++c)
+        for (unsigned r = 0; r < 7; ++r)
+            if (machine->keyDown(c, r)) machine->setKey(c, r, false);
+    if (machine->penDown()) machine->setPen(false);
+    penDownAt = 0;
+    for (auto& column : keyDownAt) std::fill(std::begin(column), std::end(column), 0);
+    redraw = true;
+    pending = false;
+}
+
+void SocRevo::Reset() {
+    SoC::Reset();
+    machine->softReset();
+    StateChanged();
+}
+
+void SocRevo::HardReset() {
+    SoC::Reset();
+    machine->hardReset(rtcStart);
+    StateChanged();
+}
+
+bool SocRevo::Save() {
+    std::string why;
+    if (halted || !machine->saveState(saved, why)) {
+        std::cerr << "Psion Revo: not saved, " << (halted ? std::string("the machine has stopped") : why) << std::endl;
+        return false;
+    }
+    return true;
+}
+
+bool SocRevo::Load(size_t savestateSize, void* savestateData) {
+    // A machine started from the ROM has no state to load.
+    if (!savestateSize || !savestateData) return true;
+    std::string why;
+    if (!machine->loadState(static_cast<const uint8_t*>(savestateData), savestateSize, why)) {
+        std::cerr << "Psion Revo: saved state refused: " << why << std::endl;
+        return false;
+    }
+    StateChanged();
+    return true;
+}
+
+void SocRevo::ForwardClock(uint64_t seconds) {
+    if (!seconds || halted) return;
+    machine->forwardClock(seconds);
+}
+
+bool SocRevo::PenPanel(int& left, int& top, int& right, int& bottom) const {
+    left = penLeft;
+    top = penTop;
+    right = penRight;
+    bottom = penBottom;
+    return true;
+}
+
+void SocRevo::JamKey(enum KeyId key, uint32_t durationMsec) {
+    unsigned column, row;
+    if (halted || !KeySpot(key, column, row)) return;
+    machine->setKey(column, row, true);
+    jams.push_back({key, machine->nanoseconds() + uint64_t(durationMsec) * 1000000});
+}
+
+// Hands queued host input to the machine. An up for a key or the pen that went down less than minHoldNs ago
+// waits, with everything after it, for a later call.
+void SocRevo::PumpInput() {
+    const uint64_t now = machine->nanoseconds();
+    for (auto it = jams.begin(); it != jams.end();) {
+        unsigned column, row;
+        if (it->untilNs > now) { ++it; continue; }
+        if (KeySpot(it->key, column, row)) machine->setKey(column, row, false);
+        it = jams.erase(it);
+    }
+    while (keyEventQueue->GetSize()) {
+        const KeyEvent event = keyEventQueue->Peek();
+        unsigned column, row;
+        if (KeySpot(event.key, column, row)) {
+            if (!event.keyDown && machine->keyDown(column, row) && now < keyDownAt[column][row] + minHoldNs) break;
+            if (event.keyDown && !machine->keyDown(column, row)) keyDownAt[column][row] = now;
+            machine->setKey(column, row, event.keyDown);
+        }
+        keyEventQueue->Pop();
+    }
+    while (penEventQueue->GetSize()) {
+        const PenEvent event = penEventQueue->Peek();
+        if (!event.penDown && machine->penDown() && now < penDownAt + minHoldNs) break;
+        if (event.penDown && !machine->penDown()) penDownAt = now;
+        if (event.penDown)
+            machine->setPen(true, std::clamp(event.x, penLeft, penRight), std::clamp(event.y, penTop, penBottom));
+        else
+            machine->setPen(false);
+        penEventQueue->Pop();
+    }
+}
+
+// Runs the guest for at least maxCycles / cyclesPerSecond of its own time, or for a short stretch of host
+// time when it can't keep up, and returns the guest time that passed in the same cycle units.
+uint64_t SocRevo::Run(uint64_t maxCycles, uint64_t cyclesPerSecond) {
+    if (halted || !cyclesPerSecond) {
+        keyEventQueue->Clear();
+        penEventQueue->Clear();
+        return maxCycles;
+    }
+    const uint64_t before = machine->nanoseconds();
+    const uint64_t wanted = std::max<uint64_t>(1, uint64_t(__uint128_t(maxCycles) * 1000000000 / cyclesPerSecond));
+    const auto started = std::chrono::steady_clock::now();
+    for (;;) {
+        PumpInput();
+        const uint64_t hz = machine->soc.cpuHz();
+        const uint64_t left = before + wanted - std::min(before + wanted, machine->nanoseconds());
+        const uint64_t ns = std::min(sliceNs, std::max<uint64_t>(left, 1));
+        const WinStop stop = machine->run(std::max<uint64_t>(1, uint64_t(__uint128_t(ns) * hz / 1000000000)));
+        if (stop != WinStop::budget) {
+            halted = true;
+            std::cerr << "Psion Revo: the machine stopped: " << machine->stopText() << std::endl;
+            break;
+        }
+        if (machine->nanoseconds() >= before + wanted) break;
+        if (std::chrono::steady_clock::now() - started >= runHostLimit) break;
+        if (HostInputPending()) break;
+    }
+    if (halted) return maxCycles;
+    const uint64_t elapsed = machine->nanoseconds() - before;
+    const __uint128_t credit = __uint128_t(elapsed) * cyclesPerSecond + creditRemainder;
+    creditRemainder = uint64_t(credit % 1000000000);
+    return uint64_t(std::min<__uint128_t>(credit / 1000000000, UINT64_MAX));
+}
+
+// The LCD as greys at the contrast (WindermereMachine::screenGrey), black while it's off or before EPOC has
+// set it up.
+uint32_t* SocRevo::GetPendingFrame(uint32_t& firstDirtyLine, uint32_t& lastDirtyLine) {
+    const unsigned width = displayConfiguration.width, height = displayConfiguration.height;
+    if (pixels.size() != size_t(width) * height) {
+        pixels.assign(size_t(width) * height, abgr(0));
+        redraw = true;
+    }
+    std::vector<uint8_t> grey;
+    unsigned w = 0, h = 0;
+    const bool on = LcdEnabled() && machine->screenGrey(grey, w, h) && w == width && h == height;
+    for (unsigned y = 0; y < height; ++y) {
+        uint32_t* line = pixels.data() + size_t(y) * width;
+        bool changed = false;
+        for (unsigned x = 0; x < width; ++x) {
+            const uint32_t p = on ? abgr(grey[size_t(y) * width + x]) : abgr(0);
+            if (line[x] != p) {
+                line[x] = p;
+                changed = true;
+            }
+        }
+        if (changed || redraw) {
+            dirtyFirst = std::min(dirtyFirst, y);
+            dirtyLast = std::max(dirtyLast, y);
+            pending = true;
+        }
+    }
+    if (redraw) {
+        redraw = false;
+        ClearFramebufferDirty();
+    }
+    if (!pending) return nullptr;
+    firstDirtyLine = dirtyFirst <= dirtyLast ? dirtyFirst : 0;
+    lastDirtyLine = dirtyFirst <= dirtyLast ? dirtyLast : 0;
+    return pixels.data();
+}
+
+void SocRevo::ResetPendingFrame() {
+    pending = false;
+    dirtyFirst = UINT32_MAX;
+    dirtyLast = 0;
+}

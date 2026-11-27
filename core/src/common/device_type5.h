@@ -31,6 +31,7 @@ enum DeviceType5 {
     deviceTypeZodiac1 = 26,
     deviceTypePalmIII = 27,
     deviceTypeSpitz = 28,
+    deviceTypePsionRevo = 29,
     deviceTypeInvalid = -1
 };
 

@@ -184,6 +184,12 @@ class SoC {
     // A power press from the host the guest may not have had yet: held, queued or jammed.
     bool PowerKeyPending();
     void PenDown(int x, int y);
+    // A touch panel that runs past the LCD and silkscreen: the pen's reach in screen pixels, right and bottom
+    // included. False where the pen stays on the screen and silkscreen.
+    virtual bool PenPanel(int& left, int& top, int& right, int& bottom) const {
+        (void)left, (void)top, (void)right, (void)bottom;
+        return false;
+    }
     bool SpitzTabletKeyDown(unsigned index);
     void PenUp();
     // The clock key and pen events are stamped with, in milliseconds; null is the host's steady clock.

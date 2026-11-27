@@ -3448,7 +3448,7 @@ test-rx1950-boot: $(OBJ_ROOT)/rx1950-boot
 	python3 tests/rx1950-boot.py $(OBJ_ROOT)/rx1950-boot
 
 # The Windermere machine (the Psion Revo): its blocks and the boot probe, which runs a Revo ROM to EKern's
-# scheduler ticks. Not in the core build yet (M4 adds the device); the tools take their own copies.
+# scheduler ticks. The core build has them too (SocRevo); the tools and tests take their own copies.
 WINDERMERE_SOURCES = core/src/uarm/uarm/soc_Windermere.cpp core/src/uarm/uarm/windermere_timers.cpp \
 	core/src/uarm/uarm/windermere_ssp.cpp core/src/uarm/uarm/windermere_lcd.cpp
 WINDERMERE_HEADERS = core/src/uarm/uarm/soc_Windermere.h core/src/uarm/uarm/windermere_machine.h \
@@ -3457,7 +3457,7 @@ WINDERMERE_HEADERS = core/src/uarm/uarm/soc_Windermere.h core/src/uarm/uarm/wind
 revo-boot-probe: $(OBJ_ROOT)/revo-boot-probe
 $(OBJ_ROOT)/revo-boot-probe: out/frond tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp \
 		$(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
-	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' ! -name 'soc_Windermere*' ! -name 'windermere_*' > $(OBJ_ROOT)/revo-core.rsp
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' ! -name 'soc_Windermere*' ! -name 'windermere_*' ! -name 'soc_Revo*' > $(OBJ_ROOT)/revo-core.rsp
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
 		tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp $(WINDERMERE_SOURCES) \
 		@$(OBJ_ROOT)/revo-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -lz -o $@
@@ -3477,10 +3477,16 @@ test-windermere-machine: $(OBJ_ROOT)/test-windermere-machine
 	$(OBJ_ROOT)/test-windermere-machine
 $(OBJ_ROOT)/test-windermere-machine: out/frond tests/windermere-machine.cpp core/src/uarm/uarm/windermere_machine.cpp \
 		$(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
-	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' ! -name 'soc_Windermere*' ! -name 'windermere_*' > $(OBJ_ROOT)/revo-machine-test.rsp
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' ! -name 'soc_Windermere*' ! -name 'windermere_*' ! -name 'soc_Revo*' > $(OBJ_ROOT)/revo-machine-test.rsp
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
 		tests/windermere-machine.cpp core/src/uarm/uarm/windermere_machine.cpp $(WINDERMERE_SOURCES) \
 		@$(OBJ_ROOT)/revo-machine-test.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
+
+# The saved state on the real Revo ROM (REVO_ROM, skipped without it): a Jotter note kept through a save and a
+# load in a fresh process, with the same digest as the run that went on.
+.PHONY: test-revo-session
+test-revo-session: $(OBJ_ROOT)/revo-boot-probe
+	python3 tests/revo-session.py
 
 .PHONY: test-linked-card-lock test-linked-card-lock-wine
 test-linked-card-lock:

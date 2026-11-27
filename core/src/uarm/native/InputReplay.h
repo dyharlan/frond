@@ -13,7 +13,10 @@ class SdlRenderer;
 
 class InputReplay {
    public:
-    bool Load(const std::string& path, int width, int height, std::string& error);
+    // Pen points go from left, top up to width, height (not included).
+    bool Load(const std::string& path, int width, int height, std::string& error, int left = 0, int top = 0);
+    // With the SoC's pen reach: its panel where it has one (SoC::PenPanel), else width x height.
+    bool Load(const std::string& path, const SoC* soc, int width, int height, std::string& error);
     // Delivers due events. Snapshot failures are recorded in SnapshotResults, not returned.
     void Dispatch(uint64_t elapsedMs, SoC& soc, SdlRenderer& renderer);
     // Same, with snapshots saved by save(path, blank), which works like

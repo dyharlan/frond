@@ -80,6 +80,7 @@ void frondGuestAttentionChanged(int ledColour, bool vibrate, bool lamp);
 #include "soc_pv.h"
 #include "soc_IMX1.h"
 #include "soc_S3C2442.h"
+#include "soc_Revo.h"
 #include "rx1950_nand_image.h"
 #include "spitz_nand.h"
 #include "CPU.h"
@@ -410,6 +411,13 @@ namespace {
         sdSwapped = contents.sdSwapped;
         sd2Swapped = contents.sd2Swapped;
         msSwapped = contents.msSwapped;
+        if (profile->detect == DeviceDetect5::epocRom) {
+            if (deviceProfileEpocRom5(static_cast<const uint8_t*>(nor.data), nor.size) != DeviceEpocRom5::revo) {
+                cerr << "session device profile does not match ROM" << endl;
+                return false;
+            }
+            return true;
+        }
         romInfo = RomInfo5(nor.data, nor.size);
         if (sessionDevice != deviceTypeSpitz && profile->detect != DeviceDetect5::norSize &&
             !deviceProfileTakesArmRom5(sessionDevice, romInfo.GetDeviceType())) {
@@ -421,7 +429,7 @@ namespace {
 
     bool readSession(const Options& options, Buffer& nor, Buffer& nand, Buffer& ram,
                      Buffer& savestate, uint32_t& ramSize, RomInfo5& romInfo,
-                     optional<DisplayMode>& displayMode, DeviceType5 requestedDevice,
+                     optional<DisplayMode>& displayMode, DeviceType5& requestedDevice,
                      DeviceType5& sessionDevice, bool& embeddedCard, std::string& sessionFolder) {
         const std::filesystem::path path(options.norOrSession);
         frondSession::Contents contents;
@@ -512,6 +520,27 @@ namespace {
             nor = {promSize, prom.release()};
             nand = {flash.size(), new uint8_t[flash.size()]};
             memcpy(nand.data, flash.data(), flash.size());
+            return true;
+        } else if (const auto epoc = deviceProfileEpocRom5(norOrSessionData.get(), norOrSessionLen);
+                   requestedDevice == deviceTypePsionRevo ||
+                   (requestedDevice == deviceTypeInvalid && epoc != DeviceEpocRom5::none)) {
+            // A Psion Revo ROM image, told by its EPOC header; the Revo has no NAND.
+            if (epoc != DeviceEpocRom5::revo) {
+                cerr << (epoc == DeviceEpocRom5::revoPlus ? "a 16 MiB Revo Plus ROM, which Frond doesn't run yet"
+                                                          : "Expected a Psion Revo ROM image (8 MiB, EPOC Release 5)")
+                     << endl;
+                return false;
+            }
+            if (options.nand) {
+                cerr << "The Psion Revo has no NAND" << endl;
+                return false;
+            }
+            requestedDevice = deviceTypePsionRevo;
+            ramSize = 0;
+            nor = {norOrSessionLen, norOrSessionData.release()};
+            nand = {0, nullptr};
+            ram.size = savestate.size = 0;
+            ram.data = savestate.data = nullptr;
             return true;
         } else {
             romInfo = RomInfo5(norOrSessionData.get(), norOrSessionLen);
@@ -707,6 +736,7 @@ namespace {
             ? sessionDevice : requestedDevice != deviceTypeInvalid ? requestedDevice
                                                                    : romInfo.GetDeviceType();
         const bool spitz = deviceType == deviceTypeSpitz;
+        const bool revo = deviceType == deviceTypePsionRevo;
         const bool fastEngine = options.engine.value_or(spitz ? "fast" : "exact") == "fast";
         if ((!spitz && (options.spitzProm || options.microdrive || options.compactFlash)) ||
             (options.compactFlashProtected && !options.compactFlash) ||
@@ -752,11 +782,13 @@ namespace {
                 cerr << "TX requires a 16 MiB NOR image and an explicit --nand image" << endl;
                 return false;
             }
+        } else if (revo) {
+            cerr << "device: " << deviceName5(deviceType) << " (Psion Revo ROM, " << nor.size << " bytes)" << endl;
         } else if (!rx1950 && !spitz) {
             romInfo.Print(cerr, deviceType);
         }
 
-        if (!spitz && !sizeDetected && (!romInfo.IsValid() || deviceType == DeviceType5::deviceTypeInvalid))
+        if (!spitz && !revo && !sizeDetected && (!romInfo.IsValid() || deviceType == DeviceType5::deviceTypeInvalid))
             return false;
 
         // A new rx1950 takes HP's CEBL.nbf as its NOR and an OS .nbf (HP's CEOS.nbf, or one that lays out the same) as --nand, made into the 64 MB flash here.
@@ -809,7 +841,7 @@ namespace {
         if (ramSize == 0) ramSize = isTx ? (32ul << 20) : romInfo.GetRecommendedRamSize();
         // The ROM header doesn't distinguish the Zodiac models or report their RAM sizes.
         if (!options.ramSize && sessionDevice == deviceTypeInvalid &&
-            (deviceProfile5(deviceType)->board == DeviceBoard5::imx1Zodiac || rx1950 || spitz))
+            (deviceProfile5(deviceType)->board == DeviceBoard5::imx1Zodiac || rx1950 || spitz || revo))
             ramSize = deviceProfile5(deviceType)->minRam;
 
         if (!deviceConfigurationSupportsRamSize(deviceType, ramSize)) {
@@ -851,8 +883,8 @@ namespace {
             return false;
         }
 
-        // The rx1950 runs here but isn't a runner device (frond-run, recipes and count-check are Palm OS only).
-        if (!deviceProfileRunnerEligible5(deviceType) && !rx1950 && !spitz) {
+        // The rx1950 and Revo run here but aren't runner devices (frond-run, recipes and count-check are Palm OS only).
+        if (!deviceProfileRunnerEligible5(deviceType) && !rx1950 && !spitz && !revo) {
             cerr << deviceName5(deviceType) << ": native board is not implemented" << endl;
             return false;
         }
@@ -893,10 +925,12 @@ namespace {
 
         InputReplay replay;
         string replayError;
+        // The Revo's pen also reaches the panel around its LCD.
         if (options.inputReplay &&
-            !replay.Load(*options.inputReplay, displayConfiguration.width,
-                         displayConfiguration.height + displayConfiguration.graffitiHeight,
-                         replayError)) {
+            !(revo ? replay.Load(*options.inputReplay, SocRevo::penRight + 1, SocRevo::penBottom + 1, replayError,
+                                 SocRevo::penLeft, SocRevo::penTop)
+                   : replay.Load(*options.inputReplay, displayConfiguration.width,
+                                 displayConfiguration.height + displayConfiguration.graffitiHeight, replayError))) {
             cerr << replayError << endl;
             return false;
         }
@@ -966,6 +1000,25 @@ namespace {
             static_cast<SocS3C2442*>(soc)->SetInputGuestTime(options.emulatedTime);
             if (fastEngine && !static_cast<SocS3C2442*>(soc)->SetFastEngine(true))
                 cerr << "HP iPAQ rx1950: the Fast engine is not available here, running Exact" << endl;
+        } else if (board == DeviceBoard5::windermereRevo) {
+            if (options.gdbPort || options.experimentalFastAudio || options.lowLatencyQueue) {
+                cerr << "--gdb and the low-latency audio options are not available on the Psion Revo" << endl;
+                return false;
+            }
+            // The ARM710T has no JIT yet; Fast runs the interpreter too.
+            cpuSetFastEngine(false);
+            if (fastEngine) cerr << "Psion Revo: the Fast engine is not available yet, running Exact" << endl;
+            // A new machine's RTC is the host's time, in seconds from 2000-01-01, or a fixed time where runs must
+            // repeat. EPOC sets its own time on a cold start.
+            const int64_t now = int64_t(std::time(nullptr)) - 946684800;
+            const bool repeatable = options.emulatedTime || options.runFor || options.script;
+            string why;
+            soc = SocRevo::Create(static_cast<const uint8_t*>(nor.data), nor.size,
+                                  repeatable || now <= 0 ? 0 : uint32_t(now), why);
+            if (!soc) {
+                cerr << "Psion Revo: " << why << endl;
+                return false;
+            }
         } else {
             if (!cpuSetFastEngine(fastEngine)) cerr << "the Fast engine isn't built in here, running Exact" << endl;
             soc = (board == DeviceBoard5::paravirtual)
@@ -1815,6 +1868,8 @@ namespace {
                     throw runtime_error(string(deviceProfile5(deviceType)->displayName) + ": the machine stopped: " + zodiac->StopText());
                 if (rx1950Soc && rx1950Soc->Halted())
                     throw runtime_error("HP iPAQ rx1950: the machine stopped: " + rx1950Soc->StopText());
+                if (auto* revoSoc = dynamic_cast<SocRevo*>(soc); revoSoc && revoSoc->Halted())
+                    throw runtime_error("Psion Revo: the machine stopped: " + revoSoc->StopText());
 
                 link.TakeInputs(inputs);
                 for (const auto& input : inputs) {

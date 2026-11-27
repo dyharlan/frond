@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include "SoC.h"
 
@@ -81,6 +82,11 @@ bool SoC::PowerKeyPending() {
 }
 
 void SoC::PenDown(int x, int y) {
+    int left, top, right, bottom;
+    if (PenPanel(left, top, right, bottom)) {
+        penEventQueue->Push(PenEvent::PenDown(std::clamp(x, left, right), std::clamp(y, top, bottom)));
+        return;
+    }
     penEventQueue->Push(PenEvent::PenDown(
         std::min<int>(std::max<int>(x, 0), displayConfiguration.width),
         std::min<int>(std::max<int>(y, 0),

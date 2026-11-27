@@ -12,7 +12,13 @@
 #include "SdlRenderer.h"
 #include "SoC.h"
 
-bool InputReplay::Load(const std::string& path, int width, int height, std::string& error) {
+bool InputReplay::Load(const std::string& path, const SoC* soc, int width, int height, std::string& error) {
+    int left, top, right, bottom;
+    if (soc && soc->PenPanel(left, top, right, bottom)) return Load(path, right + 1, bottom + 1, error, left, top);
+    return Load(path, width, height, error);
+}
+
+bool InputReplay::Load(const std::string& path, int width, int height, std::string& error, int left, int top) {
     events.clear();
     snapshots.clear();
     next = 0;
@@ -52,8 +58,8 @@ bool InputReplay::Load(const std::string& path, int width, int height, std::stri
         if (!events.empty() && event.at < events.back().at) return fail();
         if (command == "pen-down" || command == "pen-move") {
             event.kind = Kind::penDown;
-            if (!(tokens >> event.x >> event.y) || event.x < 0 || event.x >= width ||
-                event.y < 0 || event.y >= height) return fail();
+            if (!(tokens >> event.x >> event.y) || event.x < left || event.x >= width ||
+                event.y < top || event.y >= height) return fail();
         } else if (command == "pen-up") {
             event.kind = Kind::penUp;
         } else if (command == "key-down" || command == "key-up") {

@@ -796,7 +796,7 @@ class DesktopControl {
         }
         if (command == "input-replay") {
             InputReplay replacement; std::string error;
-            if (!replacement.Load(path, ctx.screenWidth, ctx.screenHeight, error)) return {false, "replay", error};
+            if (!replacement.Load(path, ctx.soc, ctx.screenWidth, ctx.screenHeight, error)) return {false, "replay", error};
             ctx.replay = std::move(replacement); ctx.replayStartedAt = commands::replayClockUsec(ctx);
             return {true, "loaded", "Input replay loaded."};
         }

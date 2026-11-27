@@ -661,7 +661,7 @@ namespace {
         auto* ctx = static_cast<commands::Context*>(context);
         InputReplay replacement;
         string error;
-        if (!replacement.Load(args[0], ctx->screenWidth, ctx->screenHeight, error)) {
+        if (!replacement.Load(args[0], ctx->soc, ctx->screenWidth, ctx->screenHeight, error)) {
             cout << error << endl;
             return;
         }
