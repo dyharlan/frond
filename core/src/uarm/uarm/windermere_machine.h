@@ -123,6 +123,9 @@ class WindermereMachine {
     MemoryBuffer ramMemory{};
     bool irqLine = false, fiqLine = false, halt = false, standby = false, pen = false;
     uint8_t matrix[8]{};
+    // The touch panel's X and Y readings for the pen's last point; a reset puts them back on the ADC while
+    // the pen is down, the --adc levels otherwise.
+    uint16_t touchRaw[2]{};
     uint8_t keyboardRows(uint8_t kscan) const;
     bool undefinedPending = false;
     uint32_t undefinedPc = 0, undefinedInstr = 0;

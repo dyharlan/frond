@@ -157,7 +157,8 @@ void testGpio() {
     assert(w.gpio.kscan == 9);
     w.keyboardRows = [](uint8_t kscan) { return uint8_t(kscan == 9 ? 0x21 : 0); };
     wr(w, 0xe10, 0, 1);
-    assert(rd(w, 0xe00, 1) == 0x21);
+    // The rows join the board's own levels on port A.
+    assert(rd(w, 0xe00, 1) == (0x21 | 0x55) && w.gpio.input[WinGpio::a] == 0x55);
     assert(changes == 8);
     // A byte read of the word gives its own byte.
     wr(w, 0x900, 0x11223344);

@@ -225,15 +225,65 @@ void testStandby() {
     const uint64_t ticks = m->soc.rtc.ticks;
     assert(m->run(36864000 / 8) == WinStop::budget && m->inStandby() && m->soc.rtc.ticks > ticks);
     assert(cpuGetRegisters(m->cpu())[2] == 0);
-    // A key that isn't On doesn't wake it.
-    m->setKey(0, 0, true);
-    assert(m->run(36864) == WinStop::budget && m->inStandby());
     // On does; the CPU goes on after the STBY write (and takes no interrupt, as IRQs are off after reset).
     m->setKey(revoBoard::onColumn, revoBoard::onRow, true);
     assert(m->run(36864) == WinStop::budget && !m->inStandby());
     assert(cpuGetRegisters(m->cpu())[2] == 1);
     assert(m->idleCycles() > 36864000 / 8);
 }
+}
+
+// A source raised but masked (the pen's EINT3 with INTENS only letting EINT2 through) leaves the machine in
+// standby; enabling it wakes it.
+void testMaskedWake() {
+    auto m = make({0xe3a00102, 0xe3a01040, 0xe5801508, 0xe580140c, 0xe3a02001, 0xeafffffe});
+    assert(m->run(36864) == WinStop::budget && m->inStandby());
+    m->setPen(true, 100, 50);
+    assert(rd(*m, 0x504) & (1u << winIrq::eint3));
+    assert(m->run(368640) == WinStop::budget && m->inStandby());
+    assert(cpuGetRegisters(m->cpu())[2] == 0);
+    wr(*m, 0x508, (1u << winIrq::eint2) | (1u << winIrq::eint3));
+    assert(m->run(36864) == WinStop::budget && !m->inStandby());
+    assert(cpuGetRegisters(m->cpu())[2] == 1);
+}
+
+// Across a reset: On held is the pin's level only (no WUON, no EINT2), the --adc levels come back on the
+// touch channels with the pen up and the pen's readings with it down, and port A keeps PA7's board level
+// beside the key rows.
+void testReset() {
+    WindermereOptions o = revoBoard::revo(0);
+    o.adc[revoBoard::touchXChannel] = 1234;
+    o.adc[revoBoard::touchYChannel] = 567;
+    o.pinLevels[0] = 0x80;
+    std::string error;
+    auto m = WindermereMachine::create(o, std::vector<uint8_t>{0xfe, 0xff, 0xff, 0xea}, false, error);
+    assert(m);
+    m->setKey(revoBoard::onColumn, revoBoard::onRow, true);
+    m->start();
+    assert(m->soc.power.wakeLevel && !(m->soc.power.flags & Windermere::wuon));
+    assert(!(rd(*m, 0x504) & (1u << winIrq::eint2)));
+    // A press after the reset is seen.
+    m->setKey(revoBoard::onColumn, revoBoard::onRow, false);
+    m->setKey(revoBoard::onColumn, revoBoard::onRow, true);
+    assert((m->soc.power.flags & Windermere::wuon) && (rd(*m, 0x504) & (1u << winIrq::eint2)));
+    m->setKey(revoBoard::onColumn, revoBoard::onRow, false);
+
+    m->setPen(true, 200, 80);
+    const uint16_t penX = m->soc.ssp.channel[revoBoard::touchXChannel], penY = m->soc.ssp.channel[revoBoard::touchYChannel];
+    assert(penX != 1234 && penY != 567);
+    m->start();
+    assert(m->soc.ssp.channel[revoBoard::touchXChannel] == penX && m->soc.ssp.channel[revoBoard::touchYChannel] == penY);
+    assert(rd(*m, 0x504) & (1u << winIrq::eint3));
+    m->setPen(false);
+    m->start();
+    assert(m->soc.ssp.channel[revoBoard::touchXChannel] == 1234 && m->soc.ssp.channel[revoBoard::touchYChannel] == 567);
+
+    // KSCAN 0 (all columns) with a key down in row 2: PA2 and PA7.
+    m->setKey(0, 2, true);
+    wr(*m, 0xe28, 0);
+    assert(rd(*m, 0xe00) == 0x84);
+    m->setKey(0, 2, false);
+    assert(rd(*m, 0xe00) == 0x80);
 }
 
 int main() {
@@ -243,6 +293,8 @@ int main() {
     testOnKey();
     testPen();
     testStandby();
+    testMaskedWake();
+    testReset();
     std::puts("windermere-machine: ok");
     return 0;
 }

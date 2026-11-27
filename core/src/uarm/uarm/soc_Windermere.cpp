@@ -161,8 +161,15 @@ WinAccess Windermere::gpioAccess(uint32_t word, bool write, uint32_t& value) {
             gpio.data[p] = uint8_t(value);
             if (pinsChanged) pinsChanged();
         } else {
-            if (p == WinGpio::a && keyboardRows) gpio.input[p] = keyboardRows(gpio.kscan);
-            value = gpio.read(p);
+            // Port A's rows join the board's own levels there (PA7 isn't a row).
+            if (p == WinGpio::a && keyboardRows) {
+                const uint8_t saved = gpio.input[p];
+                gpio.input[p] = uint8_t(saved | keyboardRows(gpio.kscan));
+                value = gpio.read(p);
+                gpio.input[p] = saved;
+            } else {
+                value = gpio.read(p);
+            }
         }
         return WinAccess::ok;
     }

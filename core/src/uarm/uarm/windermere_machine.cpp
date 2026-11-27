@@ -113,16 +113,21 @@ void WindermereMachine::start() {
     emptyBankAccesses = 0;
     soc.reset(options.rtcStart);
     for (unsigned p = 0; p < WinGpio::count; ++p) soc.gpio.input[p] = options.pinLevels[p];
+    for (unsigned c = 0; c < 8; ++c) soc.ssp.channel[c] = options.adc[c];
     eeprom.resetPins();
     pins();
     cpuReset(cpuCore, 0);
     if (irqLine) cpuIrq(cpuCore, false, false);
     if (fiqLine) cpuIrq(cpuCore, true, false);
     irqLine = fiqLine = halt = standby = false;
-    // Keys held and the pen stay where they are across a reset.
-    soc.wakePin(keyDown(revoBoard::onColumn, revoBoard::onRow));
-    soc.intc.raw &= ~(1u << winIrq::eint2);
-    if (pen) soc.intc.raise(winIrq::eint3);
+    // Keys held and the pen stay where they are across a reset. On held through it is only the pin's level:
+    // no press was seen, so WUON and EINT2 stay clear.
+    soc.power.wakeLevel = keyDown(revoBoard::onColumn, revoBoard::onRow);
+    if (pen) {
+        soc.ssp.channel[revoBoard::touchXChannel] = touchRaw[0];
+        soc.ssp.channel[revoBoard::touchYChannel] = touchRaw[1];
+        soc.intc.raise(winIrq::eint3);
+    }
     stopped = {};
     undefinedPending = false;
 }
@@ -189,10 +194,9 @@ uint8_t WindermereMachine::keyboardRows(uint8_t kscan) const {
 void WindermereMachine::setPen(bool down, int x, int y) {
     pen = down;
     if (down) {
-        uint16_t rawX = 0, rawY = 0;
-        revoBoard::touchReading(x, y, rawX, rawY);
-        soc.ssp.channel[revoBoard::touchXChannel] = rawX;
-        soc.ssp.channel[revoBoard::touchYChannel] = rawY;
+        revoBoard::touchReading(x, y, touchRaw[0], touchRaw[1]);
+        soc.ssp.channel[revoBoard::touchXChannel] = touchRaw[0];
+        soc.ssp.channel[revoBoard::touchYChannel] = touchRaw[1];
         soc.intc.raise(winIrq::eint3);
     } else {
         soc.intc.clear(winIrq::eint3);
