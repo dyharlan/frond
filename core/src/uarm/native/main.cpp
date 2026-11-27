@@ -737,7 +737,7 @@ namespace {
                                                                    : romInfo.GetDeviceType();
         const bool spitz = deviceType == deviceTypeSpitz;
         const bool revo = deviceType == deviceTypePsionRevo;
-        const bool fastEngine = options.engine.value_or(spitz ? "fast" : "exact") == "fast";
+        const bool fastEngine = options.engine.value_or(spitz || revo ? "fast" : "exact") == "fast";
         if ((!spitz && (options.spitzProm || options.microdrive || options.compactFlash)) ||
             (options.compactFlashProtected && !options.compactFlash) ||
             (options.compactFlash && cfSwapped) ||
@@ -1005,9 +1005,8 @@ namespace {
                 cerr << "--gdb and the low-latency audio options are not available on the Psion Revo" << endl;
                 return false;
             }
-            // The ARM710T has no JIT yet; Fast runs the interpreter too.
+            // Its machine sets the engine itself.
             cpuSetFastEngine(false);
-            if (fastEngine) cerr << "Psion Revo: the Fast engine is not available yet, running Exact" << endl;
             // A new machine's RTC is the host's local time, in seconds from 2000-01-01, as EPOC's default
             // locale adds no offset; 2000-01-01 00:00 where runs must repeat. The machine keeps it through
             // EPOC's cold start (WindermereOptions::keepClockOnColdStart).
@@ -1022,11 +1021,13 @@ namespace {
             }
             string why;
             soc = SocRevo::Create(static_cast<const uint8_t*>(nor.data), nor.size,
-                                  now <= 0 || now > int64_t(UINT32_MAX) ? 0 : uint32_t(now), why);
+                                  now <= 0 || now > int64_t(UINT32_MAX) ? 0 : uint32_t(now), fastEngine, why);
             if (!soc) {
                 cerr << "Psion Revo: " << why << endl;
                 return false;
             }
+            if (fastEngine && !static_cast<SocRevo*>(soc)->FastEngine())
+                cerr << "Psion Revo: the Fast engine is not available here, running Exact" << endl;
             // On emulated time each Run ends on guest time only, so replayed input lands at the same guest times.
             static_cast<SocRevo*>(soc)->SetHostTimeLimit(!options.emulatedTime);
         } else {

@@ -22,6 +22,13 @@ namespace {
     constexpr uint32_t cs1Base = 0x10000000, csSize = 0x10000000;
     // Most clocks one interpreter call runs, so timers and interrupts are seen this often.
     constexpr uint32_t batch = 256;
+    // Most clocks one Fast span runs between looks at the clocks; events end spans before this.
+    constexpr uint32_t fastSpan = 1u << 22;
+    // Fast charges every instruction fastClocksNum / fastClocksDen clocks, Exact's average on EPOC's boot
+    // (509M busy clocks for 143.9M instructions), so Original runs about as many instructions a second as a
+    // real Revo. The cost model is off in Fast; one charge for translated blocks, the lean path and the
+    // interpreter keeps Fast's results the same whichever of them ran an instruction.
+    constexpr uint64_t fastClocksNum = 7, fastClocksDen = 2;
     constexpr uint32_t hz512k = 512000, hz2k = 2000, hz32k = 32768;
 
     // EPOC 1.06's register polls the poll skip takes, each found by its read's pc and the return address
@@ -74,7 +81,8 @@ std::unique_ptr<WindermereMachine> WindermereMachine::create(const WindermereOpt
         error = "DRAM must be a power of two up to 256 MiB";
         return nullptr;
     }
-    if (!cpuSetFastEngine(fast)) {
+    // Fast is the machine's own (setFastEngine): the CPU is made without the PXA's per-instruction JIT.
+    if (!cpuSetFastEngine(false)) {
         error = "the engine could not be picked";
         return nullptr;
     }
@@ -124,6 +132,8 @@ std::unique_ptr<WindermereMachine> WindermereMachine::create(const WindermereOpt
         return nullptr;
     }
     patchDispatchSetCpu(patches, m->cpuCore);
+    // Fast keys code by the first copy of DRAM (leanPage folds the copies onto one buffer).
+    cpuArm920SetRamMirror(m->cpuCore, dramBase, options.ramBytes, dramBase + bankSize);
     cpuSetCostModel(m->cpuCore, true, uint8_t(cost::Core::arm710t), true);
     cpuSetUndefinedHook(m->cpuCore, undefinedTaken, m.get());
     for (unsigned n = 0; n < sizeof pollLoops / sizeof pollLoops[0]; ++n) {
@@ -137,13 +147,14 @@ std::unique_ptr<WindermereMachine> WindermereMachine::create(const WindermereOpt
     }
     if (const char* skip = std::getenv("FROND_POLL_SKIP"); skip && !std::strcmp(skip, "0")) m->pollSkip = false;
     m->start();
+    if (fast) m->setFastEngine(true);
     return m;
 }
 
 // The pass start a poll skip compares the next pass with.
 struct WindermereMachine::PollMark {
     unsigned loop = 0;
-    uint64_t serial = 0, cycles = 0, idle = 0, eventAt = 0;
+    uint64_t serial = 0, cycles = 0, idle = 0, eventAt = 0, retired = 0;
     uint32_t regs[16]{}, cpsr = 0;
     unsigned misses = 0;
     Arm710CostState cost;
@@ -187,6 +198,11 @@ void WindermereMachine::boot(bool cold) {
     eeprom.resetPins();
     pins();
     cpuReset(cpuCore, 0);
+    // Translated and decoded code goes: a hard reset has cleared DRAM behind the CPU's back.
+    if (fastOn) {
+        cpuDropTranslatedCode(cpuCore);
+        cpuArm920LeanReset(cpuCore);
+    }
     if (irqLine) cpuIrq(cpuCore, false, false);
     if (fiqLine) cpuIrq(cpuCore, true, false);
     irqLine = fiqLine = halt = standby = false;
@@ -241,6 +257,13 @@ bool WindermereMachine::writeDram(uint32_t address, const void* data, size_t n) 
     if (address < dramBase || address - dramBase >= bankSize || n > options.ramBytes) return false;
     auto* in = static_cast<const uint8_t*>(data);
     for (size_t i = 0; i < n; ++i) ramBuffer[(address - dramBase + i) & (options.ramBytes - 1)] = in[i];
+    // Fast: drops translated code the write lands on, as a CPU store does.
+    if (fastOn && n) {
+        const uint32_t at = (address - dramBase) & (options.ramBytes - 1);
+        const size_t first = std::min<size_t>(n, options.ramBytes - at);
+        cpuArm920LeanStoredBytes(cpuCore, dramBase + at, uint32_t(first));
+        if (first < n) cpuArm920LeanStoredBytes(cpuCore, dramBase, uint32_t(n - first));
+    }
     return true;
 }
 
@@ -388,6 +411,7 @@ bool WindermereMachine::mmio(uint32_t offset, unsigned size, bool write, uint32_
     // access may have moved the next event.
     catchUp();
     cpuSetSlowPath(cpuCore, SLOW_PATH_REASON_RESCHEDULE);
+    mmioSeen = true;
     const uint32_t written = value;
     if (soc.access(offset, size, write, value) != WinAccess::ok) {
         char text[64];
@@ -419,9 +443,15 @@ void WindermereMachine::updateLines() {
 void WindermereMachine::catchUp() {
     const uint64_t done = cpuCyclesInProgress(cpuCore);
     if (done > batchAdvanced) {
-        advance(done - batchAdvanced);
+        settle(done - batchAdvanced);
         batchAdvanced = done;
     }
+}
+
+// The interpreter's count: clocks in Exact, instructions in Fast (its cost model is off there).
+void WindermereMachine::settle(uint64_t ran) {
+    if (fastOn) chargeFast(ran);
+    else advance(ran);
 }
 
 // Moves every clock domain on by clocks at the CPU clock as it is now.
@@ -457,6 +487,8 @@ uint64_t WindermereMachine::cyclesToEvent() const {
         else consider(t.ticksToEvent(), hz2k, rest2k);
     }
     consider(soc.rtc.ticksToEvent(), hz32k, rest32k);
+    // Host work, on the first clock that reaches hostNextNs (advance's nanoseconds and their remainder).
+    if (hostNextNs != UINT64_MAX && hostService) consider(hostNextNs > elapsedNs ? hostNextNs - elapsedNs : 0, 1000000000, nsRest);
     return best;
 }
 
@@ -464,7 +496,7 @@ void WindermereMachine::step(uint64_t clocks) {
     batchAdvanced = 0;
     const uint32_t ran = cpuCycleAnyKind(cpuCore, uint32_t(std::max<uint64_t>(clocks, 1)));
     const uint64_t total = ran ? ran : 1;
-    advance(total - std::min(total, batchAdvanced));
+    settle(total - std::min(total, batchAdvanced));
     batchAdvanced = 0;
     if (undefinedPending && stopped.stop == WinStop::running) {
         stopped.stop = WinStop::undefined;
@@ -488,6 +520,13 @@ WinStop WindermereMachine::run(uint64_t clocks) {
     if (stopped.stop != WinStop::running) return stopped.stop;
     const uint64_t target = cycleCount + clocks;
     while (stopped.stop == WinStop::running) {
+        // Host work due: before the budget check, so work due at a slice end comes before the next slice. It
+        // goes on in HALT and standby too; only an interrupt it raises ends them.
+        if (elapsedNs >= hostNextNs && hostService) {
+            hostNextNs = UINT64_MAX;
+            hostService();
+            continue;
+        }
         if (cycleCount >= target) {
             stopped.stop = WinStop::budget;
             break;
@@ -511,14 +550,20 @@ WinStop WindermereMachine::run(uint64_t clocks) {
             advance(skip);
             continue;
         }
-        const uint64_t n = history.empty() ? std::min<uint64_t>({batch, cyclesToEvent(), target - cycleCount}) : 1;
-        const uint32_t stepPc = pc();
-        if (!history.empty()) {
-            history[historyNext] = stepPc;
-            historyNext = (historyNext + 1) % history.size();
+        const bool fast = fastOn && history.empty();
+        const uint64_t n =
+            history.empty() ? std::min<uint64_t>({fast ? fastSpan : batch, cyclesToEvent(), target - cycleCount}) : 1;
+        if (fast) {
+            runFast(n);
+        } else {
+            const uint32_t stepPc = pc();
+            if (!history.empty()) {
+                history[historyNext] = stepPc;
+                historyNext = (historyNext + 1) % history.size();
+            }
+            step(n);
+            if (!history.empty() && stepHook) stepHook(stepPc);
         }
-        step(n);
-        if (!history.empty() && stepHook) stepHook(stepPc);
         if (pollHit) {
             const unsigned loop = pollHit - 1;
             pollHit = 0;
@@ -527,6 +572,98 @@ WinStop WindermereMachine::run(uint64_t clocks) {
     }
     return stopped.stop;
 }
+
+// Fast: about clocks clocks with no event due. Translated blocks run first, then the lean path, then the
+// interpreter for one instruction where both refuse (register accesses, CP15 writes, aborts, interrupts, code
+// not compiled yet). Neither touches the registers, so their time is applied after each run (chargeFast). The
+// span ends after a register access (it may have moved the next event or hit a poll loop), HALT or standby.
+void WindermereMachine::runFast(uint64_t clocks) {
+    const uint64_t end = cycleCount + clocks;
+    const uint32_t slack = cpuArm920JitMaxUnchecked(cpuCore);
+    uint32_t leanCount = UINT32_MAX;
+    bool blPending = false;
+    mmioSeen = false;
+    while (cycleCount < end && stopped.stop == WinStop::running && !halt && !standby) {
+        // Instructions until the span's end: the fewest whose charge reaches it.
+        const __uint128_t need = __uint128_t(end - cycleCount) * fastClocksDen;
+        const uint64_t left = need <= fastRest ? 1 : uint64_t((need - fastRest + fastClocksNum - 1) / fastClocksNum);
+        // A translated run passes its budget by a block at most (slack instructions) and charges each instruction
+        // at least one, so with two blocks less it ends before the span does; the lean path runs the rest exactly.
+        if (leanCount == UINT32_MAX && !blPending && left > 2 * uint64_t(slack) && cpuArm920JitCanRun(cpuCore)) {
+            int stop = arm920JitExit;
+            uint32_t instructions = 0;
+            const uint32_t budget = uint32_t(std::min<uint64_t>(left - 2 * uint64_t(slack), UINT32_MAX / 2));
+            cpuArm920RunJit(cpuCore, budget, &stop, budget, &instructions);
+            if (instructions) {
+                jitRetiredCount += instructions;
+                chargeFast(instructions);
+                if (stop == arm920JitBudget || stop == arm920JitHalt) continue;
+            }
+            // Code not compiled yet or a run that keeps stopping straight away goes to the lean path a while.
+            leanCount = stop == arm920JitCold || instructions < 4 ? 512 : stop == arm920JitExit ? 16 : 1;
+            continue;
+        }
+        if (!blPending) {
+            uint32_t blNext = ~0u, leanClocks = 0;
+            uint64_t bus = 0;
+            const uint32_t count = uint32_t(std::min<uint64_t>(left, leanCount));
+            leanCount = UINT32_MAX;
+            const uint32_t ran = cpuArm920RunLeanFor(cpuCore, UINT32_MAX / 2, count, &blNext, &bus, &leanClocks);
+            if (ran) {
+                leanRetiredCount += ran;
+                chargeFast(ran);
+                blPending = blNext != ~0u;
+                if (ran == count) continue;
+            }
+            if (cycleCount >= end || blPending) continue;
+        }
+        // A BL suffix after a lean prefix, or an instruction neither the JIT nor the lean path runs: the
+        // interpreter, with the same charge.
+        blPending = false;
+        step(1);
+        ++stepRetiredCount;
+        if (mmioSeen || pollHit) break;
+    }
+}
+
+void WindermereMachine::chargeFast(uint64_t instructions) {
+    const __uint128_t t = __uint128_t(instructions) * fastClocksNum + fastRest;
+    fastRest = uint64_t(t % fastClocksDen);
+    advance(uint64_t(t / fastClocksDen));
+}
+
+bool WindermereMachine::setFastEngine(bool fast) {
+    if (fast == fastOn) return true;
+    cpuArm920SetLean(cpuCore, fast ? leanPage : nullptr, fast ? leanGuard : nullptr, this);
+    if (fast && !cpuArm920SetJit(cpuCore, true)) {
+        cpuArm920SetLean(cpuCore, nullptr, nullptr, this);
+        return false;
+    }
+    if (!fast) cpuArm920SetJit(cpuCore, false);
+    cpuArm920LeanReset(cpuCore);
+    // Fast counts instructions (chargeFast); Exact has the ARM710T cost model, started afresh.
+    cpuSetCostModel(cpuCore, !fast, uint8_t(cost::Core::arm710t), !fast);
+    fastOn = fast;
+    return true;
+}
+
+// DRAM (repeating through its bank) and both ROM chip selects (each repeating its chip, read only): plain
+// memory with no time and no side effect, which Fast reads and writes from host memory. counted marks DRAM,
+// whose pages can hold code that stores drop.
+uint8_t* WindermereMachine::leanPage(void* context, uint32_t pa, bool write, bool* counted) {
+    auto& m = *static_cast<WindermereMachine*>(context);
+    *counted = false;
+    if (pa >= dramBase && pa - dramBase < bankSize) {
+        *counted = true;
+        return m.ramBuffer + ((pa - dramBase) & (m.options.ramBytes - 1) & ~0xfffu);
+    }
+    if (write || pa >= 2 * csSize) return nullptr;
+    const uint32_t chip = m.options.romChipBytes;
+    return m.romImage.data() + (pa >= cs1Base ? chip : 0) + (pa & (chip - 1) & ~0xfffu);
+}
+
+// Every instruction class the lean path asks about runs there as in the interpreter.
+bool WindermereMachine::leanGuard(uint32_t, const uint32_t*, uint32_t, uint32_t) { return true; }
 
 // A poll loop's read has just run (the batch ended after it). The first time, the registers, CPSR, cost model
 // and time are kept; at the next read of the same loop in the same run call, with no event between, a pass
@@ -548,6 +685,7 @@ void WindermereMachine::pollPass(unsigned loop, uint64_t target) {
         mark->loop = loop;
         mark->serial = runSerial;
         mark->cycles = cycleCount;
+        mark->retired = jitRetiredCount + leanRetiredCount + stepRetiredCount;
         mark->idle = idleCount;
         mark->eventAt = toEvent == UINT64_MAX ? UINT64_MAX : cycleCount + toEvent;
         mark->misses = 0;
@@ -574,26 +712,42 @@ void WindermereMachine::pollPass(unsigned loop, uint64_t target) {
     }
     Arm710CostState cost;
     if (!cpuArm710CostCapture(cpuCore, cost)) return retry();
+    // Fast has no cost model; a pass is its instructions there.
+    const uint64_t passInstructions = jitRetiredCount + leanRetiredCount + stepRetiredCount - mark->retired;
+    if (fastOn ? !passInstructions || passInstructions > 4096 : false) return retry();
     const cost::Arm710Cache &a = mark->cost.cache, &b = cost.cache;
     bool drained = true;
     for (uint64_t d : a.drain) drained &= d <= mark->cost.clock;
-    if (!drained || a.random != b.random || a.next != b.next || std::memcmp(a.tag, b.tag, sizeof a.tag)) return retry();
+    if (!fastOn &&
+        (!drained || a.random != b.random || a.next != b.next || std::memcmp(a.tag, b.tag, sizeof a.tag)))
+        return retry();
     // From here on the loop runs as it is until the next event.
     pollQuietUntil = toEvent == UINT64_MAX ? UINT64_MAX : cycleCount + toEvent;
     mark->serial = 0;
-    // Passes that end before the next event and the run's end.
-    uint64_t passes = std::min(toEvent == UINT64_MAX ? UINT64_MAX : (toEvent - 1) / pass,
-                               (target - std::min(target, cycleCount)) / pass);
+    // Passes that end before the next event and the run's end. In Fast k passes charge at most
+    // (k * passInstructions * fastClocksNum + fastClocksDen - 1) / fastClocksDen clocks.
+    auto fit = [&](uint64_t clocks) -> uint64_t {
+        if (!fastOn) return clocks / pass;
+        const __uint128_t room = __uint128_t(clocks) * fastClocksDen;
+        return room < fastClocksDen ? 0 : uint64_t((room - fastClocksDen) / (__uint128_t(passInstructions) * fastClocksNum));
+    };
+    uint64_t passes = std::min(toEvent == UINT64_MAX ? UINT64_MAX : fit(toEvent - 1),
+                               fit(target - std::min(target, cycleCount)));
     if (l.counter >= 0) {
         const uint32_t n = r[l.counter];
         if (n + 2 > l.limit) return;
         passes = std::min<uint64_t>(passes, l.limit - n - 2);
     }
     if (passes < pollMinPasses) return;
-    const uint64_t clocks = passes * pass;
-    advance(clocks);
-    cost.clock += clocks;
-    cpuArm710CostApply(cpuCore, cost);
+    const uint64_t before = cycleCount;
+    if (fastOn) {
+        chargeFast(passes * passInstructions);
+    } else {
+        advance(passes * pass);
+        cost.clock += passes * pass;
+        cpuArm710CostApply(cpuCore, cost);
+    }
+    const uint64_t clocks = cycleCount - before;
     if (l.counter >= 0) r[l.counter] += uint32_t(passes);
     ++pollSkipCount;
     pollSkipClockCount += clocks;
@@ -611,7 +765,7 @@ namespace {
         stateLayoutMix(stateLayoutMix(0xcbf29ce484222325ull, 0x57494e44), WindermereMachine::stateVersion);
 
     struct MachineFields {
-        uint64_t counts[9]{};
+        uint64_t counts[10]{};
         bool flags[5]{};
         uint8_t matrix[8]{};
         uint16_t touch[2]{};
@@ -661,7 +815,7 @@ bool WindermereMachine::saveState(std::vector<uint8_t>& out, std::string& why) {
     {
         auto a = file.begin(secMachine, stateVersion);
         MachineFields f{{cycleCount, idleCount, elapsedNs, batchAdvanced, nsRest, rest512k, rest2k, rest32k,
-                         emptyBankAccesses},
+                         emptyBankAccesses, fastRest},
                         {irqLine, fiqLine, halt, standby, pen}};
         std::memcpy(f.matrix, matrix, sizeof matrix);
         f.touch[0] = touchRaw[0];
@@ -744,6 +898,7 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     if (!open(secMachine, stateVersion, a)) { why = "no saved machine counts"; return false; }
     f.state(a);
     if (!done(a, "machine counts")) return false;
+    if (f.counts[9] >= fastClocksDen) { why = "the saved machine counts don't fit"; return false; }
     const int contrastOffset = int32_t(f.contrast);
     if (contrastOffset < -31 || contrastOffset > 31) { why = "the saved contrast doesn't fit"; return false; }
 
@@ -761,7 +916,7 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     }
     eeprom.restore(chipState);
     uint64_t* targets[] = {&cycleCount, &idleCount, &elapsedNs, &batchAdvanced, &nsRest, &rest512k, &rest2k,
-                           &rest32k, &emptyBankAccesses};
+                           &rest32k, &emptyBankAccesses, &fastRest};
     for (size_t i = 0; i < std::size(targets); ++i) *targets[i] = f.counts[i];
     irqLine = f.flags[0];
     fiqLine = f.flags[1];
@@ -778,5 +933,6 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     pollQuietUntil = 0;
     pollMark.reset();
     cpuDropTranslatedCode(cpuCore);
+    if (fastOn) cpuArm920LeanReset(cpuCore);
     return true;
 }

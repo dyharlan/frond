@@ -106,7 +106,8 @@ inline bool usbNetwork(Device device) { return device != Device::automatic && !p
 inline bool fastByDefault(Device device) {
     return isZaurus(device) || device == Device::tx || device == Device::zire72 ||
            (device != Device::automatic && (profile(device).board == DeviceBoard5::imx1Zodiac ||
-                                            profile(device).board == DeviceBoard5::s3c2442Rx1950));
+                                            profile(device).board == DeviceBoard5::s3c2442Rx1950 ||
+                                            profile(device).board == DeviceBoard5::windermereRevo));
 }
 // Whether the file at path is the firmware file by size and SHA-256. The hash of a file is kept by path,
 // size and modified time, so checking the 67 MB CEOS.nbf again (each time the dialog validates) is free.

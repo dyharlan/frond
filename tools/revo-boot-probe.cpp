@@ -440,6 +440,11 @@ int main(int argc, char** argv) {
     std::printf("time %.6f s, %" PRIu64 " clocks (%" PRIu64 " halted), CPU at %u Hz\n", machine->nanoseconds() / 1e9,
                 machine->cycles(), machine->idleCycles(), machine->soc.cpuHz());
     std::printf("poll skips %" PRIu64 ", %" PRIu64 " clocks\n", machine->pollSkips(), machine->pollSkipClocks());
+    if (machine->fastEngine())
+        std::printf("engine fast: %" PRIu64 " instructions translated, %" PRIu64 " lean, %" PRIu64 " stepped\n",
+                    machine->jitRetired(), machine->leanRetired(), machine->stepRetired());
+    else
+        std::printf("engine exact%s\n", fast ? " (Fast isn't in this build)" : "");
     std::printf("ticks %" PRIu64 " raised, %" PRIu64 " taken, %" PRIu64 " watchdog; HALT %u, INTENS %04x, INTSR raw %04x\n",
                 machine->soc.rtc.ticks, machine->soc.tickAcks, machine->soc.rtc.watchdogs, machine->soc.power.halts,
                 machine->soc.intc.enabled, machine->soc.intc.raw);

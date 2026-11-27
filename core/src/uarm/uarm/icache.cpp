@@ -263,7 +263,7 @@ void icacheArm920PrepareMmuSwitch(struct icache* ic, uint32_t nextPc, bool privi
 }
 
 bool icacheArm920ContinuationPending(const struct icache* ic) {
-    return ic->arm920 && ic->arm920ContinuationCount;
+    return (ic->arm920 || ic->arm710) && ic->arm920ContinuationCount;
 }
 
 void icacheArm920Branch(struct icache* ic) { icacheArm920BranchInline(ic); }

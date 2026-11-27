@@ -21,9 +21,10 @@ class SocRevo : public SoC {
     static constexpr int penLeft = -46, penTop = -18, penRight = 512, penBottom = 210;
 
     // rtcStart is the RTC's seconds at power on, from 2000-01-01 00:00 (EPOC's own cold start setting is
-    // dropped, WindermereOptions::keepClockOnColdStart). nullptr with the reason in error for anything but a
-    // Revo ROM image.
-    static SocRevo* Create(const uint8_t* rom, size_t size, uint32_t rtcStart, std::string& error);
+    // dropped, WindermereOptions::keepClockOnColdStart). fast picks the Fast engine (FastEngine says whether it
+    // is on). nullptr with the reason in error for anything but a Revo ROM image.
+    static SocRevo* Create(const uint8_t* rom, size_t size, uint32_t rtcStart, bool fast, std::string& error);
+    bool FastEngine() const { return machine->fastEngine(); }
 
     // The reset button: a warm boot with C: kept.
     void Reset() override;

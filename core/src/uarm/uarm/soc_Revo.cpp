@@ -16,7 +16,7 @@ constexpr auto runHostLimit = std::chrono::milliseconds(12);
 uint32_t abgr(uint8_t grey) { return 0xff000000u | uint32_t(grey) << 16 | uint32_t(grey) << 8 | grey; }
 }  // namespace
 
-SocRevo* SocRevo::Create(const uint8_t* data, size_t size, uint32_t rtcStart, std::string& error) {
+SocRevo* SocRevo::Create(const uint8_t* data, size_t size, uint32_t rtcStart, bool fast, std::string& error) {
     if (deviceProfileEpocRom5(data, size) != DeviceEpocRom5::revo) {
         error = deviceProfileEpocRom5(data, size) == DeviceEpocRom5::revoPlus
                     ? "a 16 MiB Revo Plus ROM, which Frond doesn't run yet"
@@ -25,7 +25,7 @@ SocRevo* SocRevo::Create(const uint8_t* data, size_t size, uint32_t rtcStart, st
     }
     std::unique_ptr<SocRevo> soc(new SocRevo());
     soc->rom.assign(data, data + size);
-    soc->machine = WindermereMachine::create(revoBoard::revo(rtcStart), soc->rom, false, error);
+    soc->machine = WindermereMachine::create(revoBoard::revo(rtcStart), soc->rom, fast, error);
     if (!soc->machine) return nullptr;
     soc->displayConfiguration = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
     soc->ramSize = soc->machine->dramBytes();

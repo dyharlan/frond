@@ -1,8 +1,10 @@
 #ifndef FROND_WINDERMERE_MACHINE_H
 #define FROND_WINDERMERE_MACHINE_H
 
-// A Windermere machine (the Psion Revo) on the ARM710T interpreter with the ARM710T cost model, so guest time
-// is the CPU's clocks at the clock PWRCNT picks. Physical map: CS0 and CS1 ROM at 0 and 0x10000000, each
+// A Windermere machine (the Psion Revo) on the ARM710T; guest time is the CPU's clocks at the clock PWRCNT
+// picks. Exact runs the interpreter with the ARM710T cost model. Fast runs Dynarmic blocks and the lean path
+// over DRAM and ROM, with the interpreter for register accesses, CP15 writes, aborts and interrupts, and
+// charges a flat 3.5 clocks an instruction. Physical map: CS0 and CS1 ROM at 0 and 0x10000000, each
 // repeating through its 256 MiB; the Windermere registers at 0x80000000; DRAM at 0xc0000000 repeating
 // through its bank, with the other three banks (0xd0000000 up) empty for the bootstrap's sizing. Any other
 // access, and any Windermere register not modelled, stops the run with the address and pc.
@@ -42,8 +44,8 @@ class WindermereMachine {
     static constexpr uint32_t cpuid = 0x41807100;
     static constexpr uint32_t dramBase = 0xc0000000, bankSize = 0x10000000;
 
-    // nullptr with the reason in error when the machine can't be made. fast picks the Fast engine, which runs
-    // the interpreter on the ARM710T until it has a JIT (M5).
+    // nullptr with the reason in error when the machine can't be made. fast picks the Fast engine
+    // (setFastEngine); a build without Dynarmic runs Exact.
     static std::unique_ptr<WindermereMachine> create(const WindermereOptions& options, std::vector<uint8_t> rom,
                                                      bool fast, std::string& error);
     ~WindermereMachine();
@@ -61,13 +63,27 @@ class WindermereMachine {
     // The whole machine between two run calls: CPU, its cost model, DRAM, the blocks, the EEPROM, the inputs
     // and the clocks. loadState checks all of it before taking any, so a refused state leaves this machine
     // as it was. The ROM and options aren't in it; a state only loads into a machine made with the same ones.
-    static constexpr uint32_t stateVersion = 3;
+    static constexpr uint32_t stateVersion = 4;
     bool saveState(std::vector<uint8_t>& out, std::string& why);
     bool loadState(const uint8_t* data, size_t size, std::string& why);
     // Moves the RTC on by seconds, as for a machine closed that long.
     void forwardClock(uint64_t seconds);
     // Runs until the machine stops or about clocks more CPU clocks have passed, halted time included.
     WinStop run(uint64_t clocks);
+    // Fast (translated blocks, the lean path, the interpreter where both refuse) or Exact (the interpreter).
+    // False when Fast isn't in this build. Switching drops translated code.
+    bool setFastEngine(bool fast);
+    bool fastEngine() const { return fastOn; }
+    // Fast: instructions run in translated blocks, on the lean path and in the interpreter.
+    uint64_t jitRetired() const { return jitRetiredCount; }
+    uint64_t leanRetired() const { return leanRetiredCount; }
+    uint64_t stepRetired() const { return stepRetiredCount; }
+
+    // Host work on guest time (bytes from a serial or infrared host): run calls hostService once elapsedNs
+    // reaches hostNextNs, between instructions, so the work lands at the same guest time whatever the run
+    // slices are. UINT64_MAX for none; hostService sets the next one.
+    uint64_t hostNextNs = UINT64_MAX;
+    std::function<void()> hostService;
     const WinStopInfo& stopInfo() const { return stopped; }
     std::string stopText() const;
 
@@ -143,7 +159,12 @@ class WindermereMachine {
     void advance(uint64_t clocks);
     uint64_t cyclesToEvent() const;
     void step(uint64_t clocks);
+    void runFast(uint64_t clocks);
+    void chargeFast(uint64_t instructions);
+    void settle(uint64_t ran);
     void pollPass(unsigned loop, uint64_t target);
+    static uint8_t* leanPage(void* context, uint32_t pa, bool write, bool* counted);
+    static bool leanGuard(uint32_t instruction, const uint32_t* registers, uint32_t cpsr, uint32_t spsr);
 
     WindermereOptions options;
     WinStopInfo stopped;
@@ -160,6 +181,12 @@ class WindermereMachine {
     uint16_t touchRaw[2]{};
     uint8_t keyboardRows(uint8_t kscan) const;
     bool undefinedPending = false;
+    bool fastOn = false;
+    // A register access since the Fast span started: the span ends after it, as it may have moved the next event.
+    bool mmioSeen = false;
+    uint64_t jitRetiredCount = 0, leanRetiredCount = 0, stepRetiredCount = 0;
+    // Fast's charge remainder, in 1 / fastClocksDen clocks (chargeFast).
+    uint64_t fastRest = 0;
     uint32_t undefinedPc = 0, undefinedInstr = 0;
     uint64_t cycleCount = 0, idleCount = 0, elapsedNs = 0, batchAdvanced = 0;
     // Remainders of each clock domain in CPU clocks times the domain's rate.
