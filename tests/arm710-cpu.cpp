@@ -510,7 +510,37 @@ void costs(Machine& m) {
     const uint64_t flushed = cpuCoreCycles(m.cpu);
     m.step();
     assert(cpuCoreCycles(m.cpu) - flushed == 3u + 2 * k.fill);
+
+    // An NV word fails its condition on the ARM710T: 1, not the exception class's charge.
+    m.mmu(0xc);
+    m.word(code, 0xe1a00000);      // nop: the line fill
+    m.word(code + 4, 0xfa000000);  // NV
+    m.word(code + 8, 0xf5d0f000);  // NV (PLD form)
+    m.word(code + 12, loop);
+    m.start();
+    m.step();
+    for (int i = 0; i < 2; ++i) {
+        const uint64_t nv = cpuCoreCycles(m.cpu);
+        m.step();
+        assert(cpuCoreCycles(m.cpu) - nv == 1);
+    }
     cpuSetCostModel(m.cpu, false, 0, false);
+}
+
+// R15 as an operand reads PC+12 when the shift is by a register, PC+8 otherwise.
+void pcOperand(Machine& m) {
+    m.one(0xe1a0100f);  // mov r1, pc
+    m.step();
+    assert(m.reg(1) == 0x108);
+    m.one(0xe1a0131f);  // mov r1, pc, lsl r3
+    m.step();
+    assert(m.reg(1) == 0x10c);
+    m.one(0xe08f1312);  // add r1, pc, r2, lsl r3
+    m.step();
+    assert(m.reg(1) == 0x10c);
+    m.one(0xe08f1102);  // add r1, pc, r2, lsl #2
+    m.step();
+    assert(m.reg(1) == 0x108);
 }
 }
 
@@ -521,6 +551,7 @@ int main() {
         mmu(m);
         aborts(m);
         costs(m);
+        pcOperand(m);
     }
     // Fast has no JIT for the ARM710T and runs the interpreter.
     {

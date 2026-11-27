@@ -379,6 +379,8 @@ static uint16_t icachePrvCost(struct icache* ic, uint32_t word) {
             m.cost = uint8_t(cost::armCost(word, core));
         }
         const uint32_t cond = word >> 28;
+        // The ARM710T has no NV space: a cond 15 word fails its condition and costs 1.
+        if (cond == 15 && core == cost::Core::arm710t) return ICACHE_COST_ONE;
         return icacheCostSlot(m.cost, cond >= 14 ? 14 : cond);
     }
 }

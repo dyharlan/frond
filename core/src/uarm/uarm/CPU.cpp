@@ -261,9 +261,6 @@ struct ArmCpu {
     uint32_t regionCharge[cost::regionCount][2];
     cost::CacheCosts cacheCosts[3];
     cost::DataCacheState dcache;
-    // ARM710T: the unified cache and write buffer charges (arm710_cost.h), kept while arm710Cost is set
-    // (Exact with memory charges). Not saved: a load or reset starts it empty.
-    cost::Arm710Cache arm710Cache;
     bool arm710Cost;
 #if defined(__x86_64__) && defined(__linux__) && !defined(__ANDROID__)
     cost::CacheWayIndex dcacheIndex;
@@ -418,6 +415,10 @@ struct ArmCpu {
     uint32_t jitAccessPc;
     // Fast blocks: cycles of this run the board has charged already (cpuArm920JitCharge), taken off the hooks' ran.
     uint32_t jitCharged;
+    // ARM710T: the unified cache and write buffer charges (arm710_cost.h), kept while arm710Cost is set
+    // (Exact with memory charges). Not saved: a load or reset starts it empty. Last, so it doesn't move the
+    // hot fields above.
+    cost::Arm710Cache arm710Cache;
     const uint32_t *jitAccessPcs;
     uint32_t jitAccessPcCount;
     // Fast blocks: an SWI returning to this address ends the JIT run at the vector (cpuArm920SetJitSwiHalt), 0 for none.
@@ -1030,7 +1031,7 @@ static void cpuPrvHandleMemErr(struct ArmCpu *cpu, uint32_t addr, bool write, bo
 
 template <bool wasT>
 static FORCE_INLINE uint32_t cpuPrvArmAdrMode_1(struct ArmCpu *cpu, uint32_t instr,
-                                                bool *carryOutP) {
+                                                bool *carryOutP, uint32_t pcExtra = 0) {
     uint_fast8_t v, a;
     bool co = cpu->flags & ARM_SR_C;  // be default carry out = C flag
     uint32_t ret;
@@ -1048,6 +1049,7 @@ static FORCE_INLINE uint32_t cpuPrvArmAdrMode_1(struct ArmCpu *cpu, uint32_t ins
         ret = cpuPrvGetReg<wasT>(cpu, instr & 0x0F);  // get Rm
 
         if (instr & 0x00000010UL) {
+            if ((instr & 0x0F) == REG_NO_PC) ret += pcExtra;  // ARM710T: PC reads +12 with a register shift
             a = cpuPrvGetRegNotPC(cpu, (instr >> 8) & 0x0F);
             shift = table_immShiftReg + ((v << 8) | (a & 0xff));
 
@@ -3043,21 +3045,25 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
 
     if (cpuPrvConditionFails(cpu, instr)) return;
 
-    op2 = cpuPrvArmAdrMode_1<wasT>(cpu, instr, &cOut);
+    // ARM710T: with a register-specified shift, R15 as an operand reads PC+12 (the shift takes a cycle).
+    uint32_t pcExtra = 0;
+    if constexpr (memorySystemKind == ARM_KIND_ANY || armKindIsArm710(memorySystemKind))
+        if ((instr & 0x02000010UL) == 0x10 && cpuPrvArm710<memorySystemKind>(cpu)) pcExtra = 4;
+    op2 = cpuPrvArmAdrMode_1<wasT>(cpu, instr, &cOut, pcExtra);
 
     switch (op) {
         case 0:  // AND
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 & op2;
             break;
 
         case 1:  // EOR
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 ^ op2;
             break;
 
         case 2:  // SUB
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 - op2;
             if (setFlags) {
                 cpu->flags &= ~ARM_SR_V;
@@ -3067,7 +3073,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 3:  // RSB
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op2 - op1;
             if (setFlags) {
                 cpu->flags &= ~ARM_SR_V;
@@ -3077,7 +3083,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 4:  // ADD
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 + op2;
             if (setFlags) {
                 cpu->flags &= ~ARM_SR_V;
@@ -3087,7 +3093,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 5:  // ADC
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = res64 = (uint64_t)op1 + op2 + ((cpu->flags & ARM_SR_C) >> 29);
             if (setFlags) {  // hard to get this right in C in 32 bits so go to 64...
                 cOut = res64 >> 32;
@@ -3098,7 +3104,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 6:  // SBC
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = res64 = (uint64_t)op1 - op2 - ((~cpu->flags & ARM_SR_C) >> 29);
             if (setFlags) {  // hard to get this right in C in 32 bits so go to 64...
                 cOut = !(res64 >> 32);
@@ -3109,7 +3115,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 7:  // RSC
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = res64 = (uint64_t)op2 - op1 - ((~cpu->flags & ARM_SR_C) >> 29);
             if (setFlags) {  // hard to get this right in C in 32 bits so go to 64...
                 cOut = !(res64 >> 32);
@@ -3121,7 +3127,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
 
         case 8:  // TST
             cpu->flags &= ~(ARM_SR_Z | ARM_SR_N | ARM_SR_C);
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 & op2;
             goto dp_flag_set;
 
@@ -3133,13 +3139,13 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
                 return;
             }
             cpu->flags &= ~(ARM_SR_Z | ARM_SR_N | ARM_SR_C);
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 ^ op2;
             goto dp_flag_set;
 
         case 10:  // CMP
             cpu->flags &= ~(ARM_SR_Z | ARM_SR_N | ARM_SR_C | ARM_SR_V);
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 - op2;
             if (cpuPrvSignedSubtractionOverflows(op1, op2, res)) cpu->flags |= ARM_SR_V;
             cOut = !__builtin_sub_overflow_u32(op1, op2, &res);
@@ -3153,7 +3159,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
                 return;
             }
             cpu->flags &= ~(ARM_SR_Z | ARM_SR_N | ARM_SR_C | ARM_SR_V);
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 + op2;
             cpu->flags &= ~ARM_SR_V;
             if (cpuPrvSignedAdditionOverflows(op1, op2, res)) cpu->flags |= ARM_SR_V;
@@ -3161,7 +3167,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             goto dp_flag_set;
 
         case 12:  // ORR
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 | op2;
             break;
 
@@ -3170,7 +3176,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 14:  // BIC
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 & ~op2;
             break;
 
