@@ -4,7 +4,7 @@
 //                   [--trace FILE] [--history N] [--history-from S] [--break PC] [--digest] [--every N]
 //                   [--any-rom] [--peek VA]... [--adc CH,VALUE]... [--screenshot PNG] [--shot T,PNG]...
 //                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
-//                   [--save STATE] [--load STATE]
+//                   [--save STATE] [--load STATE] [--reset T,soft|hard]...
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
@@ -22,6 +22,7 @@
 // Esc is also the On key, which wakes the Revo from standby. --contrast adds N to the guest's contrast
 // setting, as the user's control would. --save writes the machine's state (saveState) when the run stops,
 // --load starts from one: the run carries on from the time it was saved, and all times stay from power on.
+// --reset presses the reset button (soft, DRAM and RTC kept) or cold starts (hard, DRAM cleared) at T.
 
 #include <algorithm>
 #include <cinttypes>
@@ -121,6 +122,8 @@ int main(int argc, char** argv) {
     int userContrast = 0;
     struct Shot { double at; std::string path; };
     std::vector<Shot> shots;
+    struct Reset { double at; bool hard; };
+    std::vector<Reset> resets;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> const char* {
@@ -186,6 +189,13 @@ int main(int argc, char** argv) {
         }
         else if (a == "--save") savePath = next();
         else if (a == "--load") loadPath = next();
+        else if (a == "--reset") {
+            const std::string v = next();
+            const size_t comma = v.find(',');
+            const std::string kind = comma == std::string::npos ? "" : v.substr(comma + 1);
+            if (kind != "soft" && kind != "hard") { std::fprintf(stderr, "--reset T,soft|hard\n"); return 2; }
+            resets.push_back({std::strtod(v.c_str(), nullptr), kind == "hard"});
+        }
         else if (a == "--peek") peeks.push_back(uint32_t(std::strtoul(next(), nullptr, 0)));
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
@@ -284,11 +294,22 @@ int main(int argc, char** argv) {
                         machine->inStandby() ? " (in standby)" : "");
         }
     };
-    // CPU clocks to the next input or shot, at least 1.
+    std::sort(resets.begin(), resets.end(), [](const Reset& x, const Reset& y) { return x.at < y.at; });
+    size_t nextReset = 0;
+    auto resetsDue = [&] {
+        while (nextReset < resets.size() && machine->nanoseconds() >= uint64_t(resets[nextReset].at * 1e9)) {
+            const bool hard = resets[nextReset++].hard;
+            if (hard) machine->hardReset(machine->soc.rtc.seconds);
+            else machine->softReset();
+            std::printf("%.6f s: %s reset\n", machine->nanoseconds() / 1e9, hard ? "hard" : "soft");
+        }
+    };
+    // CPU clocks to the next input, shot or reset, at least 1.
     auto clocksToNext = [&](uint64_t most) {
         uint64_t next = UINT64_MAX;
         if (nextInput < inputs.size()) next = uint64_t(inputs[nextInput].at * 1e9);
         if (nextShot < shots.size()) next = std::min(next, uint64_t(shots[nextShot].at * 1e9));
+        if (nextReset < resets.size()) next = std::min(next, uint64_t(resets[nextReset].at * 1e9));
         if (next == UINT64_MAX) return most;
         const uint64_t now = machine->nanoseconds();
         if (next <= now) return uint64_t(1);
@@ -302,6 +323,7 @@ int main(int argc, char** argv) {
     const uint64_t slice = 36864000 / 256;
     while (machine->nanoseconds() < limitNs && !hitBreak) {
         historyCheck();
+        resetsDue();
         inputsDue();
         if (historyOn && breakSet) {
             // One instruction at a time to the break.

@@ -112,10 +112,8 @@ WindermereMachine::~WindermereMachine() {
     if (ramMemory.buffer) memoryBufferRelease(&ramMemory);
 }
 
+// Guest time and the clock counts carry on through a reset; they start at 0 with the machine.
 void WindermereMachine::start() {
-    cycleCount = idleCount = elapsedNs = batchAdvanced = 0;
-    nsRest = rest512k = rest2k = rest32k = 0;
-    emptyBankAccesses = 0;
     soc.reset(options.rtcStart);
     for (unsigned p = 0; p < WinGpio::count; ++p) soc.gpio.input[p] = options.pinLevels[p];
     for (unsigned c = 0; c < 8; ++c) soc.ssp.channel[c] = options.adc[c];
