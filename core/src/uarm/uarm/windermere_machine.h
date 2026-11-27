@@ -50,6 +50,19 @@ class WindermereMachine {
 
     // Power on: every block to its reset state, the CPU at 0 in SVC with the MMU off.
     void start();
+    // The reset button: as start() with DRAM and the RTC kept, so EPOC warm boots with C: as it was.
+    void softReset();
+    // A cold start: DRAM cleared (C: goes with it), the RTC at rtcSeconds, then start().
+    void hardReset(uint32_t rtcSeconds);
+
+    // The whole machine between two run calls: CPU, its cost model, DRAM, the blocks, the EEPROM, the inputs
+    // and the clocks. loadState checks all of it before taking any, so a refused state leaves this machine
+    // as it was. The ROM and options aren't in it; a state only loads into a machine made with the same ones.
+    static constexpr uint32_t stateVersion = 1;
+    bool saveState(std::vector<uint8_t>& out, std::string& why);
+    bool loadState(const uint8_t* data, size_t size, std::string& why);
+    // Moves the RTC on by seconds, as for a machine closed that long.
+    void forwardClock(uint64_t seconds);
     // Runs until the machine stops or about clocks more CPU clocks have passed, halted time included.
     WinStop run(uint64_t clocks);
     const WinStopInfo& stopInfo() const { return stopped; }
@@ -117,6 +130,7 @@ class WindermereMachine {
     WindermereOptions options;
     WinStopInfo stopped;
     std::vector<uint8_t> romImage;
+    uint32_t romCrc = 0;
     ArmCpu* cpuCore = nullptr;
     ArmMem* mem = nullptr;
     uint8_t* ramBuffer = nullptr;

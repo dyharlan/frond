@@ -30,6 +30,7 @@ struct WinIntc {
     void raise(unsigned bit) { raw |= 1u << bit; }
     void clear(unsigned bit) { raw &= ~(1u << bit); }
     uint32_t status() const { return raw & enabled; }
+    template <class A> void state(A& a) { a.Do32(raw).Do32(enabled).Require(!(raw >> 16) && !(enabled >> 16), "intc"); }
     bool irq() const { return status() & ~winIrq::fiqMask; }
     bool fiq() const { return status() & winIrq::fiqMask; }
 };
@@ -48,6 +49,9 @@ struct WinTimer {
     uint64_t advance(uint64_t ticks);
     // Ticks of its clock to the next underflow, UINT64_MAX while it's off.
     uint64_t ticksToEvent() const { return enabled() ? uint64_t(value) + 1 : UINT64_MAX; }
+    template <class A> void state(A& a) {
+        a.Do32(load).Do32(value).Do32(ctrl).Require(load <= 0xffff && value <= 0xffff && ctrl <= 0xff, "timer");
+    }
 };
 
 // The 32768 Hz domain: the RTC's seconds and match, the 64 Hz tick (TINT) and PWRSR's divider. The watchdog
@@ -61,6 +65,9 @@ struct WinRtc {
     void advance(uint64_t n, WinIntc& intc);
     // 32768 Hz ticks to the next tick or second.
     uint64_t ticksToEvent() const { return 512 - (sub & 511); }
+    template <class A> void state(A& a) {
+        a.Do32(seconds).Do32(match).Do32(sub).Do64(ticks).Do64(watchdogs).Require(sub < 32768, "rtc");
+    }
 };
 
 // Ports A to E, each 8 bits. A, B and E drive the pins whose DDR bit is set; C and D drive those whose DDR
@@ -79,6 +86,10 @@ struct WinGpio {
     // A pin's level as the board sees it: the latch where driven, else the board's input.
     bool pin(Port p, unsigned bit) const { return (read(p) >> bit) & 1; }
     bool output(Port p, unsigned bit) const { return (driven(p) >> bit) & 1; }
+    template <class A> void state(A& a) {
+        a.DoBuffer(data, count).DoBuffer(ddr, count).DoBuffer(input, count).Do8(kscan).Do8(lcdmux);
+        a.Require(kscan <= 0xf, "kscan");
+    }
 };
 
 // A UART (0x600 UART1, the IrDA one; 0x700 UART2, the RS-232 dock and ECust's debug port). DR sends to the
@@ -93,6 +104,7 @@ struct WinUart {
     std::function<void(uint8_t)> sink;
     void reset() { fcr = br = con = intm = extra = 0; }
     static constexpr uint32_t flgIdle = 0x90;
+    template <class A> void state(A& a) { a.Do32(fcr).Do32(br).Do32(con).Do32(intm).Do32(extra).Do64(sent); }
 };
 
 // The SSP to the ADS7843-type ADC. SSCR0 bits 0-3 are the frame size less one, bit 7 the enable; SSSR bit 2
@@ -103,9 +115,9 @@ struct WinUart {
 struct WinSsp {
     uint32_t sscr0 = 0, sscr1 = 0, sssr = 0;
     uint8_t rx[16]{};
-    unsigned rxHead = 0, rxCount = 0;
+    uint32_t rxHead = 0, rxCount = 0;
     uint16_t result = 0;
-    unsigned phase = 0;  // frames since the last command
+    uint32_t phase = 0;  // frames since the last command
     uint64_t conversions = 0, channelConversions[8]{};
     // The ADC's eight inputs, 12 bits each, set by the board.
     uint16_t channel[8]{};
@@ -113,6 +125,12 @@ struct WinSsp {
     void write(uint32_t value);
     uint32_t read();
     uint32_t status() const { return (sssr & ~0xcu) | (rxCount ? 4u : 0u); }
+    template <class A> void state(A& a) {
+        a.Do32(sscr0).Do32(sscr1).Do32(sssr).DoBuffer(rx, sizeof rx).Do32(rxHead).Do32(rxCount).Do16(result);
+        a.Do32(phase).Do64(conversions);
+        for (auto& c : channelConversions) a.Do64(c);
+        a.DoBuffer16(channel, 8).Require(rxHead < 16 && rxCount <= 16, "ssp fifo");
+    }
 };
 
 // The codec (CODR, CONFG, COLFG, COEOI): kept as written, no sound yet (M10). ASSUMPTION "Windermere COLFG
@@ -121,6 +139,7 @@ struct WinCodec {
     uint32_t confg = 0, lastSample = 0;
     uint64_t samples = 0;
     void reset() { confg = lastSample = 0; }
+    template <class A> void state(A& a) { a.Do32(confg).Do32(lastSample).Do64(samples); }
 };
 
 // The LCD controller's registers. LCDCTL bit 0 turns the panel on, DBAR1 is the frame's physical address,
@@ -133,6 +152,7 @@ struct WinLcd {
     uint32_t frame() const { return reg[4]; }
     unsigned width() const { return (reg[8] & 0x3f0) + 16; }
     unsigned height() const { return (reg[9] & 0x3ff) + 1; }
+    template <class A> void state(A& a) { a.DoBuffer32(reg, 12); }
 };
 
 // One frame as the panel shows it: each pixel's palette value, 0 (clear) to 15 (darkest).
@@ -163,6 +183,7 @@ struct WinPower {
     void reset() { pwrcnt = 0; halts = standbys = 0; flags = 0; wakeLevel = false; }
     // PWRCNT bit 2: CPU at 10 x the 3.6864 MHz crystal, else 5 x.
     bool fastClock() const { return pwrcnt & 4; }
+    template <class A> void state(A& a) { a.Do32(pwrcnt).Do32(halts).Do32(standbys).Do32(flags).DoBool(wakeLevel); }
 };
 
 class Windermere {
@@ -202,6 +223,21 @@ class Windermere {
     uint32_t memcfg1 = 0, memcfg2 = 0, dramcfg = 0, pumpcon = 0, bzcont = 0;
     // TEOI writes: the ticks EKern has taken.
     uint64_t tickAcks = 0;
+
+    // Every block's registers for a saved machine; the callbacks stay the machine's.
+    template <class A> void state(A& a) {
+        intc.state(a);
+        for (auto& t : timers) t.state(a);
+        rtc.state(a);
+        gpio.state(a);
+        for (auto& u : uarts) u.state(a);
+        ssp.state(a);
+        codec.state(a);
+        lcd.state(a);
+        power.state(a);
+        a.Do32(memcfg1).Do32(memcfg2).Do32(dramcfg).Do32(pumpcon).Do32(bzcont).Do64(tickAcks);
+        a.DoBool(haltRequested).DoBool(standbyRequested);
+    }
 
     // A HALT or STBY write, for the machine to idle or stop at.
     bool haltRequested = false, standbyRequested = false;

@@ -4,7 +4,11 @@
 #include <cstdio>
 #include <cstring>
 
+#include "CPCrc.h"
 #include "CPU.h"
+#include "arm710_cost.h"
+#include "arm920_state.h"
+#include "machine_state_archive.h"
 #include "RAM.h"
 #include "ROM.h"
 #include "mem.h"
@@ -46,6 +50,7 @@ std::unique_ptr<WindermereMachine> WindermereMachine::create(const WindermereOpt
     // Each chip select holds romChipBytes; a short image reads as 0xff past its end.
     m->romImage.assign(2 * size_t(chip), 0xff);
     std::memcpy(m->romImage.data(), rom.data(), rom.size());
+    m->romCrc = crc::CRC32(m->romImage.data(), m->romImage.size());
     m->mem = memInit();
     // uARM has no teardown for the bus or CPU, which live as long as the process, as with the other machines.
     // The bus has one ROM slot, so CS0 (the bootstrap and EKern) gets it and CS1 goes through access().
@@ -130,6 +135,23 @@ void WindermereMachine::start() {
     }
     stopped = {};
     undefinedPending = false;
+}
+
+void WindermereMachine::softReset() {
+    const uint32_t seconds = soc.rtc.seconds, sub = soc.rtc.sub;
+    start();
+    soc.rtc.seconds = seconds;
+    soc.rtc.sub = sub;
+}
+
+void WindermereMachine::hardReset(uint32_t rtcSeconds) {
+    std::memset(ramBuffer, 0, options.ramBytes);
+    options.rtcStart = rtcSeconds;
+    start();
+}
+
+void WindermereMachine::forwardClock(uint64_t seconds) {
+    soc.rtc.seconds = uint32_t(soc.rtc.seconds + seconds);
 }
 
 uint32_t WindermereMachine::pc() const { return cpuGetRegisters(cpuCore)[15]; }
@@ -424,4 +446,183 @@ WinStop WindermereMachine::run(uint64_t clocks) {
         if (!history.empty() && stepHook) stepHook(stepPc);
     }
     return stopped.stop;
+}
+
+// Machine state in machine_state_archive.h's container. Sections: identity, the CPU as cpuArm920CaptureState
+// keeps it (registers, CP15 and TLB, the instruction continuation after an MMU switch), the ARM710T cost
+// model, DRAM, the Windermere blocks, the EEPROM and the machine's own inputs, counts and clock remainders.
+namespace {
+    constexpr uint32_t winStateRevision = 1;
+    constexpr uint32_t secIdentity = stateFourcc("WINI"), secCpu = stateFourcc("CPU "), secIcache = stateFourcc("ICAC"),
+                       secTlb = stateFourcc("TLB "), secCost = stateFourcc("C710"), secDram = stateFourcc("DRAM"),
+                       secBlocks = stateFourcc("BLKS"), secEeprom = stateFourcc("EEPR"), secMachine = stateFourcc("MACH");
+    constexpr uint64_t winLayout =
+        stateLayoutMix(stateLayoutMix(0xcbf29ce484222325ull, 0x57494e44), WindermereMachine::stateVersion);
+
+    struct MachineFields {
+        uint64_t counts[9]{};
+        bool flags[5]{};
+        uint8_t matrix[8]{};
+        uint16_t touch[2]{};
+        uint32_t contrast = 0;
+        template <class A> void state(A& a) {
+            for (auto& c : counts) a.Do64(c);
+            for (auto& f : flags) a.DoBool(f);
+            a.DoBuffer(matrix, sizeof matrix).DoBuffer16(touch, 2).Do32(contrast);
+            bool rows = true;
+            for (uint8_t m : matrix) rows &= m < 0x80;
+            a.Require(rows && touch[0] < 4096 && touch[1] < 4096, "inputs");
+        }
+    };
+}
+
+bool WindermereMachine::saveState(std::vector<uint8_t>& out, std::string& why) {
+    if (stopped.stop != WinStop::running && stopped.stop != WinStop::budget) {
+        why = "the machine has stopped";
+        return false;
+    }
+    auto cpu = std::make_unique<Arm920SavedState>();
+    Arm710CostState costState;
+    if (!cpuArm920CaptureState(cpuCore, *cpu) || !cpuArm710CostCapture(cpuCore, costState)) {
+        why = "the CPU isn't between instructions";
+        return false;
+    }
+    cpuDropTranslatedCode(cpuCore);
+    StateContainerWriter file(out, winStateRevision, winLayout, 0);
+    {
+        auto a = file.begin(secIdentity, stateVersion);
+        uint32_t ram = options.ramBytes, chip = options.romChipBytes, rom = romCrc;
+        a.Fixed32(ram).Fixed32(chip).Fixed32(rom);
+        file.end();
+    }
+    { auto a = file.begin(secCpu, Arm920SavedState::stateVersion); cpu->stateCpu(a); file.end(); }
+    { auto a = file.begin(secIcache, Arm920SavedState::stateVersion); cpu->stateIcache(a); file.end(); }
+    { auto a = file.begin(secTlb, Arm920SavedState::stateVersion); cpu->stateTlb(a); file.end(); }
+    { auto a = file.begin(secCost, Arm710CostState::stateVersion); costState.state(a); file.end(); }
+    { auto a = file.begin(secDram, stateVersion); a.DoBuffer(ramBuffer, options.ramBytes); file.end(); }
+    { auto a = file.begin(secBlocks, stateVersion); soc.state(a); file.end(); }
+    {
+        auto a = file.begin(secEeprom, stateVersion);
+        Microwire64x16::State e = eeprom.saved();
+        RevoEeprom::state(a, e);
+        file.end();
+    }
+    {
+        auto a = file.begin(secMachine, stateVersion);
+        MachineFields f{{cycleCount, idleCount, elapsedNs, batchAdvanced, nsRest, rest512k, rest2k, rest32k,
+                         emptyBankAccesses},
+                        {irqLine, fiqLine, halt, standby, pen}};
+        std::memcpy(f.matrix, matrix, sizeof matrix);
+        f.touch[0] = touchRaw[0];
+        f.touch[1] = touchRaw[1];
+        f.contrast = uint32_t(userContrast);
+        f.state(a);
+        file.end();
+    }
+    file.finish();
+    return true;
+}
+
+bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string& why) {
+    StateContainerReader file;
+    if (!data || file.open(data, size) != StateContainerError::ok) {
+        why = "not a saved Windermere machine, or a damaged one";
+        return false;
+    }
+    if (file.coreRevision != winStateRevision || file.layoutFingerprint != winLayout) {
+        why = "saved by another version of Frond's Windermere machine";
+        return false;
+    }
+    auto open = [&](uint32_t fourcc, uint32_t version, StateReader& reader) {
+        const auto* section = file.find(fourcc);
+        if (!section || section->version != version) return false;
+        reader = file.reader(*section);
+        return true;
+    };
+    auto done = [&](StateReader& a, const char* what) {
+        if (a.complete()) return true;
+        why = std::string("the saved ") + what + (a.fixedMismatch() ? " was made for another machine" : " doesn't fit");
+        return false;
+    };
+    StateReader a(nullptr, 0);
+    if (!open(secIdentity, stateVersion, a)) { why = "not a saved Windermere machine"; return false; }
+    uint32_t ram = options.ramBytes, chip = options.romChipBytes, rom = romCrc;
+    a.Fixed32(ram).Fixed32(chip).Fixed32(rom);
+    if (!done(a, "machine")) return false;
+
+    auto cpu = std::make_unique<Arm920SavedState>();
+    Arm710CostState costState;
+    if (!cpuArm920CaptureState(cpuCore, *cpu) || !cpuArm710CostCapture(cpuCore, costState)) {
+        why = "the CPU isn't between instructions";
+        return false;
+    }
+    struct Part { uint32_t fourcc; void (Arm920SavedState::*list)(StateReader&); const char* name; };
+    const Part parts[] = {{secCpu, &Arm920SavedState::stateCpu<StateReader>, "CPU"},
+                          {secIcache, &Arm920SavedState::stateIcache<StateReader>, "fetch continuation"},
+                          {secTlb, &Arm920SavedState::stateTlb<StateReader>, "TLB"}};
+    for (const auto& part : parts) {
+        if (!open(part.fourcc, Arm920SavedState::stateVersion, a)) { why = std::string("no saved ") + part.name; return false; }
+        ((*cpu).*part.list)(a);
+        if (!done(a, part.name)) return false;
+    }
+    // The ARM710T has no I-cache or data cache of its own; a state with either on isn't this CPU's.
+    if (cpu->icacheEnabled || cpu->waiting || !cpuArm920StateFits(cpuCore, *cpu)) {
+        why = "the saved CPU doesn't fit this one";
+        return false;
+    }
+    if (!open(secCost, Arm710CostState::stateVersion, a)) { why = "no saved cost model"; return false; }
+    costState.state(a);
+    if (!done(a, "cost model")) return false;
+
+    if (!open(secDram, stateVersion, a)) { why = "no saved DRAM"; return false; }
+    std::vector<uint8_t> dram(options.ramBytes);
+    a.DoBuffer(dram.data(), dram.size());
+    if (!done(a, "DRAM")) return false;
+
+    Windermere blocks;
+    if (!open(secBlocks, stateVersion, a)) { why = "no saved blocks"; return false; }
+    blocks.state(a);
+    if (!done(a, "blocks")) return false;
+
+    Microwire64x16::State chipState{};
+    if (!open(secEeprom, stateVersion, a)) { why = "no saved EEPROM"; return false; }
+    RevoEeprom::state(a, chipState);
+    if (!done(a, "EEPROM")) return false;
+
+    MachineFields f;
+    if (!open(secMachine, stateVersion, a)) { why = "no saved machine counts"; return false; }
+    f.state(a);
+    if (!done(a, "machine counts")) return false;
+    const int contrastOffset = int32_t(f.contrast);
+    if (contrastOffset < -31 || contrastOffset > 31) { why = "the saved contrast doesn't fit"; return false; }
+
+    // Nothing from here on can fail. No cpuIrq call: the CPU's saved lines match irqLine and fiqLine.
+    cpuArm920ApplyState(cpuCore, *cpu);
+    cpuArm710CostApply(cpuCore, costState);
+    std::memcpy(ramBuffer, dram.data(), dram.size());
+    {
+        // The registers only; the callbacks stay this machine's.
+        std::vector<uint8_t> bytes;
+        StateWriter w(bytes);
+        blocks.state(w);
+        StateReader r(bytes.data(), bytes.size());
+        soc.state(r);
+    }
+    eeprom.restore(chipState);
+    uint64_t* targets[] = {&cycleCount, &idleCount, &elapsedNs, &batchAdvanced, &nsRest, &rest512k, &rest2k,
+                           &rest32k, &emptyBankAccesses};
+    for (size_t i = 0; i < std::size(targets); ++i) *targets[i] = f.counts[i];
+    irqLine = f.flags[0];
+    fiqLine = f.flags[1];
+    halt = f.flags[2];
+    standby = f.flags[3];
+    pen = f.flags[4];
+    std::memcpy(matrix, f.matrix, sizeof matrix);
+    touchRaw[0] = f.touch[0];
+    touchRaw[1] = f.touch[1];
+    userContrast = contrastOffset;
+    stopped = {};
+    undefinedPending = false;
+    cpuDropTranslatedCode(cpuCore);
+    return true;
 }

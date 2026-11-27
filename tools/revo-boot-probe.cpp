@@ -4,6 +4,7 @@
 //                   [--trace FILE] [--history N] [--history-from S] [--break PC] [--digest] [--every N]
 //                   [--any-rom] [--peek VA]... [--adc CH,VALUE]... [--screenshot PNG] [--shot T,PNG]...
 //                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
+//                   [--save STATE] [--load STATE]
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
@@ -19,7 +20,8 @@
 // (revoBoard::revoKeys names such as esc, enter, down, a, or COLUMN:ROW) from T for MS milliseconds (100),
 // --tap puts the pen on LCD pixel X, Y (outside the LCD for the panel around it) from T for MS (100).
 // Esc is also the On key, which wakes the Revo from standby. --contrast adds N to the guest's contrast
-// setting, as the user's control would.
+// setting, as the user's control would. --save writes the machine's state (saveState) when the run stops,
+// --load starts from one: the run carries on from the time it was saved, and all times stay from power on.
 
 #include <algorithm>
 #include <cinttypes>
@@ -105,7 +107,7 @@ int main(int argc, char** argv) {
     bool breakSet = false;
     uint32_t breakPc = 0;
     std::vector<uint32_t> peeks;
-    std::string screenshotPath;
+    std::string screenshotPath, savePath, loadPath;
     std::vector<std::pair<unsigned, uint16_t>> adcSet;
     // Scripted input: each key press and tap gives a down and an up event.
     struct Input {
@@ -182,6 +184,8 @@ int main(int argc, char** argv) {
             if (comma == std::string::npos) { std::fprintf(stderr, "--shot T,PATH\n"); return 2; }
             shots.push_back({std::strtod(v.c_str(), nullptr), v.substr(comma + 1)});
         }
+        else if (a == "--save") savePath = next();
+        else if (a == "--load") loadPath = next();
         else if (a == "--peek") peeks.push_back(uint32_t(std::strtoul(next(), nullptr, 0)));
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
@@ -202,6 +206,17 @@ int main(int argc, char** argv) {
     auto machine = WindermereMachine::create(options, rom, fast, error);
     if (!machine) { std::fprintf(stderr, "machine: %s\n", error.c_str()); return 1; }
     machine->userContrast = userContrast;
+    // A state saved by --save: the run carries on from its time, and times given are still from power on.
+    if (!loadPath.empty()) {
+        std::ifstream state(loadPath, std::ios::binary);
+        const std::vector<uint8_t> data((std::istreambuf_iterator<char>(state)), std::istreambuf_iterator<char>());
+        std::string why;
+        if (data.empty() || !machine->loadState(data.data(), data.size(), why)) {
+            std::fprintf(stderr, "%s: not loaded, %s\n", loadPath.c_str(), data.empty() ? "can't read it" : why.c_str());
+            return 1;
+        }
+        std::printf("%.6f s: state loaded from %s\n", machine->nanoseconds() / 1e9, loadPath.c_str());
+    }
     if (breakSet && !historyLength) historyLength = 64;
     bool historyOn = false, hitBreak = false;
     auto historyCheck = [&] {
@@ -316,6 +331,16 @@ int main(int argc, char** argv) {
         if (ticksWanted && acks >= ticksWanted) break;
     }
     if (!screenshotPath.empty()) shoot(screenshotPath);
+    if (!savePath.empty()) {
+        std::vector<uint8_t> data;
+        std::string why;
+        std::ofstream state(savePath, std::ios::binary);
+        if (!machine->saveState(data, why) || !state.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()))) {
+            std::fprintf(stderr, "%s: not saved, %s\n", savePath.c_str(), why.empty() ? "can't write it" : why.c_str());
+            return 1;
+        }
+        std::printf("%.6f s: state saved to %s, %zu bytes\n", machine->nanoseconds() / 1e9, savePath.c_str(), data.size());
+    }
     for (unsigned n = 0; n < 2; ++n)
         if (!lines[n].empty()) std::printf("uart%u: %s\n", n + 1, lines[n].c_str());
 

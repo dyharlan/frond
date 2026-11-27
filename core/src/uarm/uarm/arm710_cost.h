@@ -75,4 +75,21 @@ struct Arm710Cache {
 
 }  // namespace cost
 
+// The ARM710T cost model between two run calls, for a saved machine: the cache tags, the write buffer and the
+// clock its drain times count from (cpuArm710CostCapture, cpuArm710CostApply).
+struct Arm710CostState {
+    static constexpr uint32_t stateVersion = 1;
+    cost::Arm710Cache cache{};
+    uint64_t clock = 0;
+    template <class A> void state(A& a) {
+        for (auto& set : cache.tag) a.DoBuffer32(set, cost::Arm710Cache::kWays);
+        a.Do32(cache.random);
+        for (auto& d : cache.drain) a.Do64(d);
+        uint32_t next = cache.next;
+        a.Do32(next);
+        cache.next = next;
+        a.Do64(clock).Require(cache.next < cost::Arm710Cache::kBuffer, "write buffer");
+    }
+};
+
 #endif

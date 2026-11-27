@@ -286,6 +286,44 @@ void testReset() {
     assert(rd(*m, 0xe00) == 0x80);
 }
 
+// A saved state carries on in a new machine as the first one does, and a refused state leaves the machine
+// as it was. The program counts in DRAM with timer 1 running at 512 kHz periodic.
+void testState() {
+    const std::vector<uint32_t> program = {0xe3a00103, 0xe2811001, 0xe5801000, 0xeafffffc};
+    std::vector<uint8_t> saved, ranOn, refusedBefore, refusedAfter;
+    std::string why;
+    {
+        auto m = make(program);
+        wr(*m, 0xc00, 300);
+        wr(*m, 0xc08, 0xc8);
+        m->setKey(3, 2, true);
+        m->setPen(true, -30, 190);
+        m->userContrast = 4;
+        assert(m->run(100000) == WinStop::budget);
+        assert(m->saveState(saved, why));
+        assert(m->run(250000) == WinStop::budget);
+        assert(m->saveState(ranOn, why));
+    }
+    auto m = make(program);
+    assert(m->loadState(saved.data(), saved.size(), why));
+    assert(m->keyDown(3, 2) && m->penDown() && m->userContrast == 4);
+    assert(m->run(250000) == WinStop::budget);
+    std::vector<uint8_t> loaded;
+    assert(m->saveState(loaded, why));
+    assert(loaded == ranOn);
+
+    // Cut short, then from another ROM: both refused with the machine left as it was.
+    assert(m->saveState(refusedBefore, why));
+    const std::vector<uint8_t> bad(saved.begin(), saved.end() - 7);
+    assert(!m->loadState(bad.data(), bad.size(), why));
+    assert(m->saveState(refusedAfter, why) && refusedAfter == refusedBefore);
+    m.reset();
+    auto other = make({0xeafffffe});
+    assert(other->saveState(refusedBefore, why));
+    assert(!other->loadState(saved.data(), saved.size(), why));
+    assert(other->saveState(refusedAfter, why) && refusedAfter == refusedBefore);
+}
+
 int main() {
     testFrame();
     testContrast();
@@ -295,6 +333,7 @@ int main() {
     testStandby();
     testMaskedWake();
     testReset();
+    testState();
     std::puts("windermere-machine: ok");
     return 0;
 }

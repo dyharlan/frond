@@ -365,6 +365,10 @@ const Arm920DataGuard* cpuArm920DataGuardAt(ArmCpu*);
 // inside a native call. Apply takes a state that cpuArm920StateFits accepted, and leaves
 // translated code alone: drop it with cpuDropTranslatedCode.
 struct Arm920SavedState;
+struct Arm710CostState;
+// The ARM710T takes the same capture and apply (its caches are left empty); its cost model goes separately.
+bool cpuArm710CostCapture(const ArmCpu*, Arm710CostState&);
+void cpuArm710CostApply(ArmCpu*, const Arm710CostState&);
 bool cpuArm920CaptureState(const ArmCpu*, Arm920SavedState&);
 bool cpuArm920StateFits(const ArmCpu*, const Arm920SavedState&);
 void cpuArm920ApplyState(ArmCpu*, const Arm920SavedState&);

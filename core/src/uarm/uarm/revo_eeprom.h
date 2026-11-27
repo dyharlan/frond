@@ -85,6 +85,18 @@ class RevoEeprom {
     }
     void advance(uint64_t ns) { chip.Advance(ns); }
     void resetPins() { chip.ResetPins(); }
+    // The whole chip, words and serial state, for a saved machine; restore refuses a state the chip can't be in.
+    const Microwire64x16::State& saved() const { return chip.Save(); }
+    bool restore(const Microwire64x16::State& s) { return chip.Load(s); }
+    template <class A> static void state(A& a, Microwire64x16::State& s) {
+        a.DoBuffer16(s.words.data(), s.words.size());
+        uint32_t* fields[] = {&s.selected, &s.clock, &s.enabled, &s.phase, &s.commandBits, &s.commandValue,
+                              &s.address, &s.readBit, &s.dataBits, &s.data, &s.queued, &s.polling,
+                              &s.pending, &s.pendingAddress, &s.pendingValue};
+        for (auto* f : fields) a.Do32(*f);
+        a.Do64(s.remainingNs);
+        a.Require(Microwire64x16::Valid(s), "eeprom");
+    }
 
    private:
     Microwire64x16 chip;

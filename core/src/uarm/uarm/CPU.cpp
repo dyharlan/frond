@@ -8078,10 +8078,25 @@ Arm920DataGuard cpuArm920DataGuard(ArmCpu* cpu) {
 }
 
 static bool cpuPrvArm920StateIdle(const ArmCpu* cpu) {
-    if (cpu->model != ArmCpuModel::arm920t || cpu->memorySystemKind != ARM_MEMORY_SYSTEM_MMU) return false;
+    if ((cpu->model != ArmCpuModel::arm920t && cpu->model != ArmCpuModel::arm710t) ||
+        cpu->memorySystemKind != ARM_MEMORY_SYSTEM_MMU)
+        return false;
     if (cpu->modePace || cpu->sleeping || cpu->earlyAudioHook) return false;
     if (cpu->nativePc[0] || cpu->nativePc[1] || cpu->nativeCallDepth || cpu->nativeSessionActive) return false;
     return true;
+}
+
+bool cpuArm710CostCapture(const ArmCpu* cpu, Arm710CostState& s) {
+    if (cpu->model != ArmCpuModel::arm710t || cpu->jitHint.pending) return false;
+    s.cache = cpu->arm710Cache;
+    s.clock = cpu->costClock;
+    return true;
+}
+
+void cpuArm710CostApply(ArmCpu* cpu, const Arm710CostState& s) {
+    cpu->arm710Cache = s.cache;
+    cpu->costClock = s.clock;
+    cpu->jitHint.pending = 0;
 }
 
 bool cpuArm920CaptureState(const ArmCpu* cpu, Arm920SavedState& s) {
