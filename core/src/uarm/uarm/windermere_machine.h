@@ -93,6 +93,19 @@ class WindermereMachine {
     // Accesses to the empty DRAM banks (the bootstrap's sizing makes some).
     uint64_t emptyBankAccesses = 0;
 
+    // EPOC's register polls that wait for an interrupt or a pin (pollLoops in windermere_machine.cpp) pass at
+    // once in both engines, with the result the interpreter would have reached: passes that repeat exactly,
+    // up to the next event. pollSkip turns it off for measuring (FROND_POLL_SKIP=0 at create does too).
+    bool pollSkip = true;
+    uint64_t pollSkips() const { return pollSkipCount; }
+    uint64_t pollSkipClocks() const { return pollSkipClockCount; }
+
+    // Faster and Uncapped: the CPU runs num / den times the clock PWRCNT picks, with guest time, the timers
+    // and the RTC as at that clock. 1 / 1 is Original. Not saved; the runner sets it.
+    void setClockMultiplier(uint64_t num, uint64_t den);
+    // CPU clocks a guest second: soc.cpuHz() times the multiplier.
+    uint64_t runHz() const;
+
     // Keeps the pc of the last n instructions, one instruction per step while on.
     void keepHistory(size_t n) { history.assign(n, 0); historyNext = 0; }
     std::vector<uint32_t> recentPcs() const;
@@ -130,6 +143,7 @@ class WindermereMachine {
     void advance(uint64_t clocks);
     uint64_t cyclesToEvent() const;
     void step(uint64_t clocks);
+    void pollPass(unsigned loop, uint64_t target);
 
     WindermereOptions options;
     WinStopInfo stopped;
@@ -152,6 +166,14 @@ class WindermereMachine {
     uint64_t nsRest = 0, rest512k = 0, rest2k = 0, rest32k = 0;
     std::vector<uint32_t> history;
     size_t historyNext = 0;
+    uint64_t multiplierNum = 1, multiplierDen = 1;
+    // Poll skip: the loops this ROM has (a bit each), the loop whose read ended the last batch (index + 1),
+    // and the pass start kept to compare the next one with.
+    uint32_t pollLoopsFound = 0;
+    unsigned pollHit = 0;
+    struct PollMark;
+    std::unique_ptr<PollMark> pollMark;
+    uint64_t pollQuietUntil = 0, runSerial = 0, pollSkipCount = 0, pollSkipClockCount = 0;
 };
 
 #endif

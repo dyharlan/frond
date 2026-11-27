@@ -2,11 +2,12 @@
 """Psion Revo saved state on the real ROM, through revo-boot-probe.
 
 A Jotter note is typed on C: and the state saved; a fresh process loads it, closes Jotter and opens it again.
-The loaded run must end on the same digest and screen as the run that went on without saving. With the same
-input around a reset, the note's line in Jotter's entry list is still there after a soft reset, and after a
-hard one the list matches Jotter's empty one from before the note was typed. A state cut short is refused (other ROMs' states are refused in tests/windermere-machine.cpp).
-REVO_ROM is the 1.06 (390) image; without it the test is skipped (exit 77). Evidence goes in REVO_EVIDENCE,
-a new folder, or a temporary one under build/.
+The loaded run must end on the same digest and screen as the run that went on without saving, and so must
+that run with the poll skip off. With the same input around a reset, the note's line in Jotter's entry list
+is still there after a soft reset, and after a hard one the list matches Jotter's empty one from before the
+note was typed. A state cut short is refused (other ROMs' states are refused in tests/windermere-machine.cpp).
+REVO_ROM is the 1.06 (390) image, without it the test is skipped (exit 77); REVO_ENGINE is exact (the
+default) or fast. Evidence goes in REVO_EVIDENCE, a new folder, or a temporary one under build/.
 """
 import os
 from pathlib import Path
@@ -27,7 +28,8 @@ REOPEN = [*CLOSE, '--tap', '47,380,195']
 
 
 def probe(*args):
-    result = subprocess.run([str(PROBE), '--rom', os.environ['REVO_ROM'], '--every', '0', *args],
+    engine = os.environ.get('REVO_ENGINE', 'exact')
+    result = subprocess.run([str(PROBE), '--rom', os.environ['REVO_ROM'], '--engine', engine, '--every', '0', *args],
                             capture_output=True, text=True, timeout=900)
     return result.returncode, result.stdout + result.stderr
 
@@ -75,6 +77,11 @@ def main():
     code, straight = probe(*OPEN, *TYPING, *REOPEN, '--seconds', '52', '--digest', '--screenshot', str(evidence / 'straight.png'))
     (evidence / 'straight.log').write_text(straight)
     assert code == 0, straight
+    # The poll skip (WindermereMachine::pollSkip) passes EPOC's register waits at once with the same result.
+    assert 'poll skips 0,' not in straight, straight
+    code, unskipped = probe(*OPEN, *TYPING, *REOPEN, '--seconds', '52', '--digest', '--no-skip')
+    (evidence / 'no-skip.log').write_text(unskipped)
+    assert code == 0 and digest(unskipped) == digest(straight), (digest(unskipped), digest(straight))
     code, saving = probe(*OPEN, *TYPING, '--seconds', '42', '--save', str(state))
     (evidence / 'save.log').write_text(saving)
     assert code == 0 and 'state saved' in saving, saving

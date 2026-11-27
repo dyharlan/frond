@@ -27,6 +27,10 @@
 // closed. --reset presses the reset button (soft, DRAM and RTC kept) or cold starts (hard, DRAM cleared, the
 // RTC kept) at T. --rtc sets the RTC at power on in seconds from 2000-01-01 (2026-01-01 00:00 by default);
 // --guest-clock lets EPOC's cold start set its own default time over it, as the real Revo does.
+// --no-skip turns the poll skip off (WindermereMachine::pollSkip). --speed N/D runs the CPU at N / D times
+// its clock, guest time and the timers as at it.
+// --profile S,FILE counts the instructions run from guest time S, one at a time, and writes the most run pcs
+// to FILE with their counts and the busy clocks each took.
 
 #include <algorithm>
 #include <cinttypes>
@@ -36,6 +40,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <zlib.h>
@@ -108,6 +113,10 @@ int main(int argc, char** argv) {
     double seconds = 2;
     uint64_t ticksWanted = 0, traceLimit = 0, every = 16;
     size_t historyLength = 0;
+    double profileFrom = 0;
+    bool noSkip = false;
+    uint64_t speedNum = 1, speedDen = 1;
+    std::string profilePath;
     double historyFrom = 0;
     bool breakSet = false;
     uint32_t breakPc = 0;
@@ -207,7 +216,19 @@ int main(int argc, char** argv) {
             if (kind != "soft" && kind != "hard") { std::fprintf(stderr, "--reset T,soft|hard\n"); return 2; }
             resets.push_back({std::strtod(v.c_str(), nullptr), kind == "hard"});
         }
-        else if (a == "--peek") peeks.push_back(uint32_t(std::strtoul(next(), nullptr, 0)));
+        else if (a == "--no-skip") noSkip = true;
+        else if (a == "--speed") {
+            if (std::sscanf(next(), "%" SCNu64 "/%" SCNu64, &speedNum, &speedDen) != 2 || !speedNum || !speedDen) {
+                std::fprintf(stderr, "--speed N/D\n");
+                return 2;
+            }
+        } else if (a == "--profile") {
+            const std::string v = next();
+            const size_t comma = v.find(',');
+            if (comma == std::string::npos) { std::fprintf(stderr, "--profile S,FILE\n"); return 2; }
+            profileFrom = std::strtod(v.c_str(), nullptr);
+            profilePath = v.substr(comma + 1);
+        } else if (a == "--peek") peeks.push_back(uint32_t(std::strtoul(next(), nullptr, 0)));
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
     if (romPath.empty()) { std::fprintf(stderr, "--rom ROM.bin is needed\n"); return 2; }
@@ -226,6 +247,8 @@ int main(int argc, char** argv) {
     auto machine = WindermereMachine::create(options, rom, fast, error);
     if (!machine) { std::fprintf(stderr, "machine: %s\n", error.c_str()); return 1; }
     machine->userContrast = userContrast;
+    if (noSkip) machine->pollSkip = false;
+    machine->setClockMultiplier(speedNum, speedDen);
     // A state saved by --save: the run carries on from its time, and times given are still from power on.
     if (!loadPath.empty()) {
         std::ifstream state(loadPath, std::ios::binary);
@@ -246,6 +269,26 @@ int main(int argc, char** argv) {
         historyOn = true;
     };
     historyCheck();
+
+    // pc -> instructions run there and the clocks that passed from it to the next.
+    std::unordered_map<uint32_t, std::pair<uint64_t, uint64_t>> profile;
+    uint64_t profiled = 0, profileClocks = 0, lastClocks = 0;
+    bool profileOn = false;
+    auto profileCheck = [&] {
+        if (profileOn || profilePath.empty() || machine->nanoseconds() < uint64_t(profileFrom * 1e9)) return;
+        if (!historyOn) machine->keepHistory(1);
+        profileOn = true;
+        lastClocks = machine->cycles() - machine->idleCycles();
+        machine->stepHook = [&](uint32_t pc) {
+            const uint64_t now = machine->cycles() - machine->idleCycles();
+            auto& row = profile[pc];
+            ++row.first;
+            row.second += now - lastClocks;
+            ++profiled;
+            lastClocks = now;
+        };
+    };
+    profileCheck();
 
     FILE* trace = stdout;
     if (!tracePath.empty()) {
@@ -324,16 +367,17 @@ int main(int argc, char** argv) {
         if (next == UINT64_MAX) return most;
         const uint64_t now = machine->nanoseconds();
         if (next <= now) return uint64_t(1);
-        return std::max<uint64_t>(1, std::min<uint64_t>(most, (next - now) * machine->soc.cpuHz() / 1000000000 + 1));
+        return std::max<uint64_t>(1, std::min<uint64_t>(most, (next - now) * machine->runHz() / 1000000000 + 1));
     };
 
     const uint64_t limitNs = uint64_t(seconds * 1e9);
     uint64_t reported = 0;
     bool mmuSeen = false;
     // A slice of 1/256 s at the fast clock, so ticks show up as they're taken.
-    const uint64_t slice = 36864000 / 256;
+    const uint64_t slice = 36864000 / 256 * speedNum / speedDen;
     while (machine->nanoseconds() < limitNs && !hitBreak) {
         historyCheck();
+        profileCheck();
         resetsDue();
         inputsDue();
         if (historyOn && breakSet) {
@@ -364,6 +408,20 @@ int main(int argc, char** argv) {
         if (ticksWanted && acks >= ticksWanted) break;
     }
     if (!screenshotPath.empty()) shoot(screenshotPath);
+    if (profileOn) {
+        machine->stepHook = nullptr;
+        std::vector<std::pair<uint32_t, std::pair<uint64_t, uint64_t>>> rows(profile.begin(), profile.end());
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
+        for (const auto& row : rows) profileClocks += row.second.second;
+        FILE* out = std::fopen(profilePath.c_str(), "w");
+        if (!out) { std::fprintf(stderr, "%s: can't write it\n", profilePath.c_str()); return 1; }
+        std::fprintf(out, "instructions %" PRIu64 " busy clocks %" PRIu64 " from %.3f s to %.3f s\n", profiled, profileClocks,
+                     profileFrom, machine->nanoseconds() / 1e9);
+        for (size_t i = 0; i < rows.size() && i < 2000; ++i)
+            std::fprintf(out, "%08x %" PRIu64 " %" PRIu64 "\n", rows[i].first, rows[i].second.first, rows[i].second.second);
+        std::fclose(out);
+        std::printf("profile: %" PRIu64 " instructions, %" PRIu64 " busy clocks\n", profiled, profileClocks);
+    }
     if (!savePath.empty()) {
         std::vector<uint8_t> data;
         std::string why;
@@ -381,6 +439,7 @@ int main(int argc, char** argv) {
     const uint32_t cpsr = cpuGetRegExternal(machine->cpu(), ARM_REG_NUM_CPSR);
     std::printf("time %.6f s, %" PRIu64 " clocks (%" PRIu64 " halted), CPU at %u Hz\n", machine->nanoseconds() / 1e9,
                 machine->cycles(), machine->idleCycles(), machine->soc.cpuHz());
+    std::printf("poll skips %" PRIu64 ", %" PRIu64 " clocks\n", machine->pollSkips(), machine->pollSkipClocks());
     std::printf("ticks %" PRIu64 " raised, %" PRIu64 " taken, %" PRIu64 " watchdog; HALT %u, INTENS %04x, INTSR raw %04x\n",
                 machine->soc.rtc.ticks, machine->soc.tickAcks, machine->soc.rtc.watchdogs, machine->soc.power.halts,
                 machine->soc.intc.enabled, machine->soc.intc.raw);

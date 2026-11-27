@@ -34,7 +34,7 @@ SocRevo* SocRevo::Create(const uint8_t* data, size_t size, uint32_t rtcStart, st
     return soc.release();
 }
 
-// The clock PWRCNT picks. The machine has no clock multiplier yet, so Faster runs as Original.
+// The clock PWRCNT picks; Run applies the speed setting on top of it.
 uint64_t SocRevo::CoreHz() const { return machine->soc.cpuHz(); }
 
 bool SocRevo::KeySpot(KeyId key, unsigned& column, unsigned& row) {
@@ -170,10 +170,14 @@ uint64_t SocRevo::Run(uint64_t maxCycles, uint64_t cyclesPerSecond) {
     }
     const uint64_t before = machine->nanoseconds();
     const uint64_t wanted = std::max<uint64_t>(1, uint64_t(__uint128_t(maxCycles) * 1000000000 / cyclesPerSecond));
+    // Original and Faster run the CPU at PWRCNT's clock times the multiplier. Uncapped (and --mips) give it
+    // cyclesPerSecond clocks a guest second, never fewer than PWRCNT's clock; guest time stays on real time.
+    if (FollowsCoreClock()) machine->setClockMultiplier(ClockMultiplierNum(), ClockMultiplierDen());
+    else machine->setClockMultiplier(std::max<uint64_t>(cyclesPerSecond, machine->soc.cpuHz()), machine->soc.cpuHz());
     const auto started = std::chrono::steady_clock::now();
     for (;;) {
         PumpInput();
-        const uint64_t hz = machine->soc.cpuHz();
+        const uint64_t hz = machine->runHz();
         const uint64_t left = before + wanted - std::min(before + wanted, machine->nanoseconds());
         const uint64_t ns = std::min(sliceNs, std::max<uint64_t>(left, 1));
         const WinStop stop = machine->run(std::max<uint64_t>(1, uint64_t(__uint128_t(ns) * hz / 1000000000)));

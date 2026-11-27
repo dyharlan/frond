@@ -1871,6 +1871,12 @@ namespace {
                             cout << ", Dynarmic ran";
                         cout << endl;
                     }
+                    if (revoSoc) {
+                        const WindermereMachine& m = revoSoc->Machine();
+                        cout << "Psion Revo: " << m.nanoseconds() / 1000000 << " ms guest time in " << (now - startedAt) / 1000
+                             << " ms, " << m.cycles() << " clocks (" << m.idleCycles() << " idle), CPU at " << m.runHz()
+                             << " Hz, " << m.pollSkips() << " poll skips" << endl;
+                    }
                     if (zodiac) {
                         const auto status = zodiac->Status();
                         cout << "zodiac: " << status.retired - zodiacStart.retired << " instructions and "

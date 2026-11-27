@@ -399,6 +399,29 @@ void testState() {
     assert(other->saveState(refusedAfter, why) && refusedAfter == refusedBefore);
 }
 
+// The clock multiplier (Faster and Uncapped): the CPU gets num / den times the clocks a guest second, so the
+// same clocks take less guest time and the timers count less of them; 1 / 1 is PWRCNT's clock.
+void testClockMultiplier() {
+    WindermereOptions o = revoBoard::revo(0);
+    std::string error;
+    auto m = WindermereMachine::create(o, std::vector<uint8_t>{0xfe, 0xff, 0xff, 0xea}, false, error);
+    assert(m);
+    const uint64_t hz = m->soc.cpuHz();
+    assert(m->runHz() == hz);
+    const uint64_t clocks = hz / 100;
+    uint64_t ns = m->nanoseconds();
+    assert(m->run(clocks) == WinStop::budget);
+    const uint64_t plain = m->nanoseconds() - ns;
+    m->setClockMultiplier(2, 1);
+    assert(m->runHz() == 2 * hz);
+    ns = m->nanoseconds();
+    assert(m->run(clocks) == WinStop::budget);
+    const uint64_t doubled = m->nanoseconds() - ns;
+    assert(doubled * 2 >= plain - 2 && doubled * 2 <= plain + 2);
+    m->setClockMultiplier(0, 0);
+    assert(m->runHz() == hz);
+}
+
 int main() {
     testFrame();
     testContrast();
@@ -410,6 +433,7 @@ int main() {
     testReset();
     testColdStartClock();
     testState();
+    testClockMultiplier();
     std::puts("windermere-machine: ok");
     return 0;
 }

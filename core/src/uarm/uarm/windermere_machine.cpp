@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "CPCrc.h"
@@ -22,6 +23,37 @@ namespace {
     // Most clocks one interpreter call runs, so timers and interrupts are seen this often.
     constexpr uint32_t batch = 256;
     constexpr uint32_t hz512k = 512000, hz2k = 2000, hz32k = 32768;
+
+    // EPOC 1.06's register polls the poll skip takes, each found by its read's pc and the return address
+    // into the loop, and only where the ROM holds the code (CRC-32 of each range, ROM at virtual 0x50000000):
+    // - 0x5000434c and 0x500043dc: EKern's wait for the BQ2018's HDQ reply (0x50004320), which polls PD7
+    //   (0x5000dd4c) and INTSR's raw bits (0x5000e100) until PD7 goes low (or high), a raw bit in 0x321e
+    //   changes, or r5 passes 0xf9f. With no gauge on PD7 it runs to 0xf9f passes, 45 times a minute.
+    // - 0x5000c998: a wait for TC2's raw interrupt bit (0x5000e10c with r0 0x200).
+    // Between events INTSR and the port pins don't change, and these passes don't store, so a pass that
+    // leaves the registers (bar the counter), CPSR and the cost model's tags as it found them repeats exactly.
+    struct CodeRange { uint32_t from, to, crc; };
+    struct PollLoop {
+        uint32_t readPc, lr;
+        int counter;     // the register counting passes, -1 for none
+        uint32_t limit;  // the loop leaves once the counter passes this
+        CodeRange code[4];
+    };
+    constexpr PollLoop pollLoops[] = {
+        {0x5000e104, 0x5000436c, 5, 0xf9f,
+         {{0x5000434c, 0x5000438c, 0x0e37578d}, {0x50004454, 0x50004458, 0xcf3b69d3},
+          {0x5000e100, 0x5000e10c, 0xf2570207}, {0x5000dd4c, 0x5000dd80, 0x9dae7856}}},
+        {0x5000e104, 0x500043fc, 5, 0xf9f,
+         {{0x500043dc, 0x5000441c, 0xa8384086}, {0x50004454, 0x50004458, 0xcf3b69d3},
+          {0x5000e100, 0x5000e10c, 0xf2570207}, {0x5000dd4c, 0x5000dd80, 0x9dae7856}}},
+        {0x5000e110, 0x5000c9a0, -1, 0,
+         {{0x5000c998, 0x5000c9a8, 0x39c10ba7}, {0x5000e10c, 0x5000e11c, 0x029bd56c}}},
+    };
+    constexpr uint32_t epocRomVa = 0x50000000;
+    // Fewest passes worth a skip.
+    constexpr uint64_t pollMinPasses = 4;
+    // Passes that didn't repeat before a loop is left alone until the next event.
+    constexpr unsigned pollRetries = 4;
 
     uint64_t mulDiv(uint64_t a, uint64_t b, uint64_t c, uint64_t& rest) {
         const __uint128_t total = __uint128_t(a) * b + rest;
@@ -94,8 +126,39 @@ std::unique_ptr<WindermereMachine> WindermereMachine::create(const WindermereOpt
     patchDispatchSetCpu(patches, m->cpuCore);
     cpuSetCostModel(m->cpuCore, true, uint8_t(cost::Core::arm710t), true);
     cpuSetUndefinedHook(m->cpuCore, undefinedTaken, m.get());
+    for (unsigned n = 0; n < sizeof pollLoops / sizeof pollLoops[0]; ++n) {
+        bool found = true;
+        for (const CodeRange& r : pollLoops[n].code) {
+            if (!r.to) continue;
+            const uint32_t at = r.from - epocRomVa;
+            found &= r.to - epocRomVa <= chip && crc::CRC32(m->romImage.data() + at, r.to - r.from) == r.crc;
+        }
+        if (found) m->pollLoopsFound |= 1u << n;
+    }
+    if (const char* skip = std::getenv("FROND_POLL_SKIP"); skip && !std::strcmp(skip, "0")) m->pollSkip = false;
     m->start();
     return m;
+}
+
+// The pass start a poll skip compares the next pass with.
+struct WindermereMachine::PollMark {
+    unsigned loop = 0;
+    uint64_t serial = 0, cycles = 0, idle = 0, eventAt = 0;
+    uint32_t regs[16]{}, cpsr = 0;
+    unsigned misses = 0;
+    Arm710CostState cost;
+};
+
+void WindermereMachine::setClockMultiplier(uint64_t num, uint64_t den) {
+    if (!num || !den) num = den = 1;
+    multiplierNum = num;
+    multiplierDen = den;
+}
+
+uint64_t WindermereMachine::runHz() const {
+    const uint64_t hz = soc.cpuHz();
+    if (multiplierNum == multiplierDen) return hz;
+    return std::max<uint64_t>(1, uint64_t(__uint128_t(hz) * multiplierNum / multiplierDen));
 }
 
 WindermereMachine::WindermereMachine(const WindermereOptions& options) : options(options) {
@@ -137,6 +200,9 @@ void WindermereMachine::boot(bool cold) {
     }
     stopped = {};
     undefinedPending = false;
+    pollHit = 0;
+    pollQuietUntil = 0;
+    pollMark.reset();
 }
 
 void WindermereMachine::softReset() {
@@ -329,6 +395,12 @@ bool WindermereMachine::mmio(uint32_t offset, unsigned size, bool write, uint32_
         return refuse(Windermere::base + offset, size, write, written, text);
     }
     if (mmioTrace) mmioTrace(cpuGetCurInstrPC(cpuCore), Windermere::base + offset, size, write, value);
+    // INTSR's raw bits read by a poll loop: the batch ends after it, so run() can look at the pass.
+    if (offset == 0x504 && !write && pollLoopsFound && pollSkip && history.empty()) {
+        const uint32_t pc = cpuGetCurInstrPC(cpuCore), lr = cpuGetRegisters(cpuCore)[14];
+        for (unsigned n = 0; n < sizeof pollLoops / sizeof pollLoops[0]; ++n)
+            if ((pollLoopsFound >> n & 1) && pollLoops[n].readPc == pc && pollLoops[n].lr == lr) pollHit = n + 1;
+    }
     updateLines();
     return true;
 }
@@ -354,7 +426,7 @@ void WindermereMachine::catchUp() {
 
 // Moves every clock domain on by clocks at the CPU clock as it is now.
 void WindermereMachine::advance(uint64_t clocks) {
-    const uint64_t hz = soc.cpuHz();
+    const uint64_t hz = runHz();
     if (!clocks) return;
     cycleCount += clocks;
     const uint64_t ns = mulDiv(clocks, 1000000000, hz, nsRest);
@@ -370,7 +442,7 @@ void WindermereMachine::advance(uint64_t clocks) {
 
 // CPU clocks to the next timer underflow, tick or second, UINT64_MAX with none due.
 uint64_t WindermereMachine::cyclesToEvent() const {
-    const uint64_t hz = soc.cpuHz();
+    const uint64_t hz = runHz();
     uint64_t best = UINT64_MAX;
     auto consider = [&](uint64_t ticks, uint64_t domainHz, uint64_t rest) {
         if (ticks == UINT64_MAX) return;
@@ -411,6 +483,7 @@ void WindermereMachine::step(uint64_t clocks) {
 }
 
 WinStop WindermereMachine::run(uint64_t clocks) {
+    ++runSerial;
     if (stopped.stop == WinStop::budget) stopped.stop = WinStop::running;
     if (stopped.stop != WinStop::running) return stopped.stop;
     const uint64_t target = cycleCount + clocks;
@@ -446,8 +519,84 @@ WinStop WindermereMachine::run(uint64_t clocks) {
         }
         step(n);
         if (!history.empty() && stepHook) stepHook(stepPc);
+        if (pollHit) {
+            const unsigned loop = pollHit - 1;
+            pollHit = 0;
+            if (stopped.stop == WinStop::running && !halt && !standby) pollPass(loop, target);
+        }
     }
     return stopped.stop;
+}
+
+// A poll loop's read has just run (the batch ended after it). The first time, the registers, CPSR, cost model
+// and time are kept; at the next read of the same loop in the same run call, with no event between, a pass
+// that took only busy clocks and left all of it as it was (the counter one on) repeats exactly up to the next
+// event: those passes go at once, as their clocks, with the counter where they would leave it. The passes
+// before the next event, the run's end or the counter's last two are left to the interpreter. After a skip,
+// or pollRetries passes that didn't repeat, the loop runs as it is until the next event.
+void WindermereMachine::pollPass(unsigned loop, uint64_t target) {
+    const PollLoop& l = pollLoops[loop];
+    uint32_t* r = cpuGetRegisters(cpuCore);
+    if (cycleCount < pollQuietUntil || r[15] != l.readPc + 4) return;
+    const uint32_t cpsr = cpuGetRegExternal(cpuCore, ARM_REG_NUM_CPSR);
+    const uint64_t toEvent = cyclesToEvent();
+    PollMark* mark = pollMark.get();
+    auto keep = [&] {
+        if (!pollMark) pollMark = std::make_unique<PollMark>();
+        mark = pollMark.get();
+        if (!cpuArm710CostCapture(cpuCore, mark->cost)) return;
+        mark->loop = loop;
+        mark->serial = runSerial;
+        mark->cycles = cycleCount;
+        mark->idle = idleCount;
+        mark->eventAt = toEvent == UINT64_MAX ? UINT64_MAX : cycleCount + toEvent;
+        mark->misses = 0;
+        std::memcpy(mark->regs, r, sizeof mark->regs);
+        mark->cpsr = cpsr;
+    };
+    if (!mark || mark->loop != loop || mark->serial != runSerial || mark->cycles >= cycleCount) {
+        keep();
+        return;
+    }
+    // A pass that didn't repeat (the first pass often fills cache lines) is tried again from here, a few
+    // times before the loop is left to run as it is until the next event.
+    auto retry = [&] {
+        if (++mark->misses >= pollRetries) pollQuietUntil = toEvent == UINT64_MAX ? UINT64_MAX : cycleCount + toEvent;
+        const unsigned misses = mark->misses;
+        keep();
+        mark->misses = misses;
+    };
+    const uint64_t pass = cycleCount - mark->cycles;
+    if (cycleCount >= mark->eventAt || idleCount != mark->idle || cpsr != mark->cpsr || pass > 4096) return retry();
+    for (unsigned i = 0; i < 15; ++i) {
+        const uint32_t want = mark->regs[i] + (int(i) == l.counter ? 1u : 0u);
+        if (r[i] != want) return retry();
+    }
+    Arm710CostState cost;
+    if (!cpuArm710CostCapture(cpuCore, cost)) return retry();
+    const cost::Arm710Cache &a = mark->cost.cache, &b = cost.cache;
+    bool drained = true;
+    for (uint64_t d : a.drain) drained &= d <= mark->cost.clock;
+    if (!drained || a.random != b.random || a.next != b.next || std::memcmp(a.tag, b.tag, sizeof a.tag)) return retry();
+    // From here on the loop runs as it is until the next event.
+    pollQuietUntil = toEvent == UINT64_MAX ? UINT64_MAX : cycleCount + toEvent;
+    mark->serial = 0;
+    // Passes that end before the next event and the run's end.
+    uint64_t passes = std::min(toEvent == UINT64_MAX ? UINT64_MAX : (toEvent - 1) / pass,
+                               (target - std::min(target, cycleCount)) / pass);
+    if (l.counter >= 0) {
+        const uint32_t n = r[l.counter];
+        if (n + 2 > l.limit) return;
+        passes = std::min<uint64_t>(passes, l.limit - n - 2);
+    }
+    if (passes < pollMinPasses) return;
+    const uint64_t clocks = passes * pass;
+    advance(clocks);
+    cost.clock += clocks;
+    cpuArm710CostApply(cpuCore, cost);
+    if (l.counter >= 0) r[l.counter] += uint32_t(passes);
+    ++pollSkipCount;
+    pollSkipClockCount += clocks;
 }
 
 // Machine state in machine_state_archive.h's container. Sections: identity, the CPU as cpuArm920CaptureState
@@ -625,6 +774,9 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     userContrast = contrastOffset;
     stopped = {};
     undefinedPending = false;
+    pollHit = 0;
+    pollQuietUntil = 0;
+    pollMark.reset();
     cpuDropTranslatedCode(cpuCore);
     return true;
 }
