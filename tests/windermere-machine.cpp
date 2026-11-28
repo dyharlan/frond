@@ -1,7 +1,7 @@
 // The Windermere machine with the Revo board, without firmware: the LCD frame at each depth with its
 // palette and the contrast, the keyboard matrix through KSCAN with keys held together, the On key on the
 // wake-up pin, the pen on EINT3 with its readings through the SSP, standby ended by the On key, the battery
-// and mains inputs, and the BQ2018 gauge over HDQ on PD7. The
+// and mains inputs, the BQ2018 gauge over HDQ on PD7 and the dock serial port. The
 // ROM is a few hand-made instructions; registers are reached through soc.access as the guest would.
 
 #include <algorithm>
@@ -773,6 +773,59 @@ void testInfraredLoad() {
     phone.Stop();
 }
 
+// The dock serial port (UART2) as the host's peer: the host's lines on FLG, the RS-232 driver on PC3 and RTS on
+// PC0 holding input back, bytes each way, and the lines going off when the host lets go.
+struct DockPeer {
+    std::string in, out;
+    static uint_fast16_t read(void* c) {
+        auto* p = static_cast<DockPeer*>(c);
+        if (p->in.empty()) return hostUartNone;
+        const uint8_t b = uint8_t(p->in[0]);
+        p->in.erase(0, 1);
+        return b;
+    }
+    static void write(uint_fast16_t b, void* c) { static_cast<DockPeer*>(c)->out += char(b); }
+    static bool active(void* c) { return !static_cast<DockPeer*>(c)->in.empty(); }
+};
+
+void testDockSerial() {
+    auto m = make();
+    auto runFor = [&](uint64_t ns) {
+        const uint64_t end = m->nanoseconds() + ns;
+        while (m->nanoseconds() < end) assert(m->run(m->runHz() / 1000) == WinStop::budget);
+    };
+    // No cable: CTS and DCD read as off (bits 0 and 2 set), DSR off (bit 1 clear).
+    assert((rd(*m, 0x710) & 7) == 5);
+    HostUartPort* port = m->serialPort();
+    DockPeer peer;
+    assert(port->Attach(DockPeer::read, DockPeer::write, DockPeer::active, nullptr, &peer));
+    assert(port->SetInputs(hostUartCts | hostUartDsr | hostUartDcd));
+    assert((rd(*m, 0x710) & 7) == 2 && (rd(*m, 0x714) & 4));
+    wr(*m, 0x714, 0);
+    assert(!(rd(*m, 0x714) & 4));
+    assert(!port->ReceiverEnabled() && !port->WantsInput());
+    // Port C driven (its DDR reads clear as out), PC3 up for the driver, PC0 and PC1 low for RTS and DTR.
+    wr(*m, 0xe18, 0, 1);
+    wr(*m, 0xe08, 0x08, 1);
+    wr(*m, 0x708, 3);
+    wr(*m, 0x704, 0x70);
+    wr(*m, 0x70c, 1);
+    assert(port->ReceiverEnabled() && port->WantsInput() && port->Mode().baud == 115200);
+    peer.in = "hi";
+    runFor(1000000);
+    assert(peer.in.empty() && rd(*m, 0x700) == 'h' && rd(*m, 0x700) == 'i');
+    wr(*m, 0x700, 'x');
+    runFor(1000000);
+    assert(peer.out == "x");
+    // RTS off: the host holds its bytes.
+    wr(*m, 0xe08, 0x09, 1);
+    peer.in = "z";
+    runFor(1000000);
+    assert(!port->WantsInput() && peer.in == "z" && m->soc.uarts[1].received == 2);
+    port->Detach();
+    assert((rd(*m, 0x710) & 7) == 5);
+}
+
 int main() {
     testFrame();
     testContrast();
@@ -789,6 +842,7 @@ int main() {
     testGauge();
     testInfraredPhone();
     testInfraredLoad();
+    testDockSerial();
     std::puts("windermere-machine: ok");
     return 0;
 }

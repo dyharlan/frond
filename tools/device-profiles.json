@@ -3013,7 +3013,7 @@
       "network": false,
       "microphone": false,
       "vibrate": false,
-      "serial": false,
+      "serial": true,
       "keyboard": false,
       "usb": false,
       "infrared": true,

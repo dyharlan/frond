@@ -158,6 +158,17 @@ class WindermereMachine {
     // The infrared port for HostInfrared: UART1, whose bytes reach the peer while the transceiver is on
     // (infraredOn). A reset or a state load tells the peer (SerialHostHooks::replaced).
     HostInfraredPort* infraredPort();
+    // The dock's serial port for HostSerial: UART2 with RTS and DTR on PC0 and PC1 (low is asserted), the RS-232
+    // driver on PC3 and CTS, DSR and DCD in on FLG. A reset or a state load detaches the host, which attaches
+    // again; the host's modem inputs stay.
+    HostUartPort* serialPort();
+    bool serialPowered() const;
+    bool serialRts() const;
+    bool serialDtr() const;
+    // The host's modem inputs (hostUart* bits) on UART2.
+    void setSerialInputs(uint8_t asserted);
+    // Guest time for a UART's far end: a byte slot's own time while one is handled, else now.
+    uint64_t uartTimeNs() const;
     // UART1 enabled in SIR mode with the transceiver powered (PC5, which Euart1 sets at power up).
     bool infraredOn() const;
     // The IR transceiver is powered (PC5 driven high).
@@ -226,6 +237,11 @@ class WindermereMachine {
     std::unique_ptr<PollMark> pollMark;
     struct InfraredPort;
     std::unique_ptr<InfraredPort> irPort;
+    struct SerialPort;
+    std::unique_ptr<SerialPort> dockPort;
+    uint8_t serialInputs = 0;
+    void serialSend(uint8_t byte);
+    void serialReplaced();
     bool irWasOn = false;
     // Guest time for a UART peer while a byte slot or a byte going out is handled (InfraredPort::Time).
     bool peerTimeSet = false;

@@ -54,6 +54,8 @@ class SocRevo : public SoC {
     bool PowerSleeping() const override { return machine->inStandby(); }
     // UART1 in SIR mode behind the IR transceiver, for beaming and the IR phone.
     HostInfraredPort* InfraredHostPort() override { return machine->infraredPort(); }
+    // UART2 on the dock's RS-232, for a PTY or TCP endpoint (plptools' ncpd) or Frond's own PLP link.
+    HostUartPort* SerialHostPort() override { return machine->serialPort(); }
     // The battery setting on the ADC, mains, the charger and the gauge (revo_power.h).
     bool BatterySupported() const override { return true; }
     bool SetBattery(const BatteryPower& value) override;

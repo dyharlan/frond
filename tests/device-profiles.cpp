@@ -601,7 +601,7 @@ static void psionRevo() {
     assert(deviceProfileOs5(*p) == DeviceOs5::epoc && std::string(deviceGroupName5(p->group)) == "Psion");
     assert(std::find(std::begin(deviceGroups5), std::end(deviceGroups5), DeviceGroup5::psion) == std::end(deviceGroups5));
     assert(p->norSize == (8u << 20) && p->nandSize == 0 && p->minRam == (8u << 20) && p->maxRam == (8u << 20));
-    assert(p->capabilities.infrared && p->capabilities.irPhone && !p->capabilities.serial && !p->capabilities.network);
+    assert(p->capabilities.infrared && p->capabilities.irPhone && p->capabilities.serial && !p->capabilities.network);
     assert(!deviceProfileNetworkHotSync5(*p));
     const auto display = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
     assert(display.width == 480 && display.height == 160 && display.graffitiHeight == 50);

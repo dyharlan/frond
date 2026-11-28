@@ -6,7 +6,7 @@
 //                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
 //                   [--save STATE] [--load STATE] [--forward S] [--reset T,soft|hard]...
 //                   [--rtc SECONDS] [--guest-clock] [--repeat FROM,PERIOD,COUNT] [--stretch S[,FROM]]
-//                   [--battery SPEC] [--battery-at T,SPEC]...
+//                   [--battery SPEC] [--battery-at T,SPEC]... [--plp T,LOG [--plp-read PATH]]
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
@@ -37,6 +37,10 @@
 // guest seconds from FROM (0 by default, to leave the warm-up out): a line each with the host's wall and
 // process CPU milliseconds, guest seconds per host second, the busy fraction and busy clocks, the guest MIPS
 // (Fast's count, or busy clocks / 3.5 in Exact) and, at the end, the totals and the slowest stretch.
+// --plp plugs the PC end of the Psion link into the dock serial port at guest time T (UART2, with CTS, DSR
+// and DCD up), connects, lists the drives and C:\ through RFSV32, reads a small file (--plp-read PATH, or the
+// first file under 8 KB in C:\ and its folders) and asks RPCS for the machine information. Every frame goes to
+// LOG with its guest time and direction.
 // --battery sets the battery as the runner's battery setting does (BatteryPower: "max", "level N" or
 // "host N", then "charging" or "battery"; the charger by default) from power on or the load, --battery-at
 // from guest time T. Without either the board's ADC levels stand, with no mains. The run's end prints the
@@ -55,7 +59,9 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -66,6 +72,7 @@
 #include "CPU.h"
 #include "HostInfrared.h"
 #include "ir/Sir.h"
+#include "plp/PlpServices.h"
 #include "revo_board.h"
 #include "windermere_machine.h"
 
@@ -192,6 +199,8 @@ int main(int argc, char** argv) {
     std::string peerLoadPath, irLogPath;
     std::vector<Input> peerInputs;
     std::vector<Shot> peerShots;
+    double plpAt = -1;
+    std::string plpLogPath, plpReadPath;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         // --peer-key, --peer-tap and --peer-shot parse as --key, --tap and --shot into the peer's lists.
@@ -287,6 +296,13 @@ int main(int argc, char** argv) {
         }
         else if (a == "--no-skip") noSkip = true;
         else if (a == "--ir-phone") irPhone = true;
+        else if (a == "--plp") {
+            const std::string v = next();
+            const size_t comma = v.find(',');
+            if (comma == std::string::npos) { std::fprintf(stderr, "--plp T,LOG\n"); return 2; }
+            plpAt = std::strtod(v.c_str(), nullptr);
+            plpLogPath = v.substr(comma + 1);
+        } else if (a == "--plp-read") plpReadPath = next();
         else if (a == "--peer-load") peerLoadPath = next();
         else if (a == "--ir-log") irLogPath = next();
         else if (a == "--speed") {
@@ -459,6 +475,117 @@ int main(int argc, char** argv) {
                          size, pa, value);
         };
     }
+    // --plp: the PC end of the Psion link on the dock serial port, scripted to connect, list and read.
+    std::unique_ptr<frondPlp::Host> plp;
+    FILE* plpLog = nullptr;
+    bool plpDone = false;
+    auto say = [&](const std::string& text) {
+        std::printf("%.6f s: plp: %s\n", machine->uartTimeNs() / 1e9, text.c_str());
+        if (plpLog) std::fprintf(plpLog, "%.6f note %s\n", machine->uartTimeNs() / 1e9, text.c_str());
+    };
+    auto hex = [](const frondPlp::Bytes& b, size_t most) {
+        std::string s;
+        char t[4];
+        for (size_t i = 0; i < b.size() && i < most; ++i) {
+            std::snprintf(t, sizeof t, "%02x", b[i]);
+            s += t;
+        }
+        if (b.size() > most) s += "...";
+        return s;
+    };
+    std::deque<std::string> plpDirs;
+    std::string plpFound = plpReadPath;
+    std::function<void()> plpFind, plpMachine;
+    plpMachine = [&] {
+        plp->rpcs.Open([&](bool ok) {
+            if (!ok) { say("SYS$RPCS didn't open"); plpDone = true; return; }
+            plp->rpcs.GetMachineInfo([&](int32_t s, frondPlp::Rpcs::MachineInfo mi) {
+                char t[200];
+                std::snprintf(t, sizeof t, "machine info %d: type %u \"%s\" ROM %u.%02u(%u) RAM %u ROM size %u uid %016" PRIx64,
+                              s, mi.type, mi.name.c_str(), mi.romMajor, mi.romMinor, mi.romBuild, mi.ramSize, mi.romSize, mi.uid);
+                say(t);
+                plp->rpcs.GetOwnerInfo([&](int32_t s2, std::vector<std::string> lines) {
+                    std::string o = "owner " + std::to_string(s2) + ":";
+                    for (auto& l : lines) o += " [" + l + "]";
+                    say(o);
+                    plpDone = true;
+                });
+            });
+        });
+    };
+    plpFind = [&] {
+        if (!plpFound.empty()) {
+            const std::string path = plpFound;
+            plp->rfsv.ReadFile(path, [&, path](int32_t s, frondPlp::Bytes d) {
+                std::string text;
+                for (uint8_t c : d) text += c >= 32 && c < 127 ? char(c) : '.';
+                if (text.size() > 120) text.resize(120);
+                say("read " + path + ": status " + std::to_string(s) + ", " + std::to_string(d.size()) + " bytes " +
+                    hex(d, 48) + " \"" + text + "\"");
+                plpMachine();
+            });
+            return;
+        }
+        if (plpDirs.empty()) { say("no small file found"); plpMachine(); return; }
+        const std::string dir = plpDirs.front();
+        plpDirs.pop_front();
+        plp->rfsv.Dir(dir, [&, dir](int32_t s, std::vector<frondPlp::DirEntry> entries) {
+            say("dir " + dir + ": status " + std::to_string(s) + ", " + std::to_string(entries.size()) + " entries");
+            for (const auto& e : entries) {
+                char t[300];
+                std::snprintf(t, sizeof t, "  %-32s %08x %8u uid %08x %08x %08x", e.name.c_str(), e.attributes, e.size,
+                              e.uid[0], e.uid[1], e.uid[2]);
+                say(t);
+                if (e.attributes & frondPlp::Rfsv32::directory) {
+                    if (std::count(dir.begin(), dir.end(), '\\') < 3) plpDirs.push_back(dir + e.name + "\\");
+                } else if (plpFound.empty() && e.size > 0 && e.size < 8192) {
+                    plpFound = dir + e.name;
+                }
+            }
+            plpFind();
+        });
+    };
+    auto plpStart = [&] {
+        plpLog = std::fopen(plpLogPath.c_str(), "w");
+        if (!plpLog) { std::fprintf(stderr, "%s: can't write it\n", plpLogPath.c_str()); return false; }
+        plp = std::make_unique<frondPlp::Host>([&] { return machine->uartTimeNs(); });
+        plp->ncp.hostTime = [] { return uint32_t(1767225600u); };  // 2026-01-01, fixed so runs repeat
+        plp->link.trace = [&](bool fromPsion, const frondPlp::Bytes& f) {
+            std::fprintf(plpLog, "%.6f %s %s\n", machine->uartTimeNs() / 1e9, fromPsion ? "psion" : "pc", hex(f, 4096).c_str());
+        };
+        plp->link.changed = [&, inner = plp->link.changed](bool up) {
+            say(up ? "link up" : "link down");
+            if (inner) inner(up);
+        };
+        plp->ncp.traceControl = [&](bool fromPsion, uint8_t type, const frondPlp::Bytes& body) {
+            say(std::string(fromPsion ? "ncp << " : "ncp >> ") + std::to_string(type) + " " + hex(body, 64));
+        };
+        plp->ncp.ready = [&] {
+            say("ncp ready, Psion NCP version " + std::to_string(plp->ncp.PsionVersion()));
+            plp->rfsv.Open([&](bool ok) {
+                if (!ok) { say("SYS$RFSV didn't open"); plpDone = true; return; }
+                plp->rfsv.DriveList([&](int32_t s, uint32_t bits) {
+                    std::string d;
+                    for (int i = 0; i < 26; ++i)
+                        if (bits >> i & 1) d += char('A' + i);
+                    say("drives " + std::to_string(s) + ": " + d);
+                    plpDirs.push_back("C:\\");
+                    plpFind();
+                });
+            });
+        };
+        HostUartPort* port = machine->serialPort();
+        if (!port->Attach(frondPlp::Host::ReadByte, frondPlp::Host::WriteByte, frondPlp::Host::HasBytes,
+                          [](void*) { std::printf("plp: serial port taken off\n"); }, plp.get())) {
+            std::fprintf(stderr, "plp: the serial port won't take a peer\n");
+            return false;
+        }
+        port->SetInputs(hostUartCts | hostUartDsr | hostUartDcd);
+        say("attached, UART2 " + std::to_string(port->Mode().baud) + " baud, receiver " +
+            (port->ReceiverEnabled() ? "on" : "off"));
+        plp->Start();
+        return true;
+    };
     std::string lines[2];
     machine->uartSink = [&](unsigned n, uint8_t byte) {
         // UART1 on the air is IrLAP frames, logged with --ir-log.
@@ -466,6 +593,7 @@ int main(int argc, char** argv) {
             if (!peer) logIr(ends[0], byte);
             return;
         }
+        if (n == 1 && plp) return;
         if (byte == '\n' || lines[n].size() > 200) {
             std::printf("uart%u: %s\n", n + 1, lines[n].c_str());
             lines[n].clear();
@@ -654,7 +782,9 @@ int main(int argc, char** argv) {
                 if (machine->pc() == breakPc) { hitBreak = true; break; }
             }
             if (stop != WinStop::budget) break;
-        } else if (machine->run(clocksToNext(peer || irPhone ? machine->runHz() / 4000 : slice)) != WinStop::budget) break;
+        } else if (machine->run(clocksToNext(peer || irPhone || plp ? machine->runHz() / 4000 : slice)) != WinStop::budget) break;
+        if (!plp && plpAt >= 0 && machine->nanoseconds() >= uint64_t(plpAt * 1e9) && !plpStart()) return 1;
+        if (plp) plp->Service();
         peerCatchUp();
         if (irPhone) phone.Service();
         shotsDue();
@@ -755,6 +885,16 @@ int main(int argc, char** argv) {
                     peer ? (", peer " + std::to_string(peer->soc.uarts[0].overruns)).c_str() : "");
     }
     if (irLog) std::fclose(irLog);
+    if (plp) {
+        const auto c = plp->link.GetCounters();
+        std::printf("plp: %s, frames in %" PRIu64 " out %" PRIu64 ", resends %" PRIu64 ", duplicates %" PRIu64
+                    ", bad frames %" PRIu64 "; UART2 overruns %" PRIu64 "\n",
+                    plpDone ? "script done" : "script not done", c.framesIn, c.framesOut, c.resends, c.duplicates,
+                    c.badFrames, machine->soc.uarts[1].overruns);
+        machine->serialPort()->Detach();
+        plp.reset();
+    }
+    if (plpLog) std::fclose(plpLog);
     for (const uint32_t va : peeks) {
         uint32_t word = 0;
         if (cpuInspectRead(machine->cpu(), va, &word, 4)) std::printf("peek %08x: %08x\n", va, word);

@@ -3483,6 +3483,17 @@ $(OBJ_ROOT)/test-windermere-machine: out/frond tests/windermere-machine.cpp core
 		tests/windermere-machine.cpp core/src/uarm/uarm/windermere_machine.cpp $(WINDERMERE_SOURCES) \
 		@$(OBJ_ROOT)/revo-machine-test.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
 
+# The Psion link (PLP): frames and their CRC, the link's connect, acks, window and resends, NCP's channels and
+# the RFSV32 and RPCS clients, against exchanges recorded from the Revo's ROM.
+PLP_SOURCES = core/src/common/plp/PlpLink.cpp core/src/common/plp/PlpNcp.cpp core/src/common/plp/PlpServices.cpp
+PLP_HEADERS = core/src/common/plp/PlpLink.h core/src/common/plp/PlpNcp.h core/src/common/plp/PlpServices.h
+.PHONY: test-plp
+test: test-plp
+test-plp: prepare tests/plp-link.cpp $(PLP_SOURCES) $(PLP_HEADERS)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/common/plp \
+		tests/plp-link.cpp $(PLP_SOURCES) -o $(OBJ_ROOT)/test-plp
+	$(OBJ_ROOT)/test-plp
+
 # The saved state on the real Revo ROM (REVO_ROM, skipped without it): a Jotter note kept through a save and a
 # load in a fresh process, with the same digest as the run that went on.
 .PHONY: test-revo-session

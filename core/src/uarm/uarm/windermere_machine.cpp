@@ -195,6 +195,7 @@ WindermereMachine::WindermereMachine(const WindermereOptions& options) : options
         soc.uarts[n].sink = [this, n](uint8_t byte, uint64_t at) {
             PeerTime t(*this, at);
             if (n == 0) infraredSend(byte);
+            if (n == 1) serialSend(byte);
             if (uartSink) uartSink(n, byte);
         };
     for (unsigned c = 0; c < 8; ++c) soc.ssp.channel[c] = options.adc[c];
@@ -274,6 +275,118 @@ struct WindermereMachine::InfraredPort final : HostInfraredPort {
     bool KeyboardAttached() override { return false; }
 };
 
+// UART2 on the dock's RS-232 for HostSerial. Euart2 (0x50083c08, 0x50083c60): RTS out is PC0 low, DTR out
+// PC1 low, PC3 high powers the RS-232 driver; CTS, DSR and DCD come in on FLG bits 0-2 (WinUart). Bytes come
+// in on UART2's receive slots while the host has some waiting and the guest has RTS up.
+struct WindermereMachine::SerialPort final : HostUartPort {
+    explicit SerialPort(WindermereMachine& m) : m(m) {}
+    WindermereMachine& m;
+    Read read{};
+    Write write{};
+    Active active{};
+    Detached detached{};
+    void* context{};
+    uint32_t disables = 0;
+    bool wasOn = false;
+
+    WinUart& uart() const { return m.soc.uarts[1]; }
+    bool Attach(Read r, Write w, Active a, Detached d, void* c) override {
+        read = r;
+        write = w;
+        active = a;
+        detached = d;
+        context = c;
+        wasOn = ReceiverEnabled();
+        WinUart& u = uart();
+        u.live = [this] { return read && ReceiverEnabled() && (!active || active(context)); };
+        u.pending = [this](uint64_t at) {
+            PeerTime t(m, at);
+            return WantsInput() && (!active || active(context));
+        };
+        u.take = [this](uint8_t& byte, uint64_t at) {
+            PeerTime t(m, at);
+            const auto value = read(context);
+            if (value & ~0xffu) return false;
+            byte = uint8_t(value);
+            return true;
+        };
+        return true;
+    }
+    void Detach() override {
+        read = nullptr;
+        write = nullptr;
+        active = nullptr;
+        detached = nullptr;
+        context = nullptr;
+        WinUart& u = uart();
+        u.live = nullptr;
+        u.pending = nullptr;
+        u.take = nullptr;
+        m.setSerialInputs(0);
+    }
+    // A reset or a load made a new machine: the host attaches again.
+    void Replaced() {
+        if (!context) return;
+        const auto notify = detached;
+        void* const host = context;
+        Detach();
+        if (notify) notify(host);
+    }
+    bool SetInputs(uint8_t asserted) override {
+        m.setSerialInputs(asserted);
+        return true;
+    }
+    bool WantsInput() const override { return ReceiverEnabled() && m.serialRts() && uart().rxCount < uart().fifoDepth(); }
+    bool ReceiverEnabled() const override { return uart().enabled() && m.serialPowered(); }
+    uint32_t DisableCount() const override {
+        auto& self = const_cast<SerialPort&>(*this);
+        const bool on = ReceiverEnabled();
+        if (self.wasOn && !on) ++self.disables;
+        self.wasOn = on;
+        return disables;
+    }
+    void Kick() override {}
+    HostUartMode Mode() const override {
+        const WinUart& u = uart();
+        return {u.baud(), u.fcr & 0x6e, ReceiverEnabled(), ReceiverEnabled()};
+    }
+};
+
+HostUartPort* WindermereMachine::serialPort() {
+    if (!dockPort) dockPort = std::make_unique<SerialPort>(*this);
+    return dockPort.get();
+}
+
+bool WindermereMachine::serialPowered() const {
+    return soc.gpio.output(WinGpio::c, 3) && (soc.gpio.data[WinGpio::c] & 0x08);
+}
+
+bool WindermereMachine::serialRts() const {
+    return soc.gpio.output(WinGpio::c, 0) && !(soc.gpio.data[WinGpio::c] & 0x01);
+}
+
+bool WindermereMachine::serialDtr() const {
+    return soc.gpio.output(WinGpio::c, 1) && !(soc.gpio.data[WinGpio::c] & 0x02);
+}
+
+void WindermereMachine::setSerialInputs(uint8_t asserted) {
+    serialInputs = asserted;
+    soc.uarts[1].setModemInputs((asserted & hostUartCts ? 0 : 1) | (asserted & hostUartDsr ? 2 : 0) |
+                                (asserted & hostUartDcd ? 0 : 4));
+    soc.uartLines();
+    updateLines();
+}
+
+void WindermereMachine::serialSend(uint8_t byte) {
+    if (dockPort && dockPort->write && serialPowered()) dockPort->write(byte, dockPort->context);
+}
+
+void WindermereMachine::serialReplaced() {
+    if (dockPort) dockPort->Replaced();
+}
+
+uint64_t WindermereMachine::uartTimeNs() const { return peerTimeSet ? peerTimeNs : elapsedNs; }
+
 HostInfraredPort* WindermereMachine::infraredPort() {
     if (!irPort) irPort = std::make_unique<InfraredPort>(*this);
     return irPort.get();
@@ -346,6 +459,12 @@ void WindermereMachine::boot(bool cold) {
     pollMark.reset();
     soc.timeNs = elapsedNs;
     infraredReplaced();
+    serialReplaced();
+    // The lines are as the host left them; a reset has no change to latch.
+    setSerialInputs(serialInputs);
+    soc.uarts[1].modemChanged = false;
+    soc.uartLines();
+    updateLines();
 }
 
 void WindermereMachine::softReset() {
@@ -1109,5 +1228,7 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     if (fastOn) cpuArm920LeanReset(cpuCore);
     soc.timeNs = elapsedNs;
     infraredReplaced();
+    serialReplaced();
+    setSerialInputs(serialInputs);
     return true;
 }

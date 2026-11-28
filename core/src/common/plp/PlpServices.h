@@ -1,0 +1,145 @@
+#ifndef FROND_PLP_SERVICES_H
+#define FROND_PLP_SERVICES_H
+
+// Clients for the Psion's link servers over NCP: RFSV32 (SYS$RFSV, the file server) and RPCS (SYS$RPCS,
+// machine information and the clock). EPOC Release 5's side, facts from plptools (GPL-2.0, read for the
+// protocol only). One request waits on each server at a time, so replies come back in order.
+//
+// RFSV32: a request is [command word][operation id word][arguments], the reply [0x11 word][id word][status
+// int32][data]. Names are EPOC paths ("C:\Documents\x"), lengths little-endian words. Statuses are EPOC
+// errors: 0 fine, -25 end of file.
+// RPCS: a request is [command byte][arguments], the reply [status byte][data].
+
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "PlpNcp.h"
+
+namespace frondPlp {
+
+constexpr int32_t errNone = 0, errNotFound = -1, errEof = -25, errDisconnected = -36;
+
+struct DirEntry {
+    std::string name;
+    uint32_t attributes{0};
+    uint32_t size{0};
+    uint64_t modified{0};  // EPOC time: microseconds since 0 AD
+    uint32_t uid[3]{};
+};
+
+class Server {
+   public:
+    using Reply = std::function<void(int32_t status, const Bytes& data)>;
+    Server(Ncp& ncp, std::string name) : ncp(ncp), name(std::move(name)) {}
+    virtual ~Server() = default;
+    // Connects; done runs with the outcome.
+    void Open(std::function<void(bool)> done);
+    bool IsOpen() const { return channel && ncp.Open(channel); }
+    void Close();
+
+   protected:
+    void Queue(Bytes request, Reply reply);
+    virtual void Answer(const Bytes& message) = 0;
+    void Next();
+    void Fail();
+
+    Ncp& ncp;
+    std::string name;
+    int channel{0};
+    struct Pending {
+        Bytes request;
+        Reply reply;
+    };
+    std::deque<Pending> pending;
+    bool busy{false};
+};
+
+class Rfsv32 final : public Server {
+   public:
+    enum Command : uint16_t {
+        closeHandle = 0x01, openDir = 0x10, readDir = 0x12, getDriveList = 0x13, driveInfo = 0x14,
+        openFile = 0x16, readFile = 0x18, writeFile = 0x19, seekFile = 0x1a, deleteFile = 0x1b, setSize = 0x1e,
+        renameFile = 0x1f, mkDirAll = 0x20, rmDir = 0x21, setAtt = 0x22, att = 0x23, setModified = 0x24,
+        modified = 0x25, createFile = 0x29, replaceFile = 0x2a, pathTest = 0x2b
+    };
+    enum Attribute : uint32_t { readOnly = 0x01, hidden = 0x02, system = 0x04, directory = 0x10, archive = 0x20 };
+    enum OpenMode : uint32_t { shareReaders = 0x0001, shareAny = 0x0002, readWrite = 0x0200 };
+    static constexpr uint32_t readChunk = 2000;
+
+    explicit Rfsv32(Ncp& ncp) : Server(ncp, "SYS$RFSV") {}
+    void Request(uint16_t command, const Bytes& arguments, Reply reply);
+
+    // Drive letters present, bit 0 for A.
+    void DriveList(std::function<void(int32_t, uint32_t)> done);
+    // Every entry of a folder ("C:\" or "C:\Documents\"), hidden and system ones too.
+    void Dir(const std::string& path, std::function<void(int32_t, std::vector<DirEntry>)> done);
+    void ReadFile(const std::string& path, std::function<void(int32_t, Bytes)> done);
+    // Makes or replaces the file with data.
+    void WriteFile(const std::string& path, const Bytes& data, std::function<void(int32_t)> done);
+    void Delete(const std::string& path, std::function<void(int32_t)> done);
+    void MakeDir(const std::string& path, std::function<void(int32_t)> done);
+
+    static std::vector<DirEntry> ParseDir(const Bytes& data);
+
+   private:
+    void Answer(const Bytes& message) override;
+    uint16_t operation{0};
+};
+
+class Rpcs final : public Server {
+   public:
+    enum Command : uint8_t {
+        queryNcp = 0x00, execProgram = 0x01, queryDrive = 0x02, stopProgram = 0x03, queryProgram = 0x04,
+        getUniqueId = 0x07, getOwnerInfo = 0x08, getMachineType = 0x09, getMachineInfo = 0x64, setTime = 0x6b
+    };
+    struct MachineInfo {
+        uint32_t type{0};
+        uint8_t romMajor{0}, romMinor{0};
+        uint16_t romBuild{0};
+        std::string name;
+        uint64_t uid{0};
+        uint32_t country{0}, ramSize{0}, romSize{0}, ramFree{0};
+    };
+    explicit Rpcs(Ncp& ncp) : Server(ncp, "SYS$RPCS") {}
+    void Request(uint8_t command, const Bytes& arguments, Reply reply);
+    void GetMachineInfo(std::function<void(int32_t, MachineInfo)> done);
+    // The owner's lines.
+    void GetOwnerInfo(std::function<void(int32_t, std::vector<std::string>)> done);
+
+   private:
+    void Answer(const Bytes& message) override;
+};
+
+// The PC's end of the link on a serial line: link, NCP and the two clients, on the guest's clock.
+class Host {
+   public:
+    explicit Host(std::function<uint64_t()> clock, const Link::Options& options = {});
+    Link link;
+    Ncp ncp;
+    Rfsv32 rfsv;
+    Rpcs rpcs;
+
+    void Start() { link.Start(clock()); }
+    void Service() { link.Service(clock()); }
+
+    // HostUartPort's read, write and active callbacks with this as the context.
+    static uint_fast16_t ReadByte(void* host);
+    static void WriteByte(uint_fast16_t byte, void* host);
+    static bool HasBytes(void* host);
+
+   private:
+    std::function<uint64_t()> clock;
+};
+
+// Little-endian helpers for building requests.
+void PutU16(Bytes& b, uint16_t v);
+void PutU32(Bytes& b, uint32_t v);
+uint32_t GetU32(const Bytes& b, size_t at);
+uint16_t GetU16(const Bytes& b, size_t at);
+
+}  // namespace frondPlp
+
+#endif
