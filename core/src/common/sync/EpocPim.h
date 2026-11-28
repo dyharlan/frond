@@ -34,6 +34,8 @@ class EpocContacts {
     bool Load(const Bytes& file, std::string& error);
     // The database's creation time, so a new Contacts.cdb isn't taken for the old one.
     const std::string& Identity() const { return identity; }
+    // The id the next new contact takes. It only grows, so an older copy of the file has a lower one.
+    int64_t NextId() const { return nextId; }
     std::vector<Contact> Contacts() const;
     // Adds (id 0) or changes a contact from a profile record, keeping fields that don't map. The new id and
     // the hash the Psion's copy will have. False when the text can't be stored.

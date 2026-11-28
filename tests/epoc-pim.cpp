@@ -456,6 +456,61 @@ void Merge(const std::filesystem::path& work) {
     CHECK(!Sync(s.profile, psion, counts).empty() && counts.uploaded == 1);
 }
 
+// An older copy of Contacts.cdb (a restored backup, or the Revo losing what a sync wrote) deletes nothing.
+void ContactsRestoredOlder(const std::filesystem::path& work) {
+    Scratch s(work / "contacts-restored");
+    std::string error, hash;
+    EpocContacts book;
+    CHECK(book.Load(EpocContacts::MakeEmpty(0xe324fb56242e53), error));
+    int32_t id = 0;
+    CHECK(book.Put(0, Person("Charles", "Babbage"), id, hash, error));
+    CHECK(book.Put(0, Person("Ada", "Lovelace"), id, hash, error));
+    Bytes backup;
+    CHECK(book.Save(backup, error));
+    PimSyncCounts counts;
+    CHECK(Sync(s.profile, backup, counts) == backup && counts.downloaded == 2);
+
+    // A contact made on the Psion and one made in the profile meet in a sync, then the backup comes back.
+    CHECK(book.Load(backup, error));
+    CHECK(book.Put(0, Person("Alan", "Turing"), id, hash, error));
+    Bytes psion;
+    CHECK(book.Save(psion, error));
+    PimRecord grace = Person("Grace", "Hopper");
+    CHECK(s.profile.SavePimRecord(grace, error));
+    counts = {};
+    psion = Sync(s.profile, psion, counts);
+    CHECK(counts.downloaded == 1 && counts.uploaded == 1);
+    counts = {};
+    psion = Sync(s.profile, backup, counts);
+    CHECK(counts.deleted == 0 && counts.conflicts == 0 && counts.downloaded == 0 && counts.uploaded == 2);
+    CHECK(s.profile.PimRecords(PimKind::contacts).size() == 4);
+    CHECK(Named(s.profile, "Turing") && Named(s.profile, "Hopper"));
+    CHECK(book.Load(psion, error) && book.Contacts().size() == 4);
+
+    // The same file again is in step, and a real deletion of its newest contact still deletes.
+    counts = {};
+    CHECK(Sync(s.profile, psion, counts) == psion && counts.uploaded == 0 && counts.downloaded == 0 && counts.deleted == 0);
+    int32_t newest = 0;
+    for (const auto& c : book.Contacts()) newest = std::max(newest, c.id);
+    CHECK(book.Remove(newest));
+    CHECK(book.Save(psion, error));
+    counts = {};
+    psion = Sync(s.profile, psion, counts);
+    CHECK(counts.deleted == 1 && counts.uploaded == 0 && s.profile.PimRecords(PimKind::contacts).size() == 3);
+
+    // The Revo loses a sync's write: the contact the profile sent isn't deleted.
+    PimRecord edsger = Person("Edsger", "Dijkstra");
+    CHECK(s.profile.SavePimRecord(edsger, error));
+    const Bytes before = psion;
+    counts = {};
+    psion = Sync(s.profile, psion, counts);
+    CHECK(counts.uploaded == 1);
+    counts = {};
+    psion = Sync(s.profile, before, counts);
+    CHECK(counts.deleted == 0 && counts.uploaded == 1 && Named(s.profile, "Dijkstra"));
+    CHECK(book.Load(psion, error) && book.Contacts().size() == 4);
+}
+
 // A Psion's C: in memory for the psion-sync session, answering at once. With hangExec, starting a program
 // again never answers, as when the job is cancelled there.
 struct MemoryPsion final : frondPlp::Remote {
@@ -1418,6 +1473,7 @@ int main(int argc, char** argv) {
     DeletedRowsAndGroups();
     DamagedIndexPage();
     Merge(work);
+    ContactsRestoredOlder(work);
     Session(work);
     AgendaRoundTrip();
     AgendaSets();

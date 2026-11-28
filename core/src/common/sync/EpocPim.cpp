@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <set>
@@ -738,6 +739,24 @@ bool EpocContactSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, st
         check(error.empty());
         std::map<uint32_t, EpocContacts::Contact> guests;
         for (auto& c : book.Contacts()) guests.emplace(uint32_t(c.id), std::move(c));
+        // Ids only grow, so a file whose next id is below what this file reached, or that lacks a linked id at or
+        // past its next id, is an older copy (a restored backup). Only links to unchanged contacts stay; nothing is
+        // deleted and the profile's other contacts go back as new ones.
+        const std::string highKey = "contacts-next-id:" + linkScope;
+        const std::string high = profile.DeviceValue(deviceKey, highKey);
+        bool replaced = !high.empty() && book.NextId() < std::strtoll(high.c_str(), nullptr, 10);
+        for (const auto& [id, link] : links)
+            if (int64_t(id) >= book.NextId()) replaced = true;
+        if (replaced)
+            for (auto it = links.begin(); it != links.end();) {
+                const auto guest = guests.find(it->first);
+                if (guest != guests.end() && guest->second.hash == it->second.guestHash) {
+                    ++it;
+                    continue;
+                }
+                check(profile.RemovePimLink(linkScope, it->first, error));
+                it = links.erase(it);
+            }
         std::set<int64_t> matched;
 
         auto saveIncoming = [&](const EpocContacts::Contact& guest, PimRecord local) {
@@ -838,6 +857,7 @@ bool EpocContactSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, st
             }
         }
         if (book.Changed() && !book.Save(out, error)) throw std::runtime_error(error);
+        check(profile.SetDeviceValue(deviceKey, highKey, std::to_string(book.NextId()), &error));
     } catch (const std::runtime_error& e) {
         error = std::string("Contacts: ") + e.what();
         if (!shared) profile.RollBackPimChange();
