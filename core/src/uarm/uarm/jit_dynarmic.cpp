@@ -2902,6 +2902,8 @@ static Level *jitPrvMakeLevel(FrondJit *j, bool privileged) {
     // An MSR CPSR that only masks or unmasks interrupts, with none waiting, runs in place.
     // User mode can't write the control byte, so its MSRs all take the callback.
     conf.psr_inline_interrupt_mask = privileged;
+    // The ARM710T (ARMv4T) has no Q flag; its interpreter leaves bit 27 out too.
+    conf.no_q_flag = cpuGetModel(j->cpu) == ArmCpuModel::arm710t;
     conf.coprocessors[15] = std::make_shared<Cp15Coprocessor>(&e);
     l->wmmx[0] = std::make_shared<WmmxCoprocessor>(&e, false);
     l->wmmx[1] = std::make_shared<WmmxCoprocessor>(&e, true);

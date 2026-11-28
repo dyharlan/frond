@@ -324,6 +324,9 @@ struct UserConfig {
     /// opc1 2 (the host's own copy of them). Either way the block ends at the MSR.
     bool psr_inline_interrupt_mask = false;
 
+    /// Frond: a core without the Q flag (the ARM710T's ARMv4T): MSR CPSR leaves bit 27 clear.
+    bool no_q_flag = false;
+
     /// When set to true, UserCallbacks::InstructionSynchronizationBarrierRaised will be
     /// called when an ISB instruction is executed.
     /// When set to false, ISB will be treated as a NOP instruction.

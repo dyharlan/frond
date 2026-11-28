@@ -44,7 +44,7 @@ bool TranslatorVisitor::arm_MSR_imm(Cond cond, unsigned mask, int rotate, Imm<8>
     const u32 imm32 = ArmExpandImm(rotate, imm8);
 
     if (write_nzcvq) {
-        ir.SetCpsrNZCVQ(ir.Imm32(imm32 & 0xF8000000));
+        ir.SetCpsrNZCVQ(ir.Imm32(imm32 & (options.no_q_flag ? 0xF0000000 : 0xF8000000)));
     }
 
     if (write_g) {
@@ -83,14 +83,14 @@ bool TranslatorVisitor::arm_MSR_reg(Cond cond, unsigned mask, Reg n) {
 
     if (!write_e) {
         if (write_nzcvq) {
-            ir.SetCpsrNZCVQ(ir.And(value, ir.Imm32(0xF8000000)));
+            ir.SetCpsrNZCVQ(ir.And(value, ir.Imm32(options.no_q_flag ? 0xF0000000 : 0xF8000000)));
         }
 
         if (write_g) {
             ir.SetGEFlagsCompressed(ir.And(value, ir.Imm32(0x000F0000)));
         }
     } else {
-        const u32 cpsr_mask = (write_nzcvq ? 0xF8000000 : 0) | (write_g ? 0x000F0000 : 0) | 0x00000200;
+        const u32 cpsr_mask = (write_nzcvq ? (options.no_q_flag ? 0xF0000000 : 0xF8000000) : 0) | (write_g ? 0x000F0000 : 0) | 0x00000200;
         const auto old_cpsr = ir.And(ir.GetCpsr(), ir.Imm32(~cpsr_mask));
         const auto new_cpsr = ir.And(value, ir.Imm32(cpsr_mask));
         ir.SetCpsr(ir.Or(old_cpsr, new_cpsr));
@@ -170,7 +170,7 @@ bool TranslatorVisitor::frond_PSR(u32 instruction, bool& should_continue) {
         // In place when the control byte changes only in I and F and no interrupt is
         // waiting: bad is 0 then, and keep is all ones otherwise, so the write and the host's
         // I and F bytes are left as they were for the interpreter.
-        const u32 fields = 0xFFu | ((mask & 8) ? 0xF8000000u : 0u);
+        const u32 fields = 0xFFu | ((mask & 8) ? (options.no_q_flag ? 0xF0000000u : 0xF8000000u) : 0u);
         const IR::U32 old_cpsr = ir.GetCpsr();
         const IR::U32 changed = ir.Eor(old_cpsr, value);
         const IR::U32 waiting = ir.CoprocGetOneWord(coproc, false, 1, CoprocReg::C0, CoprocReg::C0, 0);
