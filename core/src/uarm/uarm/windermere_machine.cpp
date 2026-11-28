@@ -1071,6 +1071,11 @@ namespace {
     }
     constexpr uint32_t oldestVersion = 7;
     constexpr uint64_t winLayout = layoutFor(WindermereMachine::stateVersion);
+    // The CPU, fetch continuation and TLB sections' version, pinned for the Revo's saved sessions. When the
+    // ARM920T state changes for another machine, add a reader here for the Revo's old sections first.
+    constexpr uint32_t winCpuVersion = 1;
+    static_assert(Arm920SavedState::stateVersion == winCpuVersion,
+                  "the ARM920T saved state changed: decide how Windermere states made with version 1 still load");
 
     struct MachineFields {
         uint64_t counts[10]{};
@@ -1108,9 +1113,9 @@ bool WindermereMachine::saveState(std::vector<uint8_t>& out, std::string& why) {
         a.Fixed32(ram).Fixed32(chip).Fixed32(rom);
         file.end();
     }
-    { auto a = file.begin(secCpu, Arm920SavedState::stateVersion); cpu->stateCpu(a); file.end(); }
-    { auto a = file.begin(secIcache, Arm920SavedState::stateVersion); cpu->stateIcache(a); file.end(); }
-    { auto a = file.begin(secTlb, Arm920SavedState::stateVersion); cpu->stateTlb(a); file.end(); }
+    { auto a = file.begin(secCpu, winCpuVersion); cpu->stateCpu(a); file.end(); }
+    { auto a = file.begin(secIcache, winCpuVersion); cpu->stateIcache(a); file.end(); }
+    { auto a = file.begin(secTlb, winCpuVersion); cpu->stateTlb(a); file.end(); }
     { auto a = file.begin(secCost, Arm710CostState::stateVersion); costState.state(a); file.end(); }
     { auto a = file.begin(secDram, stateVersion); a.DoBuffer(ramBuffer, options.ramBytes); file.end(); }
     { auto a = file.begin(secBlocks, stateVersion); soc.state(a); file.end(); }
@@ -1179,7 +1184,7 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
                           {secIcache, &Arm920SavedState::stateIcache<StateReader>, "fetch continuation"},
                           {secTlb, &Arm920SavedState::stateTlb<StateReader>, "TLB"}};
     for (const auto& part : parts) {
-        if (!open(part.fourcc, Arm920SavedState::stateVersion, a)) { why = std::string("no saved ") + part.name; return false; }
+        if (!open(part.fourcc, winCpuVersion, a)) { why = std::string("no saved ") + part.name; return false; }
         ((*cpu).*part.list)(a);
         if (!done(a, part.name)) return false;
     }
