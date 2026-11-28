@@ -41,6 +41,11 @@
 // "host N", then "charging" or "battery"; the charger by default) from power on or the load, --battery-at
 // from guest time T. Without either the board's ADC levels stand, with no mains. The run's end prints the
 // gauge's counts and the RAM bytes EPOC keeps there.
+// Infrared: --ir-phone puts the core's IR phone (HostInfrared's phone mode, PPP to slirp) in front of UART1.
+// --peer-load STATE runs a second Revo from a saved state beside this one, UART1 to UART1 over the air, each
+// byte landing at the far end at the time its last bit went out; --peer-key, --peer-tap and --peer-shot
+// script it in this machine's guest time. --ir-log FILE writes each IrLAP frame on the air with its time,
+// direction and bytes. Both run the machines in slices of a millisecond at most.
 
 #include <algorithm>
 #include <chrono>
@@ -48,6 +53,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -58,10 +64,35 @@
 #include <zlib.h>
 
 #include "CPU.h"
+#include "HostInfrared.h"
+#include "ir/Sir.h"
 #include "revo_board.h"
 #include "windermere_machine.h"
 
 namespace {
+// One end of the air between two Revos (--peer-load), or the Revo's side in front of the IR phone.
+struct IrEnd {
+    WindermereMachine* m = nullptr;
+    IrEnd* far = nullptr;
+    uint64_t start = 0;
+    const char* name = "";
+    // Bytes on their way in, each with the time (this machine's) its last bit arrives.
+    std::deque<std::pair<uint64_t, uint8_t>> in;
+    frondIr::SirUnwrapper unwrap;
+    FILE* log = nullptr;
+    uint64_t frames = 0;
+};
+
+// A byte this end sent: whole frames go to the log, with the time from the run's start.
+void logIr(IrEnd& e, uint8_t byte) {
+    if (!e.m || !e.unwrap.Feed(byte)) return;
+    ++e.frames;
+    if (!e.log) return;
+    std::fprintf(e.log, "%.6f %s:", (e.m->nanoseconds() - e.start) / 1e9, e.name);
+    for (uint8_t b : e.unwrap.Frame()) std::fprintf(e.log, " %02x", b);
+    std::fprintf(e.log, "\n");
+}
+
 constexpr uint32_t ekernStart = 0x50003100, ekernEnd = 0x50003100 + 0x27b04;
 
 const char* modeName(uint32_t cpsr) {
@@ -147,18 +178,27 @@ int main(int argc, char** argv) {
         int x, y;
         std::string what;
     };
-    std::vector<Input> inputs;
+    std::vector<Input> inputsAll;
     double repeatFrom = 0, repeatPeriod = 0, stretchSeconds = 0, stretchFrom = 0;
     unsigned repeatCount = 0;
     int userContrast = 0;
     struct Shot { double at; std::string path; };
-    std::vector<Shot> shots;
+    std::vector<Shot> shotsAll;
     struct Reset { double at; bool hard; };
     std::vector<Reset> resets;
     struct Battery { double at; BatteryPower spec; };
     std::vector<Battery> batteries;
+    bool irPhone = false;
+    std::string peerLoadPath, irLogPath;
+    std::vector<Input> peerInputs;
+    std::vector<Shot> peerShots;
     for (int i = 1; i < argc; ++i) {
-        const std::string a = argv[i];
+        std::string a = argv[i];
+        // --peer-key, --peer-tap and --peer-shot parse as --key, --tap and --shot into the peer's lists.
+        const bool peerArg = a == "--peer-key" || a == "--peer-tap" || a == "--peer-shot";
+        if (peerArg) a = "--" + a.substr(7);
+        auto& inputs = peerArg ? peerInputs : inputsAll;
+        auto& shots = peerArg ? peerShots : shotsAll;
         auto next = [&]() -> const char* {
             if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", a.c_str()); std::exit(2); }
             return argv[++i];
@@ -246,6 +286,9 @@ int main(int argc, char** argv) {
             batteries.push_back({at, b});
         }
         else if (a == "--no-skip") noSkip = true;
+        else if (a == "--ir-phone") irPhone = true;
+        else if (a == "--peer-load") peerLoadPath = next();
+        else if (a == "--ir-log") irLogPath = next();
         else if (a == "--speed") {
             if (std::sscanf(next(), "%" SCNu64 "/%" SCNu64, &speedNum, &speedDen) != 2 || !speedNum || !speedDen) {
                 std::fprintf(stderr, "--speed N/D\n");
@@ -270,6 +313,9 @@ int main(int argc, char** argv) {
         } else if (a == "--peek") peeks.push_back(uint32_t(std::strtoul(next(), nullptr, 0)));
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
+    auto& inputs = inputsAll;
+    auto& shots = shotsAll;
+    if (irPhone && !peerLoadPath.empty()) { std::fprintf(stderr, "--ir-phone and --peer-load: one or the other\n"); return 2; }
     if (romPath.empty()) { std::fprintf(stderr, "--rom ROM.bin is needed\n"); return 2; }
     if (repeatCount > 1) {
         std::vector<Input> once;
@@ -310,6 +356,65 @@ int main(int argc, char** argv) {
         }
         std::printf("%.6f s: state loaded from %s\n", machine->nanoseconds() / 1e9, loadPath.c_str());
         if (forwardSeconds) machine->forwardClock(forwardSeconds);
+    }
+    // The second Revo for --peer-load, and the air between the two UART1s.
+    std::unique_ptr<WindermereMachine> peer;
+    FILE* irLog = nullptr;
+    if (!irLogPath.empty() && !(irLog = std::fopen(irLogPath.c_str(), "w"))) {
+        std::fprintf(stderr, "%s: can't write it\n", irLogPath.c_str());
+        return 1;
+    }
+    IrEnd ends[2];
+    if (!peerLoadPath.empty()) {
+        std::ifstream state(peerLoadPath, std::ios::binary);
+        const std::vector<uint8_t> data((std::istreambuf_iterator<char>(state)), std::istreambuf_iterator<char>());
+        std::string why;
+        peer = WindermereMachine::create(options, rom, fast, error);
+        if (!peer || data.empty() || !peer->loadState(data.data(), data.size(), why)) {
+            std::fprintf(stderr, "%s: not loaded, %s\n", peerLoadPath.c_str(), !peer ? error.c_str() : data.empty() ? "can't read it" : why.c_str());
+            return 1;
+        }
+        peer->setClockMultiplier(speedNum, speedDen);
+        if (noSkip) peer->pollSkip = false;
+        std::printf("peer: state loaded from %s at %.6f s\n", peerLoadPath.c_str(), peer->nanoseconds() / 1e9);
+        ends[0] = {machine.get(), &ends[1], machine->nanoseconds(), "A>B", {}, {}, irLog, 0};
+        ends[1] = {peer.get(), &ends[0], peer->nanoseconds(), "B>A", {}, {}, irLog, 0};
+        for (IrEnd& e : ends) {
+            SerialHostHooks hooks{};
+            hooks.context = &e;
+            hooks.write = [](uint_fast16_t value, void* c) {
+                IrEnd& self = *static_cast<IrEnd*>(c);
+                const uint8_t byte = uint8_t(value);
+                self.far->in.push_back({self.m->nanoseconds() - self.start + self.far->start, byte});
+                logIr(self, byte);
+            };
+            hooks.pending = [](void* c) {
+                IrEnd& self = *static_cast<IrEnd*>(c);
+                return !self.in.empty() && self.in.front().first <= self.m->nanoseconds();
+            };
+            hooks.read = [](void* c) -> uint_fast16_t {
+                IrEnd& self = *static_cast<IrEnd*>(c);
+                if (self.in.empty()) return hostUartNone;
+                const uint8_t b = self.in.front().second;
+                self.in.pop_front();
+                return b;
+            };
+            e.m->infraredPort()->SetHooks(&hooks);
+        }
+    }
+    HostInfrared phone;
+    if (irPhone) {
+        std::string why;
+        if (!phone.StartPhone(machine->infraredPort(), why)) { std::fprintf(stderr, "ir phone: %s\n", why.c_str()); return 1; }
+        ends[0] = {machine.get(), nullptr, machine->nanoseconds(), "Revo>phone", {}, {}, irLog, 0};
+        ends[1] = {machine.get(), nullptr, machine->nanoseconds(), "phone>Revo", {}, {}, irLog, 0};
+        // Log what the Revo takes from the phone too.
+        auto take = machine->soc.uarts[0].take;
+        machine->soc.uarts[0].take = [take, &ends](uint8_t& byte) {
+            if (!take(byte)) return false;
+            logIr(ends[1], byte);
+            return true;
+        };
     }
     if (breakSet && !historyLength) historyLength = 64;
     bool historyOn = false, hitBreak = false;
@@ -356,6 +461,11 @@ int main(int argc, char** argv) {
     }
     std::string lines[2];
     machine->uartSink = [&](unsigned n, uint8_t byte) {
+        // UART1 on the air is IrLAP frames, logged with --ir-log.
+        if (n == 0 && machine->infraredOn()) {
+            if (!peer) logIr(ends[0], byte);
+            return;
+        }
         if (byte == '\n' || lines[n].size() > 200) {
             std::printf("uart%u: %s\n", n + 1, lines[n].c_str());
             lines[n].clear();
@@ -364,7 +474,7 @@ int main(int argc, char** argv) {
         }
     };
 
-    auto shoot = [&](const std::string& path) {
+    auto shootOf = [&](WindermereMachine* machine, const std::string& path) {
         WinFrame frame;
         std::vector<uint8_t> grey;
         unsigned w = 0, h = 0;
@@ -380,6 +490,7 @@ int main(int argc, char** argv) {
         std::printf("%.6f s: screen %ux%u at %u bpp, contrast %u%s saved to %s\n", machine->nanoseconds() / 1e9, w, h,
                     frame.bpp, machine->contrast(), machine->soc.lcd.on() ? "" : " (panel off)", path.c_str());
     };
+    auto shoot = [&](const std::string& path) { shootOf(machine.get(), path); };
     size_t nextShot = 0;
     std::sort(shots.begin(), shots.end(), [](const Shot& x, const Shot& y) { return x.at < y.at; });
     auto shotsDue = [&] {
@@ -388,6 +499,35 @@ int main(int argc, char** argv) {
     };
 
     std::stable_sort(inputs.begin(), inputs.end(), [](const Input& x, const Input& y) { return x.at < y.at; });
+    std::stable_sort(peerInputs.begin(), peerInputs.end(), [](const Input& x, const Input& y) { return x.at < y.at; });
+    std::sort(peerShots.begin(), peerShots.end(), [](const Shot& x, const Shot& y) { return x.at < y.at; });
+    size_t nextPeerInput = 0, nextPeerShot = 0;
+    // The peer runs to this machine's time (both from the run's start), with its input and shots on the way.
+    auto peerCatchUp = [&] {
+        if (!peer) return;
+        const uint64_t target = machine->nanoseconds() - ends[0].start + ends[1].start;
+        for (;;) {
+            const uint64_t mine = peer->nanoseconds() - ends[1].start + ends[0].start;
+            while (nextPeerInput < peerInputs.size() && mine >= uint64_t(peerInputs[nextPeerInput].at * 1e9)) {
+                const Input& in = peerInputs[nextPeerInput++];
+                if (in.pen) peer->setPen(in.down, in.x, in.y);
+                else peer->setKey(in.column, in.row, in.down);
+                std::printf("%.6f s: peer %s %s%s\n", mine / 1e9, in.what.c_str(), in.down ? "down" : "up",
+                            peer->inStandby() ? " (in standby)" : "");
+            }
+            while (nextPeerShot < peerShots.size() && mine >= uint64_t(peerShots[nextPeerShot].at * 1e9)) {
+                std::printf("peer: ");
+                shootOf(peer.get(), peerShots[nextPeerShot++].path);
+            }
+            if (peer->nanoseconds() >= target) break;
+            const uint64_t ns = std::min<uint64_t>(target - peer->nanoseconds(), 250000);
+            if (peer->run(std::max<uint64_t>(1, ns * peer->runHz() / 1000000000)) != WinStop::budget) {
+                std::printf("peer stopped: %s\n", peer->stopText().c_str());
+                peer.reset();
+                return;
+            }
+        }
+    };
     size_t nextInput = 0;
     auto inputsDue = [&] {
         while (nextInput < inputs.size() && machine->nanoseconds() >= uint64_t(inputs[nextInput].at * 1e9)) {
@@ -514,7 +654,9 @@ int main(int argc, char** argv) {
                 if (machine->pc() == breakPc) { hitBreak = true; break; }
             }
             if (stop != WinStop::budget) break;
-        } else if (machine->run(clocksToNext(slice)) != WinStop::budget) break;
+        } else if (machine->run(clocksToNext(peer || irPhone ? machine->runHz() / 4000 : slice)) != WinStop::budget) break;
+        peerCatchUp();
+        if (irPhone) phone.Service();
         shotsDue();
         stretchCheck();
         const uint32_t pc = machine->pc();
@@ -605,6 +747,14 @@ int main(int argc, char** argv) {
                     g.dcr, g.ccr, g.scr, g.ram[0x6f], g.ram[0x6e], g.ram[0x6d], g.ram[0x6c], g.ram[0x71], g.ram[0x70],
                     g.ram[0x72], g.replies);
     }
+    if (peer || irPhone) {
+        std::printf("ir: %s %" PRIu64 " frames", ends[0].name, ends[0].frames);
+        if (peer) std::printf(", %s %" PRIu64 " frames, peer at %.6f s", ends[1].name, ends[1].frames, peer->nanoseconds() / 1e9);
+        if (irPhone) std::printf(", phone %s", phone.PhoneStats().c_str());
+        std::printf("; UART1 overruns %" PRIu64 "%s\n", machine->soc.uarts[0].overruns,
+                    peer ? (", peer " + std::to_string(peer->soc.uarts[0].overruns)).c_str() : "");
+    }
+    if (irLog) std::fclose(irLog);
     for (const uint32_t va : peeks) {
         uint32_t word = 0;
         if (cpuInspectRead(machine->cpu(), va, &word, 4)) std::printf("peek %08x: %08x\n", va, word);

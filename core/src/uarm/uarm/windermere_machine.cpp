@@ -192,9 +192,16 @@ uint64_t WindermereMachine::runHz() const {
 
 WindermereMachine::WindermereMachine(const WindermereOptions& options) : options(options) {
     for (unsigned n = 0; n < 2; ++n)
-        soc.uarts[n].sink = [this, n](uint8_t byte) { if (uartSink) uartSink(n, byte); };
+        soc.uarts[n].sink = [this, n](uint8_t byte) {
+            if (n == 0) infraredSend(byte);
+            if (uartSink) uartSink(n, byte);
+        };
     for (unsigned c = 0; c < 8; ++c) soc.ssp.channel[c] = options.adc[c];
     soc.pinsChanged = [this] { pins(); };
+    soc.uarts[0].changed = [this] {
+        irWasOn = !infraredOn();
+        infraredChanged();
+    };
     soc.keyboardRows = [this](uint8_t kscan) { return keyboardRows(kscan); };
     eeprom.load(options.eeprom);
     powerIn.battery = options.adc[revoPower::batteryChannel];
@@ -218,6 +225,78 @@ void WindermereMachine::applyPower(bool rise) {
     b = uint8_t(powerIn.charger ? b | 0x80 : b & ~0x80);
     if (rise && powerIn.batteryLow) soc.intc.raise(winIrq::batteryLow);
     updateLines();
+}
+
+// UART1's peer through HostInfrared. The UART polls it each byte time while enabled; bytes only pass while
+// the transceiver is on.
+struct WindermereMachine::InfraredPort final : HostInfraredPort {
+    explicit InfraredPort(WindermereMachine& m) : m(m) {}
+    WindermereMachine& m;
+    SerialHostHooks hooks{};
+
+    uint64_t Time() override { return m.elapsedNs; }
+    bool SetHooks(const SerialHostHooks* next) override {
+        WinUart& u = m.soc.uarts[0];
+        if (!next) {
+            hooks = {};
+            u.pending = nullptr;
+            u.take = nullptr;
+            return true;
+        }
+        hooks = *next;
+        u.pending = [this] { return m.infraredOn() && hooks.pending && hooks.pending(hooks.context); };
+        u.take = [this](uint8_t& byte) {
+            if (!hooks.read) return false;
+            const auto value = hooks.read(hooks.context);
+            if (value & ~0xffu) return false;
+            byte = uint8_t(value);
+            return true;
+        };
+        u.rxNextNs = m.elapsedNs;
+        return true;
+    }
+    // The transceiver's power is PC5; EPOC turns the UART off and on around a speed change.
+    bool PowerEnabled() override { return m.infraredPowered(); }
+    bool ReceiveEnabled() override { return m.infraredOn(); }
+    HostUartMode Mode() override {
+        const WinUart& u = m.soc.uarts[0];
+        return {u.baud(), u.fcr & 0x6e, m.infraredOn(), m.infraredOn()};
+    }
+    void Kick() override {}
+    bool HostIoPaused() override { return false; }
+    bool Sleeping() override { return m.standby; }
+    bool KeyboardAttached() override { return false; }
+};
+
+HostInfraredPort* WindermereMachine::infraredPort() {
+    if (!irPort) irPort = std::make_unique<InfraredPort>(*this);
+    return irPort.get();
+}
+
+bool WindermereMachine::infraredPowered() const {
+    return soc.gpio.output(WinGpio::c, 5) && (soc.gpio.data[WinGpio::c] & 0x20);
+}
+
+bool WindermereMachine::infraredOn() const {
+    const WinUart& u = soc.uarts[0];
+    return u.enabled() && u.sir() && infraredPowered();
+}
+
+void WindermereMachine::infraredSend(uint8_t byte) {
+    if (irPort && irPort->hooks.write && infraredOn()) irPort->hooks.write(byte, irPort->hooks.context);
+}
+
+// The transceiver went on or off, or UART1's mode changed: the peer looks again.
+void WindermereMachine::infraredChanged() {
+    const bool on = infraredOn();
+    if (on == irWasOn) return;
+    irWasOn = on;
+    if (irPort && irPort->hooks.modeChanged) irPort->hooks.modeChanged(irPort->hooks.context);
+}
+
+void WindermereMachine::infraredReplaced() {
+    irWasOn = infraredOn();
+    if (irPort && irPort->hooks.replaced) irPort->hooks.replaced(irPort->hooks.context);
 }
 
 WindermereMachine::~WindermereMachine() {
@@ -259,6 +338,8 @@ void WindermereMachine::boot(bool cold) {
     pollHit = 0;
     pollQuietUntil = 0;
     pollMark.reset();
+    soc.timeNs = elapsedNs;
+    infraredReplaced();
 }
 
 void WindermereMachine::softReset() {
@@ -452,6 +533,7 @@ bool WindermereMachine::mmio(uint32_t offset, unsigned size, bool write, uint32_
     catchUp();
     cpuSetSlowPath(cpuCore, SLOW_PATH_REASON_RESCHEDULE);
     mmioSeen = true;
+    soc.timeNs = elapsedNs;
     // PD7 reads the line: the gauge's level where the host lets go.
     if (offset == 0xe0c && !write) {
         uint8_t& d = soc.gpio.input[WinGpio::d];
@@ -480,6 +562,7 @@ void WindermereMachine::pins() {
     revoEepromPins(soc, eeprom);
     gauge.setRate(soc.cpuHz(), runHz());
     gauge.host(soc.gpio.output(WinGpio::d, 7) && !(soc.gpio.data[WinGpio::d] & 0x80), elapsedNs);
+    infraredChanged();
 }
 
 void WindermereMachine::updateLines() {
@@ -515,6 +598,7 @@ void WindermereMachine::advance(uint64_t clocks) {
     soc.advance(t512k, t2k, t32k);
     eeprom.advance(ns);
     revoEepromSample(soc, eeprom);
+    soc.advanceUarts(elapsedNs);
     updateLines();
 }
 
@@ -540,6 +624,11 @@ uint64_t WindermereMachine::cyclesToEvent() const {
     // The gauge's next level change on PD7, so a poll on the pin sees it at its time.
     const uint64_t gaugeAt = gauge.nextChange(elapsedNs);
     if (gaugeAt != UINT64_MAX) consider(gaugeAt - elapsedNs, 1000000000, nsRest);
+    // A byte finishing on a UART, or the next one due in from the infrared peer.
+    for (const WinUart& u : soc.uarts) {
+        const uint64_t at = u.nextEvent();
+        if (at != UINT64_MAX) consider(at > elapsedNs ? at - elapsedNs : 0, 1000000000, nsRest);
+    }
     return best;
 }
 
@@ -1009,5 +1098,7 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     pollMark.reset();
     cpuDropTranslatedCode(cpuCore);
     if (fastOn) cpuArm920LeanReset(cpuCore);
+    soc.timeNs = elapsedNs;
+    infraredReplaced();
     return true;
 }

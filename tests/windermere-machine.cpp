@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "CPU.h"
+#include "HostInfrared.h"
+#include "ir/Sir.h"
 #include "revo_board.h"
 #include "revo_gauge.h"
 #include "revo_power.h"
@@ -614,6 +616,92 @@ void testGauge() {
     assert(other->loadState(saved.data(), saved.size(), why) && other->gauge.ram[0x72] == 0xaa);
 }
 
+// UART1 in SIR mode with the transceiver on (PC5) reaches the IR phone through HostInfrared: the phone answers
+// discovery at 9600 bits a second as it does a Palm, and with PC5 low it hears nothing.
+void testInfraredPhone() {
+    auto m = make();
+    wr(*m, 0x404, 4);
+    HostInfrared ir;
+    std::string error;
+    assert(ir.StartPhone(m->infraredPort(), error));
+    wr(*m, 0x604, 0x70);  // FIFOs on, 8 bits
+    wr(*m, 0x608, 47);    // 9600
+    wr(*m, 0x60c, 5, 1);  // enabled, SIR
+    assert(!m->infraredOn() && !m->infraredPort()->PowerEnabled());
+    wr(*m, 0xe08, 0x20, 1);  // PC5: transceiver on
+    assert(m->infraredOn() && m->infraredPort()->Mode().baud == 9600);
+    frondIr::SirUnwrapper unwrap;
+    std::vector<frondIr::Bytes> frames;
+    auto pump = [&](uint64_t ns) {
+        const uint64_t end = m->nanoseconds() + ns;
+        while (m->nanoseconds() < end) {
+            assert(m->run(m->runHz() / 1000) == WinStop::budget);
+            while (!(rd(*m, 0x610, 1) & 0x10))
+                if (unwrap.Feed(uint8_t(rd(*m, 0x600)))) frames.push_back(unwrap.Frame());
+        }
+    };
+    auto send = [&](const frondIr::Bytes& frame) {
+        std::vector<uint8_t> wire;
+        frondIr::SirWrap(frame, 10, wire);
+        for (uint8_t b : wire) {
+            while (rd(*m, 0x610, 1) & 0x20) pump(1000000);
+            wr(*m, 0x600, b);
+        }
+        while (rd(*m, 0x610, 1) & 0x08) pump(1000000);
+    };
+    auto discovery = [&](uint8_t slot) {
+        frondIr::Bytes f{0xff, 0x3f, 0x01, 0x52, 0x65, 0x76, 0x6f, 0xff, 0xff, 0xff, 0xff, 0x01, slot, 0x00};
+        if (slot == 0xff) f.insert(f.end(), {0x82, 0x04, 0x00, 'R', 'e', 'v', 'o'});
+        return f;
+    };
+    auto answered = [&] {
+        for (const auto& f : frames)
+            if (f.size() >= 11 && f[1] == 0xbf && f[2] == 0x01 && f[7] == 0x52 && f[10] == 0x6f) return true;
+        return false;
+    };
+    // Transceiver off: the frames go nowhere.
+    wr(*m, 0xe08, 0x00, 1);
+    for (uint8_t slot = 0; slot < 6; ++slot) {
+        send(discovery(slot));
+        pump(60000000);
+    }
+    assert(frames.empty() && m->soc.uarts[0].sent > 0);
+    wr(*m, 0xe08, 0x20, 1);
+    for (uint8_t slot = 0; slot < 6; ++slot) {
+        send(discovery(slot));
+        pump(60000000);
+    }
+    send(discovery(0xff));
+    pump(20000000);
+    if (!answered()) std::fprintf(stderr, "ir phone: %zu frames, %s\n", frames.size(), ir.PhoneStats().c_str());
+    assert(answered() && m->soc.uarts[0].overruns == 0);
+    // Connect at 9600, then turn the UART off and on as EPOC does around a speed change: the
+    // transceiver stays powered, so the phone keeps the link and answers a poll with RR, not DM.
+    frondIr::Bytes phoneAddress;
+    for (const auto& f : frames)
+        if (f.size() >= 11 && f[1] == 0xbf) phoneAddress.assign(f.begin() + 3, f.begin() + 7);
+    frondIr::Bytes snrm{0xff, 0x93, 0x52, 0x65, 0x76, 0x6f};
+    snrm.insert(snrm.end(), phoneAddress.begin(), phoneAddress.end());
+    snrm.insert(snrm.end(), {0x6a, 0x01, 0x01, 0x02});
+    frames.clear();
+    send(snrm);
+    pump(100000000);
+    assert(!frames.empty() && frames.back()[0] == 0x6a && frames.back()[1] == 0x73);
+    wr(*m, 0x60c, 4, 1);
+    assert(!m->infraredOn() && m->infraredPort()->PowerEnabled());
+    ir.Service();
+    wr(*m, 0x60c, 5, 1);
+    ir.Service();
+    frames.clear();
+    send({0x6b, 0x11});
+    pump(50000000);
+    assert(!frames.empty() && frames.back().size() == 2 && frames.back()[0] == 0x6a && frames.back()[1] == 0x11);
+    // A reset tells the phone its link went.
+    m->softReset();
+    assert(!m->infraredOn());
+    ir.Stop();
+}
+
 int main() {
     testFrame();
     testContrast();
@@ -628,6 +716,7 @@ int main() {
     testClockMultiplier();
     testPower();
     testGauge();
+    testInfraredPhone();
     std::puts("windermere-machine: ok");
     return 0;
 }

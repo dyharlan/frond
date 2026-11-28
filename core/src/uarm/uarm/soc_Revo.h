@@ -52,6 +52,8 @@ class SocRevo : public SoC {
     // Off in standby or with the panel off.
     bool LcdEnabled() override { return !machine->inStandby() && machine->soc.lcd.on(); }
     bool PowerSleeping() const override { return machine->inStandby(); }
+    // UART1 in SIR mode behind the IR transceiver, for beaming and the IR phone.
+    HostInfraredPort* InfraredHostPort() override { return machine->infraredPort(); }
     // The battery setting on the ADC, mains, the charger and the gauge (revo_power.h).
     bool BatterySupported() const override { return true; }
     bool SetBattery(const BatteryPower& value) override;

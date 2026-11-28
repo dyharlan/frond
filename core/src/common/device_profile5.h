@@ -417,10 +417,11 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
      0, 0, 416000000},
     // Psion Revo (EPOC Release 5): a Cirrus Logic Windermere (ARM710T) at 36.864 MHz, 8 MB of DRAM, 8 MB of ROM,
     // a 480x160 grey LCD with a touch panel that runs past it for the icon bar, and a keyboard. The core and
-    // runner start it from the ROM image; no frontend, sound, serial or infrared yet.
+    // runner start it from the ROM image; infrared (beaming and the IR phone) but no frontend, sound or serial yet.
     {deviceTypePsionRevo, "psion-revo", "Psion Revo", DeviceGroup5::psion, 199909,
      DeviceCohort5::epoc, DeviceSupport5::staged, DeviceDetect5::epocRom, 0, 0,
-     DeviceBoard5::windermereRevo, DeviceArt::revo, {},
+     DeviceBoard5::windermereRevo, DeviceArt::revo,
+     {false, false, false, false, false, true, false, false, false, false, false, true},
      8u << 20, 0, 8u << 20, 8u << 20, DisplayMode::mode_480x160, 1u << 12, false,
      DeviceNorLayout5::any, 0, 0, false, 0, 0,
      {false, "revo", 480, 160, 50, 0, "", "", -1, -1, -1, -1, false, false, false, "", "revo"},
@@ -532,7 +533,8 @@ inline bool deviceProfileSdWriteProtection5(int32_t deviceType) {
 }
 
 inline bool deviceProfileNetworkHotSync5(const DeviceProfile5& profile) {
-    if (profile.deviceType == deviceTypeSpitz) return false;
+    // HotSync is Palm OS's; the Revo's IR phone is for EPOC's own internet.
+    if (profile.deviceType == deviceTypeSpitz || profile.cohort == DeviceCohort5::epoc) return false;
     const auto& caps = profile.capabilities;
     return profile.deviceType == deviceTypeTX || caps.modem || caps.irPhone || caps.usbWifi || caps.builtInWifi;
 }

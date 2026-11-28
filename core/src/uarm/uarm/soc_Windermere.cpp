@@ -1,5 +1,7 @@
 #include "soc_Windermere.h"
 
+#include <algorithm>
+
 void Windermere::reset(uint32_t rtcStart) {
     intc.reset();
     for (auto& t : timers) t.reset();
@@ -50,8 +52,10 @@ WinAccess Windermere::access(uint32_t offset, unsigned size, bool write, uint32_
         rw(lcd.reg[(word - 0x200) / 4]);
     } else if (word >= 0x600 && word < 0x620) {
         result = uartAccess(0, word - 0x600, write, v);
+        uartLines();
     } else if (word >= 0x700 && word < 0x720) {
         result = uartAccess(1, word - 0x700, write, v);
+        uartLines();
     } else if (word >= 0xe00 && word <= 0xe2c) {
         result = gpioAccess(word, write, v);
     } else if ((word >= 0xc00 && word < 0xc10) || (word >= 0xc20 && word < 0xc30)) {
@@ -194,23 +198,101 @@ WinAccess Windermere::gpioAccess(uint32_t word, bool write, uint32_t& value) {
 
 WinAccess Windermere::uartAccess(unsigned n, uint32_t reg, bool write, uint32_t& value) {
     WinUart& u = uarts[n];
+    auto changed = [&] { if (u.changed) u.changed(); };
     switch (reg) {
         case 0x00:
+            if (write) u.write(uint8_t(value), timeNs);
+            else value = u.read();
+            return WinAccess::ok;
+        case 0x04: if (write) { u.fcr = value & 0x7f; changed(); } else value = u.fcr; return WinAccess::ok;
+        case 0x08: if (write) { u.br = value & 0xfff; changed(); } else value = u.br; return WinAccess::ok;
+        case 0x0c:
             if (write) {
-                ++u.sent;
-                if (u.sink) u.sink(uint8_t(value));
+                const bool was = u.enabled();
+                u.con = value & 0xff;
+                if (u.enabled() && !was) {
+                    u.rxNextNs = timeNs + u.byteNs();
+                    u.advanceTo(timeNs);
+                }
+                changed();
             } else {
-                value = 0;
+                value = u.con;
             }
             return WinAccess::ok;
-        case 0x04: if (write) u.fcr = value; else value = u.fcr; return WinAccess::ok;
-        case 0x08: if (write) u.br = value; else value = u.br; return WinAccess::ok;
-        case 0x0c: if (write) u.con = value; else value = u.con; return WinAccess::ok;
-        case 0x10: if (write) return WinAccess::unknown; value = WinUart::flgIdle; return WinAccess::ok;
-        // INT reads the interrupts INTM lets through (none come yet); a write clears them.
-        case 0x14: if (!write) value = 0; return WinAccess::ok;
-        case 0x18: if (write) u.intm = value; else value = u.intm; return WinAccess::ok;
-        case 0x1c: if (write) return WinAccess::unknown; value = 0; return WinAccess::ok;
+        case 0x10: if (write) return WinAccess::unknown; value = u.flags(); return WinAccess::ok;
+        // INT reads the raw interrupts; a write clears the latched (modem status) ones, none here.
+        case 0x14: if (!write) value = u.raw(); return WinAccess::ok;
+        case 0x18: if (write) u.intm = value & 0xff; else value = u.intm; return WinAccess::ok;
+        case 0x1c: if (write) return WinAccess::unknown; value = u.masked(); return WinAccess::ok;
     }
     return WinAccess::unknown;
+}
+
+void Windermere::advanceUarts(uint64_t now) {
+    timeNs = now;
+    for (auto& u : uarts) u.advanceTo(now);
+    uartLines();
+}
+
+void Windermere::uartLines() {
+    for (unsigned n = 0; n < 2; ++n) {
+        if (uarts[n].masked()) intc.raise(n ? winIrq::uart2 : winIrq::uart1);
+        else intc.clear(n ? winIrq::uart2 : winIrq::uart1);
+    }
+}
+
+void WinUart::startNext(uint64_t at) {
+    shifter = tx[txHead];
+    txHead = (txHead + 1) % depth;
+    --txCount;
+    shifting = true;
+    txDoneNs = at + byteNs();
+}
+
+void WinUart::write(uint8_t byte, uint64_t now) {
+    if (txCount >= fifoDepth()) return;  // lost, as the FIFO is full
+    tx[(txHead + txCount) % depth] = byte;
+    ++txCount;
+    if (enabled() && !shifting) startNext(now);
+}
+
+uint8_t WinUart::read() {
+    if (!rxCount) return 0;
+    const uint8_t b = rx[rxHead];
+    rxHead = (rxHead + 1) % depth;
+    --rxCount;
+    return b;
+}
+
+void WinUart::advanceTo(uint64_t now) {
+    while (shifting && txDoneNs <= now) {
+        shifting = false;
+        ++sent;
+        if (sink) sink(shifter);
+        if (enabled() && txCount) startNext(txDoneNs);
+    }
+    if (enabled() && !shifting && txCount) startNext(now);
+    if (!enabled() || !pending || !take) return;
+    // rxNextNs is set afresh when the UART is enabled and when a far end is attached, and the machine runs to
+    // each poll (nextEvent), so this catches up a byte or two at most.
+    const uint64_t step = byteNs();
+    while (rxNextNs <= now) {
+        uint8_t b;
+        if (pending() && take(b)) {
+            ++received;
+            if (rxCount < fifoDepth()) {
+                rx[(rxHead + rxCount) % depth] = b;
+                ++rxCount;
+            } else {
+                ++overruns;
+            }
+        }
+        rxNextNs += step;
+    }
+}
+
+uint64_t WinUart::nextEvent() const {
+    uint64_t at = shifting ? txDoneNs : UINT64_MAX;
+    if (enabled() && pending && take) at = std::min(at, rxNextNs);
+    return at;
 }

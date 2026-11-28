@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "HostUartPort.h"
 #include "memory_buffer.h"
 #include "revo_board.h"
 #include "revo_eeprom.h"
@@ -65,7 +66,7 @@ class WindermereMachine {
     // The whole machine between two run calls: CPU, its cost model, DRAM, the blocks, the EEPROM, the inputs
     // and the clocks. loadState checks all of it before taking any, so a refused state leaves this machine
     // as it was. The ROM and options aren't in it; a state only loads into a machine made with the same ones.
-    static constexpr uint32_t stateVersion = 5;
+    static constexpr uint32_t stateVersion = 6;
     bool saveState(std::vector<uint8_t>& out, std::string& why);
     bool loadState(const uint8_t* data, size_t size, std::string& why);
     // Moves the RTC on by seconds, as for a machine closed that long.
@@ -153,6 +154,13 @@ class WindermereMachine {
     std::function<void(uint32_t, uint32_t, unsigned, bool, uint32_t)> mmioTrace;
     // Bytes the UARTs send: 0 UART1, 1 UART2.
     std::function<void(unsigned, uint8_t)> uartSink;
+    // The infrared port for HostInfrared: UART1, whose bytes reach the peer while the transceiver is on
+    // (infraredOn). A reset or a state load tells the peer (SerialHostHooks::replaced).
+    HostInfraredPort* infraredPort();
+    // UART1 enabled in SIR mode with the transceiver powered (PC5, which Euart1 sets at power up).
+    bool infraredOn() const;
+    // The IR transceiver is powered (PC5 driven high).
+    bool infraredPowered() const;
 
     Windermere soc;
     RevoEeprom eeprom;
@@ -215,6 +223,12 @@ class WindermereMachine {
     unsigned pollHit = 0;
     struct PollMark;
     std::unique_ptr<PollMark> pollMark;
+    struct InfraredPort;
+    std::unique_ptr<InfraredPort> irPort;
+    bool irWasOn = false;
+    void infraredReplaced();
+    void infraredSend(uint8_t byte);
+    void infraredChanged();
     uint64_t pollQuietUntil = 0, runSerial = 0, pollSkipCount = 0, pollSkipClockCount = 0;
 };
 

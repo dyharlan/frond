@@ -109,19 +109,74 @@ struct WinGpio {
     }
 };
 
-// A UART (0x600 UART1, the IrDA one; 0x700 UART2, the RS-232 dock and ECust's debug port). DR sends to the
-// sink; nothing comes in yet, so FLG reads receive FIFO empty, transmit FIFO empty and not busy. FLG bits
-// follow ECust's debug port: bit 4 receive empty, bit 5 transmit full; ASSUMPTION "Windermere UART FLG":
-// bit 3 busy and bit 7 transmit empty, as on the PrimeCell UART.
+// A UART (0x600 UART1, the IrDA one; 0x700 UART2, the RS-232 dock and ECust's debug port). Layout from
+// EKern's accessors and Euart1.pdd's use of them:
+//   DR 0x00: write queues a byte, read takes one (bits 8-10 error flags, never set here).
+//   FCR 0x04: bit 0 break, bits 1-2 parity, bit 3 two stop bits, bit 4 FIFOs on, bits 5-6 word length.
+//   BR 0x08: divisor; bits a second = 460800 / (BR + 1) (Euart1's table: 9600 is 47, 115200 is 3).
+//   CON 0x0c: bit 0 enable, bit 2 SIR (IrDA) on UART1.
+//   FLG 0x10: bit 3 busy, 4 receive empty, 5 transmit full, 6 receive full, 7 transmit empty.
+//   INT 0x14 raw interrupts (a write clears the latched ones, of which none are modelled), INTM 0x18 the
+//   mask, INTR 0x1c the masked ones Euart1's handler reads: bit 0 receive, bit 1 transmit.
+// Bytes take 10 bit times to go out and come in. ASSUMPTION "Windermere UART interrupts": receive while the
+// receive FIFO holds a byte, transmit while the transmit FIFO is at most half full (empty with FIFOs off),
+// as on the PrimeCell UART but without its receive threshold and timeout. FIFOs hold 16 bytes (1 when off);
+// a byte that comes in to a full one is lost (an overrun).
 struct WinUart {
+    static constexpr unsigned depth = 16;
     uint32_t fcr = 0, br = 0, con = 0, intm = 0;
     // UART1's 0x628, unknown (EKern ord90 writes 2): kept as written.
     uint32_t extra = 0;
-    uint64_t sent = 0;
+    uint64_t sent = 0, received = 0, overruns = 0;
+    uint8_t tx[depth]{}, rx[depth]{};
+    uint32_t txHead = 0, txCount = 0, rxHead = 0, rxCount = 0;
+    // The byte in the shifter goes out at txDoneNs; the next byte can come in at rxNextNs.
+    bool shifting = false;
+    uint8_t shifter = 0;
+    uint64_t txDoneNs = 0, rxNextNs = 0;
+    // Each byte sent, at the time its last bit goes out.
     std::function<void(uint8_t)> sink;
-    void reset() { fcr = br = con = intm = extra = 0; }
-    static constexpr uint32_t flgIdle = 0x90;
-    template <class A> void state(A& a) { a.Do32(fcr).Do32(br).Do32(con).Do32(intm).Do32(extra).Do64(sent); }
+    // The line's far end: a byte is waiting (pending) and take gets it. Null for none.
+    std::function<bool()> pending;
+    std::function<bool(uint8_t&)> take;
+    // CON, FCR or BR written.
+    std::function<void()> changed;
+
+    void reset() {
+        fcr = br = con = intm = extra = 0;
+        txHead = txCount = rxHead = rxCount = 0;
+        shifting = false;
+        shifter = 0;
+    }
+    bool enabled() const { return con & 1; }
+    bool sir() const { return con & 4; }
+    unsigned fifoDepth() const { return fcr & 0x10 ? depth : 1; }
+    uint32_t baud() const { return 460800 / ((br & 0xfff) + 1); }
+    uint64_t byteNs() const { return 10ull * 1000000000 / baud(); }
+    uint32_t flags() const {
+        return (shifting || txCount ? 0x08 : 0) | (rxCount ? 0 : 0x10) | (txCount >= fifoDepth() ? 0x20 : 0) |
+               (rxCount >= fifoDepth() ? 0x40 : 0) | (txCount ? 0 : 0x80);
+    }
+    uint32_t raw() const {
+        if (!enabled()) return 0;
+        return (rxCount ? 1u : 0u) | (txCount <= (fifoDepth() == 1 ? 0 : depth / 2) ? 2u : 0u);
+    }
+    uint32_t masked() const { return raw() & intm; }
+    void write(uint8_t byte, uint64_t now);
+    uint8_t read();
+    // Time moves to now: bytes finish going out and come in from the far end.
+    void advanceTo(uint64_t now);
+    // The next time advanceTo has work, UINT64_MAX with none.
+    uint64_t nextEvent() const;
+    template <class A> void state(A& a) {
+        a.Do32(fcr).Do32(br).Do32(con).Do32(intm).Do32(extra).Do64(sent).Do64(received).Do64(overruns);
+        a.DoBuffer(tx, depth).DoBuffer(rx, depth).Do32(txHead).Do32(txCount).Do32(rxHead).Do32(rxCount);
+        a.DoBool(shifting).Do8(shifter).Do64(txDoneNs).Do64(rxNextNs);
+        a.Require(txHead < depth && txCount <= depth && rxHead < depth && rxCount <= depth, "uart fifo");
+    }
+
+   private:
+    void startNext(uint64_t at);
 };
 
 // The SSP to the ADS7843-type ADC. SSCR0 bits 0-3 are the frame size less one, bit 7 the enable; SSSR bit 2
@@ -233,6 +288,11 @@ class Windermere {
     uint32_t cpuHz() const { return crystal * (power.fastClock() ? 10 : 5); }
     // Time in each clock domain; underflows and ticks raise their interrupts.
     void advance(uint64_t ticks512k, uint64_t ticks2k, uint64_t ticks32k);
+    // Guest time in ns, set by the machine before each access and as time moves (the UARTs use it).
+    uint64_t timeNs = 0;
+    void advanceUarts(uint64_t now);
+    // The UART interrupts as levels on INTSR from their masked state.
+    void uartLines();
 
     WinIntc intc;
     WinTimer timers[2];

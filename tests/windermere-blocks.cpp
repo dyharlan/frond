@@ -171,11 +171,52 @@ void testUartAndSsp() {
     std::string out;
     w.uarts[1].sink = [&](uint8_t b) { out += char(b); };
     assert(rd(w, 0x710, 1) == 0x90 && rd(w, 0x610) == 0x90 && rd(w, 0x700) == 0 && rd(w, 0x61c) == 0);
+    // Disabled, bytes wait in the FIFO (1 deep with FIFOs off); enabled at 115200 each takes 10 bit times.
     wr(w, 0x700, 'h');
-    wr(w, 0x700, 'i');
-    assert(out == "hi" && w.uarts[1].sent == 2);
+    wr(w, 0x700, 'x');
+    assert(out.empty() && (rd(w, 0x710, 1) & 0x28) == 0x28);
+    wr(w, 0x704, 0x70);  // FIFOs on, 8 bits
+    wr(w, 0x708, 3);
+    assert(w.uarts[1].baud() == 115200 && w.uarts[1].byteNs() == 86805);
+    w.timeNs = 1000;
     wr(w, 0x70c, 1, 1);
-    assert(rd(w, 0x70c, 1) == 1);
+    assert(rd(w, 0x70c, 1) == 1 && (rd(w, 0x710, 1) & 0x88) == 0x88);
+    wr(w, 0x700, 'i');
+    w.advanceUarts(1000 + 86804);
+    assert(out.empty());
+    w.advanceUarts(1000 + 86805);
+    assert(out == "h" && (rd(w, 0x710, 1) & 0x08));
+    w.advanceUarts(1000 + 2 * 86805);
+    assert(out == "hi" && w.uarts[1].sent == 2 && rd(w, 0x710, 1) == 0x90);
+    // Transmit interrupt while the FIFO is at most half full, through INTM to INTR and INTSR bit 13.
+    assert(rd(w, 0x714, 1) == 2 && rd(w, 0x71c, 1) == 0 && !(w.intc.raw & (1u << winIrq::uart2)));
+    wr(w, 0x718, 2, 1);
+    assert(rd(w, 0x71c, 1) == 2 && (w.intc.raw & (1u << winIrq::uart2)));
+    for (unsigned n = 0; n < 10; ++n) wr(w, 0x700, '0' + n);
+    assert(rd(w, 0x71c, 1) == 0 && !(w.intc.raw & (1u << winIrq::uart2)));
+    w.advanceUarts(w.timeNs + 2 * 86805);
+    assert(rd(w, 0x71c, 1) == 2);
+    wr(w, 0x718, 0, 1);
+    // Receive: the far end's bytes come in a byte time apart; one into a full FIFO is lost.
+    std::string far = "abcdefghijklmnopqr";
+    w.uarts[0].pending = [&] { return !far.empty(); };
+    w.uarts[0].take = [&](uint8_t& b) { b = uint8_t(far[0]); far.erase(0, 1); return true; };
+    wr(w, 0x604, 0x70);
+    wr(w, 0x608, 47);
+    const uint64_t t0 = w.timeNs;
+    wr(w, 0x60c, 5, 1);
+    wr(w, 0x618, 1, 1);
+    assert(w.uarts[0].nextEvent() == t0 + 1041666 && (rd(w, 0x610, 1) & 0x10));
+    w.advanceUarts(t0 + 1041666);
+    assert(rd(w, 0x61c, 1) == 1 && (w.intc.raw & (1u << winIrq::uart1)) && rd(w, 0x600) == 'a');
+    assert(rd(w, 0x61c, 1) == 0 && !(w.intc.raw & (1u << winIrq::uart1)));
+    w.advanceUarts(t0 + 18 * 1041666);
+    assert(rd(w, 0x610, 1) & 0x40);
+    std::string got;
+    while (!(rd(w, 0x610, 1) & 0x10)) got += char(rd(w, 0x600));
+    assert(got == "bcdefghijklmnopq" && w.uarts[0].overruns == 1 && far.empty());
+    w.uarts[0].pending = nullptr;
+    w.uarts[0].take = nullptr;
     // EKern's ADC read: frames cmd, 0, 0, cmd, 0, 0 out, six reads back, the 5th and 6th give the result.
     w.ssp.channel[6] = 0xabc;
     wr(w, 0xb00, 0x87);
