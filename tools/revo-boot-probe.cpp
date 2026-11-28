@@ -6,7 +6,7 @@
 //                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
 //                   [--save STATE] [--load STATE] [--forward S] [--reset T,soft|hard]...
 //                   [--rtc SECONDS] [--guest-clock] [--repeat FROM,PERIOD,COUNT] [--stretch S[,FROM]]
-//                   [--battery SPEC] [--battery-at T,SPEC]... [--plp T,LOG [--plp-read PATH]]
+//                   [--battery SPEC] [--battery-at T,SPEC]... [--plp T,LOG [--plp-read PATH]] [--modem]
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
@@ -50,6 +50,8 @@
 // byte landing at the far end at the time its last bit went out; --peer-key, --peer-tap and --peer-shot
 // script it in this machine's guest time. --ir-log FILE writes each IrLAP frame on the air with its time,
 // direction and bytes. Both run the machines in slices of a millisecond at most.
+// --modem puts the core's Hayes modem (SerialModem, PPP to slirp) on the dock serial port, as an external
+// modem on the cable; the run's end prints its state and PPP's.
 
 #include <algorithm>
 #include <chrono>
@@ -73,6 +75,10 @@
 #include "HostInfrared.h"
 #include "ir/Sir.h"
 #include "plp/PlpServices.h"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include "SerialModem.h"
+#pragma GCC diagnostic pop
 #include "revo_board.h"
 #include "windermere_machine.h"
 
@@ -196,6 +202,7 @@ int main(int argc, char** argv) {
     struct Battery { double at; BatteryPower spec; };
     std::vector<Battery> batteries;
     bool irPhone = false;
+    bool dockModem = false;
     std::string peerLoadPath, irLogPath;
     std::vector<Input> peerInputs;
     std::vector<Shot> peerShots;
@@ -296,6 +303,7 @@ int main(int argc, char** argv) {
         }
         else if (a == "--no-skip") noSkip = true;
         else if (a == "--ir-phone") irPhone = true;
+        else if (a == "--modem") dockModem = true;
         else if (a == "--plp") {
             const std::string v = next();
             const size_t comma = v.find(',');
@@ -417,6 +425,11 @@ int main(int argc, char** argv) {
             };
             e.m->infraredPort()->SetHooks(&hooks);
         }
+    }
+    SerialModem modem;
+    if (dockModem) {
+        std::string why;
+        if (!modem.Start(machine->serialPort(), why)) { std::fprintf(stderr, "modem: %s\n", why.c_str()); return 1; }
     }
     HostInfrared phone;
     if (irPhone) {
@@ -594,6 +607,22 @@ int main(int argc, char** argv) {
             return;
         }
         if (n == 1 && plp) return;
+        // To the modem: AT commands end in CR; once PPP starts (its 0x7e flags) the bytes aren't logged.
+        if (n == 1 && dockModem) {
+            static bool ppp = false;
+            if (byte == 0x7e && !ppp) {
+                ppp = true;
+                std::printf("%.6f s: uart2: PPP starts\n", machine->nanoseconds() / 1e9);
+            }
+            if (ppp) return;
+            if (byte == '\r' || byte == '\n') {
+                if (!lines[1].empty()) std::printf("%.6f s: uart2: %s\n", machine->nanoseconds() / 1e9, lines[1].c_str());
+                lines[1].clear();
+            } else if (lines[1].size() < 200) {
+                lines[1] += byte >= 32 && byte < 127 ? char(byte) : '.';
+            }
+            return;
+        }
         if (byte == '\n' || lines[n].size() > 200) {
             std::printf("uart%u: %s\n", n + 1, lines[n].c_str());
             lines[n].clear();
@@ -782,11 +811,12 @@ int main(int argc, char** argv) {
                 if (machine->pc() == breakPc) { hitBreak = true; break; }
             }
             if (stop != WinStop::budget) break;
-        } else if (machine->run(clocksToNext(peer || irPhone || plp ? machine->runHz() / 4000 : slice)) != WinStop::budget) break;
+        } else if (machine->run(clocksToNext(peer || irPhone || plp || dockModem ? machine->runHz() / 4000 : slice)) != WinStop::budget) break;
         if (!plp && plpAt >= 0 && machine->nanoseconds() >= uint64_t(plpAt * 1e9) && !plpStart()) return 1;
         if (plp) plp->Service();
         peerCatchUp();
         if (irPhone) phone.Service();
+        if (dockModem) modem.Service();
         shotsDue();
         stretchCheck();
         const uint32_t pc = machine->pc();
@@ -885,6 +915,12 @@ int main(int argc, char** argv) {
                     peer ? (", peer " + std::to_string(peer->soc.uarts[0].overruns)).c_str() : "");
     }
     if (irLog) std::fclose(irLog);
+    if (dockModem) {
+        const auto* ppp = modem.Ppp();
+        std::printf("modem: %s, ppp lcp %s ipcp %s, %u bad frames; UART2 overruns %" PRIu64 "\n", modem.Describe().c_str(),
+                    ppp->LcpOpen() ? "open" : "closed", ppp->IpcpOpen() ? "open" : "closed", ppp->BadFrames(),
+                    machine->soc.uarts[1].overruns);
+    }
     if (plp) {
         const auto c = plp->link.GetCounters();
         std::printf("plp: %s, frames in %" PRIu64 " out %" PRIu64 ", resends %" PRIu64 ", duplicates %" PRIu64

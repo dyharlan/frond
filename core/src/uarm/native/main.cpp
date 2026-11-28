@@ -30,6 +30,10 @@
 #include "FileUtil.h"
 #include "FrondPerformance.h"
 #include "HostSerial.h"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include "SerialModem.h"
+#pragma GCC diagnostic pop
 #include "HostInfrared.h"
 #include "UsbHostBridge.h"
 #include "../../common/sync/SyncManager.h"
@@ -629,8 +633,10 @@ namespace {
             }
         }
         HostSerial::Config serialConfig;
-        if (options.serial && !HostSerial::Parse(*options.serial, serialConfig)) {
-            cerr << "--serial must be off, pty, tcp:PORT (PORT 0..65535), unix:PATH or sync" << endl;
+        // modem: the core's Hayes modem on the serial port, on devices with capabilities.modem.
+        const bool serialModem = options.serial && *options.serial == "modem";
+        if (options.serial && !serialModem && !HostSerial::Parse(*options.serial, serialConfig)) {
+            cerr << "--serial must be off, pty, tcp:PORT (PORT 0..65535), unix:PATH, sync or modem" << endl;
             return false;
         }
         HostSerial::Config infraredConfig;
@@ -1273,7 +1279,7 @@ namespace {
         // The guest thread follows what the SoC really has from then on (an attach can be refused).
         // Host serial, infrared or USB set for the machine hold the connector, so they win over
         // the game controller (the session's or --gamepad): it stays detached and shows as in use.
-        const bool hostHoldsConnector = serialConfig.kind != HostSerial::Kind::off || infraredPhone || infraredPrinter ||
+        const bool hostHoldsConnector = serialConfig.kind != HostSerial::Kind::off || serialModem || infraredPhone || infraredPrinter ||
                                         infraredConfig.kind != HostSerial::Kind::off || usbConfig.kind != HostSerial::Kind::off;
         if (hostHoldsConnector && soc->GamepadSupported() && (soc->GamepadAttached() || options.gamepad.value_or(false))) {
             soc->AttachGamepad(false);
@@ -1494,6 +1500,8 @@ namespace {
         }
         HostSerial serial;
         commandContext.serial = &serial;
+        SerialModem modem;
+        commandContext.modem = &modem;
         const auto& capabilities = deviceProfile5(deviceType)->capabilities;
         if (soc->GetDeviceType() == DeviceType5::deviceTypeTX || deviceProfileIsE2Board5(soc->GetDeviceType()) ||
             soc->GetDeviceType() == DeviceType5::deviceTypeTG50) {
@@ -1511,6 +1519,15 @@ namespace {
                       : serial.Start(commandContext.serialUart, serialConfig, commandContext.serialError, commandContext.serialRoute)))
                 cerr << "serial: " << commandContext.serialError << endl;
             cout << "serial: " << serial.Describe() << endl;
+        }
+        if (serialModem) {
+            if (!capabilities.modem) {
+                cerr << "--serial modem: this device has no modem" << endl;
+                return false;
+            }
+            if (!modem.Start(commandContext.serialPort, commandContext.serialError))
+                cerr << "serial: " << commandContext.serialError << endl;
+            cout << "serial: " << modem.Describe() << endl;
         }
         // --gamepad (the machine setting) wins over the session's at start unless host serial,
         // infrared or USB is set (handled above). It plugs in without the plug-in pulse and
@@ -1989,6 +2006,7 @@ namespace {
                 if (hasMicrophone) microphone.Service(soc->MicrophoneDemand());
                 if (hasCamera) camera.Service();
                 serial.Service();
+                modem.Service();
                 usb.Service();
                 infrared.Service();
                 if (spitz) swivel.Observe(soc->SpitzSwivelled(), soc->GetTime());
@@ -2038,6 +2056,7 @@ namespace {
                     }
                 }
                 serial.Service();
+                modem.Service();
                 usb.Service();
                 infrared.Service();
                 for (const auto& message : usb.TakeMessages()) cout << message << endl;
@@ -2297,6 +2316,7 @@ namespace {
         if (options.framebufferOutput) drawPending();
 
         infrared.Stop();
+        modem.Stop();
         serial.Stop();
         if (const auto* host = usb.Host()) {
             const auto& c = host->GetCounters();
@@ -2648,8 +2668,8 @@ int main(int argc, char** argv) {
     program.add_argument("--serial")
         .help("connect the TX serial port to a host PTY (pty), a TCP listener on 127.0.0.1 "
               "(tcp:PORT), a Unix socket (unix:PATH, in a 0700 folder you own), one client at a time, or the "
-              "built-in sync manager (sync); default off")
-        .metavar("<off|pty|tcp:PORT|unix:PATH|sync>");
+              "built-in sync manager (sync), or the core's Hayes modem (modem) on devices with one; default off")
+        .metavar("<off|pty|tcp:PORT|unix:PATH|sync|modem>");
 
     program.add_argument("--bluetooth")
         .help("connect the virtual Bluetooth radio to a local H4 controller Unix socket; default off")

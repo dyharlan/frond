@@ -355,6 +355,12 @@ struct WindermereMachine::SerialPort final : HostUartPort {
         const WinUart& u = uart();
         return {u.baud(), u.fcr & 0x6e, ReceiverEnabled(), ReceiverEnabled()};
     }
+    // DTR reaches the cable only with the RS-232 driver on.
+    bool ModemSide(uint64_t& nowNs, bool& dtr) const override {
+        nowNs = m.uartTimeNs();
+        dtr = m.serialPowered() && m.serialDtr();
+        return true;
+    }
 };
 
 HostUartPort* WindermereMachine::serialPort() {

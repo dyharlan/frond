@@ -8,12 +8,18 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "CPU.h"
 #include "HostInfrared.h"
+// HayesModem.h has unused parameters this file's -Wextra -Werror would stop on.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include "SerialModem.h"
+#pragma GCC diagnostic pop
 #include "ir/Sir.h"
 #include "revo_board.h"
 #include "revo_gauge.h"
@@ -775,6 +781,8 @@ void testInfraredLoad() {
 
 // The dock serial port (UART2) as the host's peer: the host's lines on FLG, the RS-232 driver on PC3 and RTS on
 // PC0 holding input back, bytes each way, and the lines going off when the host lets go.
+std::function<void()> modemService = [] {};
+
 struct DockPeer {
     std::string in, out;
     static uint_fast16_t read(void* c) {
@@ -834,6 +842,69 @@ void testDockSerial() {
     assert((rd(*m, 0x710) & 7) == 5);
 }
 
+// The Hayes modem on the dock: AT commands answered, DSR and CTS from the modem, DCD while a call is up, DTR
+// dropped hangs up.
+void testDockModem() {
+    auto m = make();
+    auto runFor = [&](uint64_t ns) {
+        const uint64_t end = m->nanoseconds() + ns;
+        while (m->nanoseconds() < end) {
+            assert(m->run(m->runHz() / 1000) == WinStop::budget);
+            modemService();
+        }
+    };
+    SerialModem modem;
+    modemService = [&] { modem.Service(); };
+    std::string error;
+    assert(modem.Start(m->serialPort(), error));
+    modem.Service();
+    // CTS and DSR asserted, DCD off.
+    assert((rd(*m, 0x710) & 7) == 6);
+    // Port C driven, the RS-232 driver on, RTS and DTR asserted; 115200 with the FIFOs.
+    wr(*m, 0xe18, 0, 1);
+    wr(*m, 0xe08, 0x08, 1);
+    wr(*m, 0x708, 3);
+    wr(*m, 0x704, 0x70);
+    wr(*m, 0x70c, 1);
+    std::string got;
+    auto send = [&](const std::string& text) {
+        for (char c : text) {
+            while (rd(*m, 0x710) & 0x20) runFor(100000);
+            wr(*m, 0x700, uint8_t(c));
+        }
+    };
+    auto receive = [&](uint64_t ns, const char* until = nullptr) {
+        const uint64_t end = m->nanoseconds() + ns;
+        while (m->nanoseconds() < end && !(until && got.find(until) != std::string::npos)) {
+            runFor(200000);
+            while (!(rd(*m, 0x710) & 0x10)) got += char(rd(*m, 0x700) & 0xff);
+        }
+    };
+    send("AT\r");
+    receive(20000000);
+    assert(got.find("OK\r\n") != std::string::npos);
+    got.clear();
+    send("ATDT5551234\r");
+    // Dial tone, the digits, then ringing and training: about 10 s.
+    receive(20000000000ull, "CONNECT");
+    assert(got.find("CONNECT") != std::string::npos && modem.Describe().rfind("modem online", 0) == 0);
+    assert((rd(*m, 0x710) & 7) == 2);
+    // DTR off (PC1 high): the modem hangs up.
+    got.clear();
+    wr(*m, 0xe08, 0x0a, 1);
+    receive(20000000);
+    assert(got.find("NO CARRIER") != std::string::npos && modem.Describe() == "modem idle");
+    assert((rd(*m, 0x710) & 7) == 6);
+    // A load drops the modem off the port; it attaches again with the lines as they were.
+    std::vector<uint8_t> saved;
+    assert(m->saveState(saved, error) && m->loadState(saved.data(), saved.size(), error));
+    modem.Service();
+    assert((rd(*m, 0x710) & 7) == 6 && modem.Describe() == "modem idle");
+    modem.Stop();
+    assert((rd(*m, 0x710) & 7) == 5);
+    modemService = [] {};
+}
+
 int main() {
     testFrame();
     testContrast();
@@ -851,6 +922,7 @@ int main() {
     testInfraredPhone();
     testInfraredLoad();
     testDockSerial();
+    testDockModem();
     std::puts("windermere-machine: ok");
     return 0;
 }

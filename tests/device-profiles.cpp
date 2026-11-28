@@ -378,9 +378,10 @@ int main() {
                                              p.deviceType == deviceTypeRx1950 || p.deviceType == deviceTypeSpitz));
     for (const auto& p : deviceProfiles5) assert(p.capabilities.backgroundPanel == (p.deviceType == deviceTypeTG50));
     // The snap-on modem: the III series and the V series connectors; the m100 series and the T415 (USB cradle) have none.
+    // The Revo's is an external one on the dock cable.
     for (const auto& p : deviceProfiles5)
         assert(p.capabilities.modem == ((p.board == DeviceBoard5::ez328 && p.art != DeviceArt::m100 && p.art != DeviceArt::m105) ||
-                                        (vzPalm(p) && p.deviceType != deviceTypeT415)));
+                                        (vzPalm(p) && p.deviceType != deviceTypeT415) || p.deviceType == deviceTypePsionRevo));
     for (const auto& p : deviceProfiles5)
         assert(p.capabilities.irPhone == (p.board == DeviceBoard5::ez328 || vzPalm(p) || p.deviceType == deviceTypeTX ||
                                           p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeE2 ||
@@ -601,7 +602,8 @@ static void psionRevo() {
     assert(deviceProfileOs5(*p) == DeviceOs5::epoc && std::string(deviceGroupName5(p->group)) == "Psion");
     assert(std::find(std::begin(deviceGroups5), std::end(deviceGroups5), DeviceGroup5::psion) == std::end(deviceGroups5));
     assert(p->norSize == (8u << 20) && p->nandSize == 0 && p->minRam == (8u << 20) && p->maxRam == (8u << 20));
-    assert(p->capabilities.infrared && p->capabilities.irPhone && p->capabilities.serial && !p->capabilities.network);
+    assert(p->capabilities.infrared && p->capabilities.irPhone && p->capabilities.serial && p->capabilities.modem &&
+           !p->capabilities.network);
     assert(!deviceProfileNetworkHotSync5(*p));
     const auto display = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
     assert(display.width == 480 && display.height == 160 && display.graffitiHeight == 50);

@@ -22,6 +22,10 @@
 #include "device_profile5.h"
 #include "ReadOnlyGuest.h"
 #include "HostSerial.h"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include "SerialModem.h"
+#pragma GCC diagnostic pop
 #include "HostInfrared.h"
 #include "UsbHostBridge.h"
 #include "../../common/sync/ActiveSync.h"
@@ -335,6 +339,7 @@ class DesktopControl {
         return manager.Status().Describe() + (profile.empty() ? "" : "; profile " + profile);
     }
     static std::string SerialState(commands::Context& ctx) {
+        if (ctx.modem && ctx.modem->Active()) return ctx.modem->Describe();
         if (!ctx.serial) return "off";
         const auto state = ctx.serial->Describe();
         return state == "off" && !ctx.serialError.empty() ? "off " + ctx.serialError : state;
@@ -968,6 +973,7 @@ class DesktopControl {
                 if (!ctx.serial || !ctx.serialPort) return {false, "unsupported", "Serial ActiveSync is unavailable."};
                 ctx.usb->Stop();
                 ctx.serial->Stop();
+                if (ctx.modem) ctx.modem->Stop();
                 ctx.serialError.clear();
                 if (!device->StartSerialActiveSync()) return {false, "serial", "Couldn't attach the serial ActiveSync cable."};
                 return {true, "sync", "Starting ActiveSync over serial."};
@@ -1028,7 +1034,7 @@ class DesktopControl {
                 return {true, "sync", "Starting a HotSync over USB."};
             }
             if (!serialSync) {
-                if (!caps.serial || !ctx.serial || ctx.serial->GetConfig().kind != Kind::off)
+                if (!caps.serial || !ctx.serial || ctx.serial->GetConfig().kind != Kind::off || (ctx.modem && ctx.modem->Active()))
                     return {false, "busy", "Serial and USB are in use. Set one of them to sync first."};
                 ctx.serialError.clear();
                 if (!(ctx.serialPort ? ctx.serial->Start(ctx.serialPort, config, ctx.serialError)
@@ -1163,8 +1169,18 @@ class DesktopControl {
         }
         if (command == "serial-state") return {true, "serial", SerialState(ctx)};
         if (command == "serial-mode") {
+            if (path == "modem") {
+                if (!caps.modem || !ctx.modem || !ctx.serial)
+                    return {false, "unsupported", std::string("The ") + deviceProfile5(ctx.soc->GetDeviceType())->displayName + " has no modem."};
+                ctx.serial->Stop();
+                ctx.serialError.clear();
+                if (!ctx.modem->Start(ctx.serialPort, ctx.serialError)) return {false, "serial", ctx.serialError};
+                return {true, "serial", SerialState(ctx)};
+            }
             HostSerial::Config config;
-            if (!ctx.serial || !HostSerial::Parse(path, config)) return {false, "argument", "Use off, pty, tcp:PORT, unix:PATH or sync."};
+            if (!ctx.serial || !HostSerial::Parse(path, config))
+                return {false, "argument", caps.modem ? "Use off, pty, tcp:PORT, unix:PATH, sync or modem." : "Use off, pty, tcp:PORT, unix:PATH or sync."};
+            if (ctx.modem) ctx.modem->Stop();
             if (auto* device = dynamic_cast<SocS3C2442*>(ctx.soc)) {
                 if (config.kind == HostSerial::Kind::syncManager)
                     return {false, "argument", "Use activesync-start serial."};

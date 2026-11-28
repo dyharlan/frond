@@ -3018,7 +3018,7 @@
       "usb": false,
       "infrared": true,
       "bluetooth": false,
-      "modem": false,
+      "modem": true,
       "ir_phone": true,
       "usb_printer": false,
       "usb_wifi": false,

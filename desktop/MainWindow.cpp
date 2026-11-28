@@ -3294,7 +3294,7 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
     }
     if (caps.serial && serialArgument() != "off") arguments << "--serial" << serialArgument();
     // A PTY for Modem Sync calls to the HotSync number, there whenever the modem is picked.
-    if (caps.modem) arguments << "--modem-sync" << "pty";
+    if (caps.modem && frondFirmware::runs68k(startDevice)) arguments << "--modem-sync" << "pty";
     if (caps.usb && usbArgument() != "off") arguments << "--usb" << usbArgument();
     if(caps.infrared && irdaArgument()!="off")arguments << "--irda" << irdaArgument();
     // This Frond and connections start off: the hub listens first, then bluetooth-mode points the core at it.

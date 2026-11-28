@@ -35,7 +35,8 @@ enum class DeviceArt { none, tx, e2, zire72, m515, iiix, tg50, zodiac, hpIpaq210
                        revo };
 // Settings and peripherals a device supports; the desktop and core gate on these.
 // backgroundPanel: the device menu keeps the machine running without drawing and fences its audio.
-// modem: a snap-on Hayes modem for the serial port (the core's own, through PPP to slirp).
+// modem: a Hayes modem for the serial port, snap-on on the Palms and on the dock cable on the Revo (the core's
+// own, through PPP to slirp).
 // irPhone: a mobile phone with a data modem on the infrared port (the core's IrDA peer, same PPP).
 struct DeviceCapabilities5 {
     bool network, keyboard, serial, usb, fastAudio, infrared, bluetooth; bool sound{false}; bool microphone{false};
@@ -417,12 +418,12 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
      0, 0, 416000000},
     // Psion Revo (EPOC Release 5): a Cirrus Logic Windermere (ARM710T) at 36.864 MHz, 8 MB of DRAM, 8 MB of ROM,
     // a 480x160 grey LCD with a touch panel that runs past it for the icon bar, and a keyboard. The core and
-    // runner start it from the ROM image; infrared (beaming and the IR phone) and the dock's serial port, but no
-    // frontend or sound yet.
+    // runner start it from the ROM image; infrared (beaming and the IR phone) and the dock's serial port with an
+    // external modem, but no frontend or sound yet.
     {deviceTypePsionRevo, "psion-revo", "Psion Revo", DeviceGroup5::psion, 199909,
      DeviceCohort5::epoc, DeviceSupport5::staged, DeviceDetect5::epocRom, 0, 0,
      DeviceBoard5::windermereRevo, DeviceArt::revo,
-     {false, false, true, false, false, true, false, false, false, false, false, true},
+     {false, false, true, false, false, true, false, false, false, false, true, true},
      8u << 20, 0, 8u << 20, 8u << 20, DisplayMode::mode_480x160, 1u << 12, false,
      DeviceNorLayout5::any, 0, 0, false, 0, 0,
      {false, "revo", 480, 160, 50, 0, "", "", -1, -1, -1, -1, false, false, false, "", "revo"},
