@@ -16,8 +16,6 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-# The desktop app doesn't list the Revo yet; its runner takes the control socket for tests.
-os.environ['FROND_TEST_DESKTOP_ANY'] = '1'
 CORE = Path(os.environ.get('FROND_CORE') or ROOT / 'out/frond')
 
 spec = importlib.util.spec_from_file_location('core_control', ROOT / 'tests/core-control.py')

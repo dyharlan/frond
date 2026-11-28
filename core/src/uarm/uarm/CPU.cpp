@@ -1947,7 +1947,7 @@ static bool cpuPrvCostMemory(const struct ArmCpu *cpu) {
 // Works out costMemory and costJitHint; the hint starts empty whenever it starts being kept.
 static void cpuPrvSetCostMemory(struct ArmCpu *cpu) {
     cpu->costMemory = cpuPrvCostMemory(cpu);
-    // The ARM710T has no Fast engine yet: its charges are Exact's.
+    // The ARM710T's cache charges are Exact's (the cost model on); its Fast engine counts instructions.
     const bool arm710 = cpu->model == ArmCpuModel::arm710t && cpu->ic->costOn && cpu->costMemoryAsked;
     if (arm710 && !cpu->arm710Cost) cpu->arm710Cache.reset();
     cpu->arm710Cost = arm710;
@@ -7374,7 +7374,7 @@ static void cpuPrvJitInval(void *ctx, uint32_t va, uint32_t size, bool guest) {
 // it in place and run without its Fast blocks (cpuArm920SetJit).
 static bool cpuPrvJitWanted(ArmCpuModel model) {
     if (model == ArmCpuModel::arm920t) return cpuPrvFastEngine;
-    // No Fast engine for the ARM710T yet: Fast runs it on the interpreter.
+    // The ARM710T's Fast engine is its machine's own (WindermereMachine::setFastEngine), with its block JIT.
     if (model == ArmCpuModel::arm710t) return false;
     const char *v = getenv("FROND_JIT");
     if (v && *v) return strcmp(v, "0") != 0;

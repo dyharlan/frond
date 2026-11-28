@@ -707,7 +707,7 @@ Times are guest seconds.
 | `--plp T,LOG` with `--plp-read PATH`, `--plp-clip OUT`, `--plp-paste TEXT`, `--plp-print OUT` | Plug the PC end of the PLP link into the dock at T, list the drives and C:\, read a file and ask for the machine info, every frame going to LOG. The others open the clipboard or Printer via PC channel, or write TEXT to the clipboard first. |
 | `--plp-do ACTION` | Run Frond's Psion jobs in order, each inside a checkpoint: `install:SIS`, `launch:APP`, `backup:FOLDER`, `restore:FOLDER`, `put:HOST>EPOC`, `get:EPOC>HOST` or `list:EPOCFOLDER`. A failed job loads the state from before it and drops the rest. |
 
-`test-revo-session` and `test-revo-control` are outside `make test`. They run on a Revo ROM, 1.06 (390), given as `REVO_ROM`, and skip without it. `REVO_ENGINE` is `exact` or `fast`, `REVO_EVIDENCE` a new folder for the session test's evidence, and `PLP_JOBS` the `test-plp-jobs` program, which `test-revo-control` uses to write a `.sis`. The control test sets `FROND_TEST_DESKTOP_ANY`, which lets a test drive a device's runner commands before the desktop app shows it. `EPOC_CONTACTS` adds a real Contacts.cdb and `EPOC_AGENDA` a folder of Agenda files to `test-epoc-pim`.
+`test-revo-session` and `test-revo-control` are outside `make test`. They run on a Revo ROM, 1.06 (390), given as `REVO_ROM`, and skip without it. `REVO_ENGINE` is `exact` or `fast`, `REVO_EVIDENCE` a new folder for the session test's evidence, and `PLP_JOBS` the `test-plp-jobs` program, which `test-revo-control` uses to write a `.sis`. `EPOC_CONTACTS` adds a real Contacts.cdb and `EPOC_AGENDA` a folder of Agenda files to `test-epoc-pim`.
 
 ## 68k Palms (frond-68k)
 
