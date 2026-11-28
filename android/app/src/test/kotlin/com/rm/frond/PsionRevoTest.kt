@@ -164,21 +164,68 @@ class PsionRevoTest {
     }
 
     @Test fun epocRomsAreDetectedAndKeptToTheRevo() {
+        val plus = Device.byId("psion-revo-plus")!!
+        val r618c = Device.byId("psion-revo-618c")!!
         val rom = epocRom(8L shl 20)
         assertEquals(Firmware.EpocRom.REVO, Firmware.epocRom(rom))
         assertEquals(revo, Firmware.detect(rom))
         assertNull(Firmware.check(revo, rom, null))
-        assertEquals("This is a Psion Revo ROM. Choose Psion Revo.", Firmware.check(Device.TX, rom, null))
-        assertEquals("This is a Psion Revo ROM. Choose Psion Revo.", Firmware.check(Device.byId("palm-iiix")!!, rom, null))
+        assertNull(Firmware.check(plus, rom, null))
+        val eight = "This is a Psion Revo ROM. Choose Psion Revo or Psion Revo Plus."
+        assertEquals(eight, Firmware.check(Device.TX, rom, null))
+        assertEquals(eight, Firmware.check(Device.byId("palm-iiix")!!, rom, null))
+        assertEquals(eight, Firmware.check(r618c, rom, null))
         assertEquals("The Psion Revo has no NAND. Leave the NAND image empty.", Firmware.check(revo, rom, tmp.newFile()))
         val big = epocRom(16L shl 20)
         assertEquals(Firmware.EpocRom.SIXTEEN, Firmware.epocRom(big))
-        assertNull(Firmware.detect(big))
-        assertEquals("This is a 16 MiB Psion ROM, which Frond doesn't run yet.", Firmware.check(revo, big, null))
+        assertEquals(r618c, Firmware.detect(big))
+        assertNull(Firmware.check(r618c, big, null))
+        val sixteen = "This is a Psion Revo 618c ROM. Choose Psion Revo 618c."
+        for (d in listOf(revo, plus, Device.TX)) assertEquals(sixteen, Firmware.check(d, big, null))
         for (bad in listOf(epocRom(8L shl 20, 16L shl 20), epocRom(4L shl 20), tmp.newFile().apply { writeBytes(ByteArray(8 shl 20)) })) {
             assertEquals(Firmware.EpocRom.NONE, Firmware.epocRom(bad))
             assertEquals("This file isn't a Psion Revo ROM.", Firmware.check(revo, bad, null))
         }
+        for (d in listOf(plus, r618c)) assertTrue(d.epoc && d.group == "Psion" && d.keyboardChoice && !d.infraredKeyboard)
+    }
+
+    // The Revo Plus's Model: Revo Plus (UK) or Diamond Mako (US), saved with the machine and passed to the core.
+    @Test fun revoPlusModelIsSavedAndPassed() {
+        val plus = Device.byId("psion-revo-plus")!!
+        val defaults = MachineSettings.defaults(plus)
+        assertEquals(PsionModel.REVO_PLUS, defaults.psionModel)
+        assertEquals(listOf("--psion-model", "revo-plus"), defaults.psionModelArguments(plus))
+        val mako = defaults.copy(psionModel = PsionModel.MAKO)
+        assertEquals(listOf("--psion-model", "mako"), mako.psionModelArguments(plus))
+        for (other in listOf(revo, Device.byId("psion-revo-618c")!!, Device.TX)) assertEquals(emptyList<String>(), mako.psionModelArguments(other))
+        assertEquals(PsionModel.MAKO, MachineSettings.from(mako.json()).psionModel)
+        assertFalse(defaults.json().has("psionModel"))
+        assertEquals(PsionModel.REVO_PLUS, MachineSettings.from(defaults.json()).psionModel)
+    }
+
+    // The US keyboard (the Mako and the 618c) as EPOC's EkData2 types it.
+    @Test fun usKeyboardTypesTheUsLegends() {
+        val plus = Device.byId("psion-revo-plus")!!
+        assertTrue(RevoKeys.usKeyboard(plus, PsionModel.MAKO))
+        assertFalse(RevoKeys.usKeyboard(plus, PsionModel.REVO_PLUS))
+        assertTrue(RevoKeys.usKeyboard(Device.byId("psion-revo-618c")!!, PsionModel.REVO_PLUS))
+        assertFalse(RevoKeys.usKeyboard(revo, PsionModel.MAKO))
+        "!@#$%^&*()".forEachIndexed { i, c ->
+            assertEquals("$c", key(if (i == 9) KeyEvent.KEYCODE_0 else KeyEvent.KEYCODE_1 + i, shift = true), RevoKeys.forChar(c, us = true))
+        }
+        assertEquals(key(KeyEvent.KEYCODE_2, fn = true), RevoKeys.forChar('~', us = true))
+        assertEquals(key(KeyEvent.KEYCODE_3, fn = true), RevoKeys.forChar('\\', us = true))
+        assertEquals(key(KeyEvent.KEYCODE_4, fn = true), RevoKeys.forChar('/', us = true))
+        assertEquals(key(KeyEvent.KEYCODE_APOSTROPHE), RevoKeys.forChar(':', us = true))
+        assertEquals(key(KeyEvent.KEYCODE_APOSTROPHE, shift = true), RevoKeys.forChar('"', us = true))
+        assertEquals(key(KeyEvent.KEYCODE_APOSTROPHE, fn = true), RevoKeys.forChar(';', us = true))
+        assertEquals(key(KeyEvent.KEYCODE_COMMA, shift = true), RevoKeys.forChar('?', us = true))
+        assertEquals(key(KeyEvent.KEYCODE_PERIOD, shift = true), RevoKeys.forChar('\'', us = true))
+        assertEquals(key(KeyEvent.KEYCODE_PERIOD, shift = true), RevoKeys.forChar('’', us = true))
+        assertEquals(key(KeyEvent.KEYCODE_L, fn = true), RevoKeys.forChar('|', us = true))
+        assertNull(RevoKeys.forChar('£', us = true))
+        assertNull(RevoKeys.forChar('|'))
+        assertEquals(key(KeyEvent.KEYCODE_APOSTROPHE, shift = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_SEMICOLON, KeyEvent.META_SHIFT_ON, '"'.code, us = true))
     }
 
     private class Folder(val files: MutableMap<String, ByteArray> = sortedMapOf(), val folders: MutableMap<String, Folder> = sortedMapOf(),

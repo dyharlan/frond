@@ -33,6 +33,7 @@ import com.rm.frond.BatteryInfo
 import com.rm.frond.BatteryMode
 import com.rm.frond.JogControls
 import com.rm.frond.JogLandscape
+import com.rm.frond.PsionModel
 import com.rm.frond.MachineSettings
 import com.rm.frond.MusicOutput
 import com.rm.frond.ZodiacMidiChoice
@@ -86,10 +87,13 @@ fun <T> MachineChoiceRow(
     }
 }
 
-// Size, Smooth pixels, Contrast on 68k grey LCDs, Top bar, Show keyboard on the TG50 and the Revo, Jog controls on CLIEs with
-// them and Jog in landscape on CLIEs that take the game controller.
+// Model on the Revo Plus, Size, Smooth pixels, Contrast on 68k grey LCDs, Top bar, Show keyboard on the TG50 and the Revo,
+// Jog controls on CLIEs with them and Jog in landscape on CLIEs that take the game controller.
 @Composable
 fun MachineDisplayRows(device: Device, settings: MachineSettings, listStyle: Boolean, onChange: (MachineSettings) -> Unit) {
+    if (device.id == MachineSettings.PSION_REVO_PLUS) {
+        MachineChoiceRow("Model", settings.psionModel, PsionModel.entries, { it.label }, listStyle) { onChange(settings.copy(psionModel = it)) }
+    }
     if (device.isDana()) {
         MachineChoiceRow("Keyboard", settings.danaView.keyboard, DanaKeyboard.entries, { it.label }, listStyle) {
             onChange(settings.copy(danaView = settings.danaView.copy(keyboard = it)))

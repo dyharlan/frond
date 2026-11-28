@@ -435,6 +435,7 @@ open class FrondActivity : SDLActivity() {
             arguments += listOf("--sync-folder", SyncNative.root(this).path, "--sync-machine", it.id)
         }
         arguments += listOf("--battery", battery.launchSpec())
+        arguments += machineSettings.psionModelArguments(launchDevice())
         if (launchDevice().zodiac) {
             arguments += machineSettings.musicArguments(File(machineSettings.soundFont).isFile, midiOutId)
             arguments += machineSettings.directStickArguments()
@@ -711,7 +712,7 @@ open class FrondActivity : SDLActivity() {
         }
         // A phone key the Revo has no key for types its character on the Revo's keyboard instead.
         if (launchDevice().epoc && !leaving && !ControllerMap.fromController(event)) {
-            RevoKeys.hardwareKey(event.keyCode, event.metaState, event.unicodeChar)?.let { key ->
+            RevoKeys.hardwareKey(event.keyCode, event.metaState, event.unicodeChar, RevoKeys.usKeyboard(launchDevice(), machineSettings.psionModel))?.let { key ->
                 if (event.action == android.view.KeyEvent.ACTION_DOWN) PalmKeyboard.press(key, RevoKeys.heldModifiers(event.metaState))
                 return true
             }
@@ -1070,7 +1071,8 @@ open class FrondActivity : SDLActivity() {
     private fun addKeyboard() {
         val layout = SDLActivity.getContentView() as? RelativeLayout ?: return
         if (!launchDevice().isDana()) {
-            val input = if (launchDevice().epoc) PalmKeyboard(this, RevoKeys::forText) else PalmKeyboard(this)
+            val us = RevoKeys.usKeyboard(launchDevice(), machineSettings.psionModel)
+            val input = if (launchDevice().epoc) PalmKeyboard(this) { RevoKeys.forText(it, us) } else PalmKeyboard(this)
             layout.addView(input, RelativeLayout.LayoutParams(1, 1))
             keyboard = input
         }

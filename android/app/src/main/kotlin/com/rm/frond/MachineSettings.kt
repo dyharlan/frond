@@ -25,6 +25,13 @@ enum class JogLandscape(val label: String, val arg: String) {
     OVER("Over screen", "over"),
 }
 
+// Psion Revo Plus model; arg is the saved name and the core's --psion-model value. The Diamond Mako is a Revo Plus
+// with the US locale in its EEPROM.
+enum class PsionModel(val label: String, val arg: String) {
+    REVO_PLUS("Revo Plus", "revo-plus"),
+    MAKO("Diamond Mako", "mako"),
+}
+
 // CPU engine; arg is the saved name and the core's --engine value. Fast falls back to Exact
 // where the core has no JIT.
 enum class Engine(val label: String, val arg: String) {
@@ -133,6 +140,8 @@ data class MachineSettings(
     val usbPort: String = UsbPort.OFF,
     // Dana Wireless: the built-in Wi-Fi module's radio (applied at every start).
     val wifiModule: Boolean = true,
+    // Psion Revo Plus: the model, applied at every start (EPOC reads the locale at its next reset).
+    val psionModel: PsionModel = PsionModel.REVO_PLUS,
     // The guest motor drives the controller's or the phone's vibrator.
     val rumble: Boolean = true,
     // Zodiac in Fast: the ROM takes each stick sample as it is (the core's --direct-stick).
@@ -171,6 +180,7 @@ data class MachineSettings(
         if (soundFont.isNotEmpty()) it.put("soundFont", soundFont)
         if (midiDevice.isNotEmpty()) it.put("midiDevice", midiDevice)
         if (recordKey != RecordKey.NONE) it.put("recordKey", recordKey.arg)
+        if (psionModel != PsionModel.REVO_PLUS) it.put("psionModel", psionModel.arg)
         irSync?.let { on -> it.put("irSync", on) } }
 
     fun applyTo(settings: Settings) = settings.copy(size = size, smoothing = smoothing, sound = sound)
@@ -194,6 +204,10 @@ data class MachineSettings(
         } else if (engine == Engine.FAST) addAll(listOf("--engine", engine.arg))
         if (speed != CpuSpeed.ORIGINAL) addAll(listOf("--speed", CpuSpeed.forCore(speed, m68k).arg))
     }
+
+    // The Revo Plus's model for the core.
+    fun psionModelArguments(device: Device): List<String> =
+        if (device.id == PSION_REVO_PLUS) listOf("--psion-model", psionModel.arg) else emptyList()
 
     // The Zodiac's Direct stick for the core, used only with the Fast engine.
     fun directStickArguments(): List<String> =
@@ -251,6 +265,7 @@ data class MachineSettings(
     companion object {
         const val DEFAULT_CONTRAST = 50
         const val DEFAULT_BATTERY_LEVEL = 100
+        const val PSION_REVO_PLUS = "psion-revo-plus"
 
         // A new machine's settings for a device.
         fun defaults(device: Device) = MachineSettings(engine = device.defaultEngine)
@@ -297,6 +312,7 @@ data class MachineSettings(
                 midiDevice = json.optString("midiDevice", ""),
                 recordKey = RecordKey.byArg(json.optString("recordKey")),
                 irSync = if (json.has("irSync")) json.optBoolean("irSync") else fallback.irSync,
+                psionModel = PsionModel.entries.firstOrNull { it.arg == json.optString("psionModel") } ?: fallback.psionModel,
             )
         }
     }

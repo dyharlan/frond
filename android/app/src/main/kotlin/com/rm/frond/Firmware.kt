@@ -178,8 +178,8 @@ object Firmware {
 
     fun detect(nor: File): Device? {
         when (try { epocRom(nor) } catch (e: IOException) { return null }) {
-            EpocRom.REVO -> return Device.entries.firstOrNull { it.epoc && it.norSize == nor.length() }
-            EpocRom.SIXTEEN -> return null
+            EpocRom.REVO -> return Device.byId(EPOC_REVO)
+            EpocRom.SIXTEEN -> return Device.byId(EPOC_618C)
             EpocRom.NONE -> {}
         }
         val info = try { inspect(nor) } catch (e: IOException) { return null }
@@ -191,9 +191,17 @@ object Firmware {
     const val NOT_DETECTED = "Frond can't tell which device this firmware is for. Choose the device."
 
     // A Psion Revo family ROM image, read like common/device_profile5.h's deviceProfileEpocRom5: the reset and
-    // undefined branches at 0, the ROM base 0x50000000 at 0x8c and the image size at 0x90. Frond runs the 8 MiB
-    // images; the 16 MiB ones (the 618c) not yet.
+    // undefined branches at 0, the ROM base 0x50000000 at 0x8c and the image size at 0x90. The 8 MiB images run
+    // on the Revo and Revo Plus (detected as the Revo), the 16 MiB ones on the 618c.
     enum class EpocRom { NONE, REVO, SIXTEEN }
+    private const val EPOC_REVO = "psion-revo"
+    private const val EPOC_PLUS = "psion-revo-plus"
+    private const val EPOC_618C = "psion-revo-618c"
+    fun takesEpocRom(device: Device, rom: EpocRom): Boolean = when (rom) {
+        EpocRom.REVO -> device.id == EPOC_REVO || device.id == EPOC_PLUS
+        EpocRom.SIXTEEN -> device.id == EPOC_618C
+        EpocRom.NONE -> false
+    }
 
     fun epocRom(rom: File): EpocRom = RandomAccessFile(rom, "r").use { file ->
         epocRom(file.length()) { at, count ->
@@ -209,15 +217,19 @@ object Firmware {
         return if (size == 8L shl 20) EpocRom.REVO else EpocRom.SIXTEEN
     }
 
-    private const val EPOC_SIXTEEN = "This is a 16 MiB Psion ROM, which Frond doesn't run yet."
+    // Which device to choose for an EPOC ROM another device was picked for, as the desktop says it.
+    private fun epocChoice(rom: EpocRom): String =
+        if (rom == EpocRom.SIXTEEN) "This is a Psion Revo 618c ROM. Choose Psion Revo 618c."
+        else "This is a Psion Revo ROM. Choose Psion Revo or Psion Revo Plus."
 
     private fun checkEpoc(device: Device, rom: File, nand: File?): String? {
         if (!rom.canRead()) return "Couldn't read the ROM image."
-        return when (try { epocRom(rom) } catch (e: IOException) { return "Couldn't read the ROM image." }) {
-            EpocRom.NONE -> "This file isn't a ${device.label} ROM."
-            EpocRom.SIXTEEN -> EPOC_SIXTEEN
-            EpocRom.REVO -> if (rom.length() != device.norSize) "The ${device.label} ROM image must be ${mib(device.norSize)}."
-                else if (nand != null) "The ${device.label} has no NAND. Leave the NAND image empty." else null
+        val kind = try { epocRom(rom) } catch (e: IOException) { return "Couldn't read the ROM image." }
+        return when {
+            kind == EpocRom.NONE -> "This file isn't a ${device.label} ROM."
+            !takesEpocRom(device, kind) -> epocChoice(kind)
+            nand != null -> "The ${device.label} has no NAND. Leave the NAND image empty."
+            else -> null
         }
     }
     const val RX1950_SWAPPED = "That's the OS image. Choose CEBL.nbf as the NOR image for the HP iPAQ rx1950."
@@ -428,8 +440,7 @@ object Firmware {
     fun check(device: Device, nor: File, nand: File?, anyFirmware: Boolean = false): String? {
         if (device.epoc) return checkEpoc(device, nor, nand)
         val epoc = try { epocRom(nor) } catch (e: IOException) { EpocRom.NONE }
-        if (epoc == EpocRom.SIXTEEN) return EPOC_SIXTEEN
-        if (epoc == EpocRom.REVO) Device.entries.firstOrNull { it.epoc }?.let { return "This is a ${it.label} ROM. Choose ${it.label}." }
+        if (epoc != EpocRom.NONE) return epocChoice(epoc)
         if (device.runs68k) return checkRom68k(device, nor, nand)
         if (!nor.canRead()) return "Couldn't read the NOR image."
         if (device.rx1950) return checkRx1950(nor, nand, anyFirmware = anyFirmware)
