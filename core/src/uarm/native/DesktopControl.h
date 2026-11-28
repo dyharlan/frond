@@ -678,8 +678,8 @@ class DesktopControl {
                 return true;
             }
         };
-        auto run = [&](frondNative::PsionJob work, bool checkpoint) {
-            auto r = frondNative::runPsionJob(revo, work, checkpoint, cancelled);
+        auto run = [&](frondNative::PsionJob work, bool checkpoint, uint64_t bytes = 0) {
+            auto r = frondNative::runPsionJob(revo, work, checkpoint, cancelled, bytes);
             revo.SetFramebufferDirty();
             return Reply{r.ok, r.code, r.message};
         };
@@ -701,7 +701,7 @@ class DesktopControl {
             const std::string name = std::filesystem::u8path(path).filename().u8string();
             return run([sis, name](Remote& remote, std::function<void(JobResult)> done) {
                 frondPlp::InstallSis(remote, sis, frondPlp::Utf8ToLatin1(name), 'C', std::move(done));
-            }, true);
+            }, true, sis.size());
         }
         if (command == "launch-app") {
             if (path.empty() || path.size() > 255) return {false, "argument", "Enter an EPOC program name or path."};
@@ -772,7 +772,7 @@ class DesktopControl {
             if (!readHost(other, contents, 16u << 20)) return {false, "size", "Choose a readable host file up to 16 MB."};
             r = run([contents, epoc, status](Remote& remote, std::function<void(JobResult)> done) {
                 remote.Write(epoc, contents, [done, status](int32_t s) { done(status(s, "")); });
-            }, true);
+            }, true, contents.size());
         } else if (command == "psion-mkdir") {
             r = run([epoc, status](Remote& remote, std::function<void(JobResult)> done) {
                 remote.MakeDir(epoc + "\\", [done, status](int32_t s) { done(status(s, "")); });

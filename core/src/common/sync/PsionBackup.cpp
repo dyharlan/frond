@@ -77,6 +77,13 @@ void HostRemote::Stop(const std::string& id, Done done) {
     host.rpcs.Stop(id, std::move(done));
 }
 
+uint64_t JobLimitNs(uint64_t bytes) {
+    constexpr uint64_t baseNs = 600000000000ull, mostBytes = 32ull << 20;
+    // 4 x 1e9 / 11520 ns a byte.
+    constexpr uint64_t perByteNs = 4000000000ull / 11520;
+    return baseNs + std::min(bytes, mostBytes) * perByteNs;
+}
+
 // ---- Text ----
 
 std::string ErrorText(int32_t status) {
@@ -173,20 +180,28 @@ std::string Leaf(const std::string& path) {
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
-// A host path for an EPOC path below the drive's root ("System\\Data\\x").
-fs::path HostPath(const fs::path& root, const std::string& below) {
-    fs::path out = root;
-    std::string part;
-    for (char c : below) {
-        if (c == '\\') {
-            if (!part.empty()) out /= fs::u8path(Latin1ToUtf8(part));
-            part.clear();
-        } else {
-            part += c;
-        }
+// One EPOC name as a host name, or false for one that could leave the folder or isn't a plain name there
+// (empty, . or .., a / or NUL, a drive or root).
+bool HostName(const std::string& name, fs::path& out) {
+    if (name.empty() || name == "." || name == ".." || name.find_first_of(std::string("/\\:\0", 4)) != std::string::npos)
+        return false;
+    out = fs::u8path(Latin1ToUtf8(name));
+    return !out.is_absolute() && !out.has_root_path() && out.has_filename() && out.filename() == out;
+}
+
+// A host path for an EPOC path below the drive's root ("System\\Data\\x"). False when a part isn't a safe
+// host name (HostName), so nothing outside root is touched.
+bool HostPath(const fs::path& root, const std::string& below, fs::path& out) {
+    out = root;
+    size_t start = 0;
+    for (;;) {
+        const auto end = below.find('\\', start);
+        fs::path part;
+        if (!HostName(below.substr(start, end == std::string::npos ? std::string::npos : end - start), part)) return false;
+        out /= part;
+        if (end == std::string::npos) return true;
+        start = end + 1;
     }
-    if (!part.empty()) out /= fs::u8path(Latin1ToUtf8(part));
-    return out;
 }
 
 // Runs steps one after another; each calls next() when done or fail(status, text) to stop.
@@ -229,7 +244,11 @@ void InstallOne(std::shared_ptr<InstallState> state, std::shared_ptr<Bytes> data
     auto steps = std::make_shared<Steps>();
     steps->done = std::move(done);
     for (const SisFile& f : sis->files) {
+        // A null record only names a file the program makes later; it has no data to copy.
+        if (f.type == SisFile::null) continue;
         const std::string to = Sis::Destination(f, state->drive);
+        if (uint64_t(f.offset) + f.length > data->size())
+            return steps->Fail(-1, sisName + ": " + f.source + " is missing from the .sis.");
         Bytes body(data->begin() + f.offset, data->begin() + f.offset + f.length);
         switch (f.type) {
             case SisFile::text: {
@@ -237,7 +256,6 @@ void InstallOne(std::shared_ptr<InstallState> state, std::shared_ptr<Bytes> data
                 state->texts.push_back(Latin1ToUtf8(t));
                 break;
             }
-            case SisFile::null: break;
             case SisFile::component: {
                 if (state->depth >= 4) return steps->Fail(-1, sisName + ": embedded .sis files go too deep.");
                 auto inner = std::make_shared<Bytes>(std::move(body));
@@ -368,21 +386,42 @@ void LaunchApp(Remote& remote, const std::string& app, std::function<void(JobRes
 }
 
 namespace {
+// Writes into a partial folder inside the chosen one and moves backup.txt and the drive's folder up on success,
+// so a backup that fails, times out or is dropped leaves the chosen folder as empty as it was.
 struct Backup : std::enable_shared_from_this<Backup> {
     Remote& remote;
     std::string top;  // "C:\\"
-    fs::path files;
+    fs::path root, partial, files;
     std::ofstream manifest;
     std::deque<std::string> folders{""};  // below the root, each ending in a backslash ("" is the root)
     std::deque<std::pair<std::string, DirEntry>> pending;
-    std::vector<std::string> skipped;
+    std::vector<std::string> skipped, refused;
     uint64_t count{0}, bytes{0};
+    bool finished{false};
     std::function<void(JobResult)> done;
     Backup(Remote& remote) : remote(remote) {}
+    ~Backup() {
+        if (finished) return;
+        manifest.close();
+        std::error_code ec;
+        fs::remove_all(partial, ec);
+    }
 
     void Finish(JobResult r) {
+        if (finished) return;
+        finished = true;
         manifest.close();
         if (r.ok() && !manifest) r = {-1, "Couldn't finish backup.txt."};
+        std::error_code ec;
+        if (r.ok()) {
+            fs::rename(partial / "backup.txt", root / "backup.txt", ec);
+            if (!ec) fs::rename(files, root / files.filename(), ec);
+            if (ec) {
+                fs::remove(root / "backup.txt", ec);
+                r = {-1, "Couldn't finish the backup folder " + root.u8string() + "."};
+            }
+        }
+        fs::remove_all(partial, ec);
         auto d = std::move(done);
         if (d) d(std::move(r));
     }
@@ -406,6 +445,10 @@ struct Backup : std::enable_shared_from_this<Backup> {
             message += " Skipped, in use on the Psion:";
             for (const auto& s : skipped) message += "\n" + s;
         }
+        if (!refused.empty()) {
+            message += " Skipped, names the host can't use safely:";
+            for (const auto& s : refused) message += "\n" + s;
+        }
         Finish({errNone, message});
     }
     void Store(const std::string& below, const DirEntry& entry, int32_t s, const Bytes& data) {
@@ -414,7 +457,11 @@ struct Backup : std::enable_shared_from_this<Backup> {
             return Step();
         }
         if (s != errNone) return Finish({s, Latin1ToUtf8(below) + ": " + ErrorText(s)});
-        const fs::path out = HostPath(files, below);
+        fs::path out;
+        if (!HostPath(files, below, out)) {
+            refused.push_back(Latin1ToUtf8(below));
+            return Step();
+        }
         std::ofstream f(out, std::ios::binary);
         f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
         f.close();
@@ -432,9 +479,15 @@ struct Backup : std::enable_shared_from_this<Backup> {
             return Finish({s, (below.empty() ? std::string("The drive") : Latin1ToUtf8(below)) + ": " + ErrorText(s)});
         for (const auto& e : entries) {
             const std::string path = below + e.name;
+            fs::path host;
+            if (!HostPath(files, path, host)) {
+                refused.push_back(Latin1ToUtf8(path));
+                continue;
+            }
             if (e.attributes & Rfsv32::directory) {
                 std::error_code ec;
-                fs::create_directories(HostPath(files, path), ec);
+                fs::create_directories(host, ec);
+                if (ec) return Finish({-1, "Couldn't make " + host.u8string() + "."});
                 char line[64];
                 std::snprintf(line, sizeof line, "d\t%x\t%llu\t", unsigned(e.attributes),
                               static_cast<unsigned long long>(e.modified));
@@ -553,7 +606,12 @@ void WithProgramsClosed(Remote& remote, char drive, std::function<void(std::func
     c->Start();
 }
 
+namespace {
+bool DriveLetter(char drive) { return drive >= 'A' && drive <= 'Z'; }
+}  // namespace
+
 void BackupDrive(Remote& remote, char drive, const std::string& folder, std::function<void(JobResult)> done) {
+    if (!DriveLetter(drive)) return done({-1, "That isn't a Psion drive."});
     WithProgramsClosed(remote, drive, [&remote, drive, folder](std::function<void(JobResult)> finished) {
         BackupDriveOpen(remote, drive, folder, std::move(finished));
     }, std::move(done));
@@ -564,7 +622,7 @@ void RestoreDrive(Remote& remote, const std::string& folder, std::function<void(
     std::string header;
     std::getline(manifest, header);
     // Not a backup: RestoreDriveOpen says so, with nothing closed.
-    if (header.rfind("frond-psion-backup 1 ", 0) != 0 || header.size() != 22)
+    if (header.rfind("frond-psion-backup 1 ", 0) != 0 || header.size() != 22 || !DriveLetter(header[21]))
         return RestoreDriveOpen(remote, folder, std::move(done));
     const char drive = header[21];
     WithProgramsClosed(remote, drive, [&remote, folder](std::function<void(JobResult)> finished) {
@@ -573,6 +631,7 @@ void RestoreDrive(Remote& remote, const std::string& folder, std::function<void(
 }
 
 void BackupDriveOpen(Remote& remote, char drive, const std::string& folder, std::function<void(JobResult)> done) {
+    if (!DriveLetter(drive)) return done({-1, "That isn't a Psion drive."});
     const fs::path root = fs::u8path(folder);
     std::error_code ec;
     fs::create_directories(root, ec);
@@ -580,10 +639,12 @@ void BackupDriveOpen(Remote& remote, char drive, const std::string& folder, std:
     if (!fs::is_empty(root, ec) || ec) return done({-1, "Choose an empty folder for the backup."});
     auto b = std::make_shared<Backup>(remote);
     b->top = std::string(1, drive) + ":\\";
-    b->files = root / std::string(1, drive);
+    b->root = root;
+    b->partial = root / ".frond-partial";
+    b->files = b->partial / std::string(1, drive);
     b->done = std::move(done);
-    b->manifest.open(root / "backup.txt", std::ios::binary);
     fs::create_directories(b->files, ec);
+    if (!ec) b->manifest.open(b->partial / "backup.txt", std::ios::binary);
     if (!b->manifest || ec) return b->Finish({-1, "Couldn't write the backup folder " + folder + "."});
     b->manifest << "frond-psion-backup 1 " << drive << "\n";
     b->Step();
@@ -618,11 +679,25 @@ void RestoreDriveOpen(Remote& remote, const std::string& folder, std::function<v
         item.folder = type == "d";
         items.push_back(std::move(item));
     }
+    const std::string top = std::string(1, drive) + ":\\";
+    const fs::path files = root / std::string(1, drive);
+    // A name that could reach outside the backup folder (or outside the drive's root on the Psion) is skipped.
+    auto refused = std::make_shared<std::vector<std::string>>();
+    std::vector<std::pair<Item, fs::path>> safe;
+    for (auto& item : items) {
+        fs::path host;
+        if (HostPath(files, item.path, host)) safe.push_back({std::move(item), std::move(host)});
+        else refused->push_back(Latin1ToUtf8(item.path));
+    }
+    items.clear();
+    std::vector<fs::path> hostPaths;
+    for (auto& [item, host] : safe) {
+        items.push_back(std::move(item));
+        hostPaths.push_back(std::move(host));
+    }
     auto steps = std::make_shared<Steps>();
     auto skipped = std::make_shared<std::vector<std::string>>();
     auto count = std::make_shared<uint64_t>(0);
-    const std::string top = std::string(1, drive) + ":\\";
-    const fs::path files = root / std::string(1, drive);
     constexpr uint32_t settable = Rfsv32::readOnly | Rfsv32::hidden | Rfsv32::system | Rfsv32::archive;
     // Folders first, then files, then the folders' attributes and times (writing files changes them).
     for (const auto& item : items) {
@@ -635,30 +710,42 @@ void RestoreDriveOpen(Remote& remote, const std::string& folder, std::function<v
             });
         });
     }
-    for (const auto& item : items) {
-        if (item.folder) continue;
-        const std::string at = top + item.path;
-        const fs::path from = HostPath(files, item.path);
-        const Item it = item;
+    for (size_t i = 0; i < items.size(); i++) {
+        if (items[i].folder) continue;
+        const std::string at = top + items[i].path;
+        const fs::path from = hostPaths[i];
+        const Item it = items[i];
         steps->queue.push_back([&remote, steps, at, from, skipped, it, count] {
             std::ifstream in(from, std::ios::binary);
-            Bytes data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            auto data = std::make_shared<Bytes>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             if (!in.good() && !in.eof()) return steps->Fail(-1, "Couldn't read " + from.u8string() + ".");
-            // A read-only file there would refuse the write.
-            remote.SetAttributes(at, 0, Rfsv32::readOnly, [&remote, steps, at, data, skipped, it, count](int32_t) {
-                remote.Write(at, data, [&remote, steps, at, skipped, it, count](int32_t s) {
-                    if (s == errInUse) {
-                        skipped->push_back(Latin1ToUtf8(it.path));
-                        return steps->Next();
-                    }
-                    if (s != errNone) return steps->Fail(s, Latin1ToUtf8(at) + ": " + ErrorText(s));
-                    ++*count;
-                    // A file the system opens again straight after the write (System.ini) keeps its new time
-                    // and attributes from the write; that's not a failure.
-                    remote.SetModified(at, it.modified, [&remote, steps, at, it](int32_t s2) {
-                        if (s2 != errNone && s2 != errInUse) return steps->Fail(s2, Latin1ToUtf8(at) + ": " + ErrorText(s2));
-                        remote.SetAttributes(at, it.attributes & settable, ~it.attributes & settable, [steps, at](int32_t s3) {
-                            if (s3 != errNone && s3 != errInUse) return steps->Fail(s3, Latin1ToUtf8(at) + ": " + ErrorText(s3));
+            // A file the system opens again straight after the write (System.ini) keeps its new time and
+            // attributes from the write; that's not a failure.
+            auto written = [&remote, steps, at, it, count] {
+                ++*count;
+                remote.SetModified(at, it.modified, [&remote, steps, at, it](int32_t s2) {
+                    if (s2 != errNone && s2 != errInUse) return steps->Fail(s2, Latin1ToUtf8(at) + ": " + ErrorText(s2));
+                    remote.SetAttributes(at, it.attributes & settable, ~it.attributes & settable, [steps, at](int32_t s3) {
+                        if (s3 != errNone && s3 != errInUse) return steps->Fail(s3, Latin1ToUtf8(at) + ": " + ErrorText(s3));
+                        steps->Next();
+                    });
+                });
+            };
+            remote.Write(at, *data, [&remote, steps, at, data, skipped, it, written](int32_t s) {
+                if (s == errNone) return written();
+                if (s == errInUse) {
+                    skipped->push_back(Latin1ToUtf8(it.path));
+                    return steps->Next();
+                }
+                if (s != -21) return steps->Fail(s, Latin1ToUtf8(at) + ": " + ErrorText(s));
+                // Read-only there: clear the bit and write again, and set it back if the file still won't take it.
+                remote.SetAttributes(at, 0, Rfsv32::readOnly, [&remote, steps, at, data, skipped, it, written, s](int32_t c) {
+                    if (c != errNone) return steps->Fail(s, Latin1ToUtf8(at) + ": " + ErrorText(s));
+                    remote.Write(at, *data, [&remote, steps, at, skipped, it, written](int32_t s2) {
+                        if (s2 == errNone) return written();
+                        remote.SetAttributes(at, Rfsv32::readOnly, 0, [steps, at, skipped, it, s2](int32_t) {
+                            if (s2 != errInUse) return steps->Fail(s2, Latin1ToUtf8(at) + ": " + ErrorText(s2));
+                            skipped->push_back(Latin1ToUtf8(it.path));
                             steps->Next();
                         });
                     });
@@ -676,12 +763,16 @@ void RestoreDriveOpen(Remote& remote, const std::string& folder, std::function<v
             });
         });
     }
-    steps->done = [done, skipped, count](JobResult r) {
+    steps->done = [done, skipped, refused, count](JobResult r) {
         if (!r.ok()) return done(r);
         std::string message = "Restored " + std::to_string(*count) + (*count == 1 ? " file." : " files.");
         if (!skipped->empty()) {
             message += " Skipped, in use on the Psion:";
             for (const auto& s : *skipped) message += "\n" + s;
+        }
+        if (!refused->empty()) {
+            message += " Skipped, names that aren't safe to use:";
+            for (const auto& s : *refused) message += "\n" + s;
         }
         done({errNone, message});
     };

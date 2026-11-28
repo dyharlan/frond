@@ -104,11 +104,16 @@ bool Sis::Parse(const std::vector<uint8_t>& data, std::string& error, uint16_t p
         error = "This .sis is cut short or damaged.";
         return false;
     }
-    for (const auto& f : files)
-        if (f.type != SisFile::null && uint64_t(f.offset) + f.length > data.size()) {
-            error = "This .sis is cut short: " + f.source + " is missing.";
-            return false;
+    for (auto& f : files) {
+        if (uint64_t(f.offset) + f.length <= data.size()) continue;
+        // A null record only names a file; its length and pointer aren't used, so a bad pair is dropped.
+        if (f.type == SisFile::null) {
+            f.length = f.offset = 0;
+            continue;
         }
+        error = "This .sis is cut short: " + f.source + " is missing.";
+        return false;
+    }
     return true;
 }
 
@@ -120,28 +125,35 @@ std::string Sis::Destination(const SisFile& file, char drive) {
 
 std::vector<uint8_t> Sis::Residual(const std::vector<uint8_t>& data, char drive, uint16_t installed) const {
     // The data must sit after everything else, as makesis lays it out: then it's cut off and each file's
-    // pointer points at the end, as in the ROM's own.
+    // pointer points at the end, as in the ROM's own. Null records carry no data and don't count.
     Reader r{data};
     uint32_t start = uint32_t(data.size());
     for (const auto& f : files)
-        if (f.length) start = std::min(start, f.offset);
-    std::vector<uint8_t> out(data.begin(), data.begin() + start);
+        if (f.type != SisFile::null && f.length) start = std::min(start, f.offset);
+    if (start < headerSize || start > data.size()) return {};
     const uint16_t fileCount = r.U16(20);
-    const uint32_t filesAt = r.U32(52);
-    size_t at = filesAt;
+    const uint32_t languagesAt = r.U32(48), filesAt = r.U32(52), nameAt = r.U32(64);
+    auto below = [start](uint64_t at, uint64_t length) { return at + length <= start; };
+    if (!r.ok || filesAt < headerSize || !below(languagesAt, 2 * uint64_t(languages)) ||
+        !below(nameAt, 8 * uint64_t(languages)))
+        return {};
+    std::vector<uint8_t> out(data.begin(), data.begin() + start);
+    uint64_t at = filesAt;
     for (uint16_t i = 0; i < fileCount; i++) {
-        const uint32_t record = r.U32(at);
+        if (!below(at, 4)) return {};
+        const uint32_t record = r.U32(size_t(at));
+        const uint64_t size = record == 0 ? 36 : record == 1 ? 28 + 8 * uint64_t(languages) : 0;
+        // Every record and its names must sit before the data, or the cut would leave them dangling.
+        if (!size || !below(at, size) || !below(r.U32(size_t(at + 16)), r.U32(size_t(at + 12))) ||
+            !below(r.U32(size_t(at + 24)), r.U32(size_t(at + 20))))
+            return {};
         if (record == 0) {
-            if (uint64_t(r.U32(at + 16)) + r.U32(at + 12) > start || uint64_t(r.U32(at + 24)) + r.U32(at + 20) > start)
-                return {};
-            Put32(out, at + 32, start);
-            at += 36;
+            Put32(out, size_t(at + 32), start);
         } else {
-            for (uint16_t l = 0; l < languages; l++) Put32(out, at + 28 + 4 * (languages + l), start);
-            at += 28 + 8 * size_t(languages);
+            for (uint16_t l = 0; l < languages; l++) Put32(out, size_t(at + 28 + 4 * (languages + l)), start);
         }
+        at += size;
     }
-    if (at > start || filesAt >= start) return {};
     out[24] = uint8_t(LanguageCode());
     out[25] = uint8_t(LanguageCode() >> 8);
     out[26] = uint8_t(installed);

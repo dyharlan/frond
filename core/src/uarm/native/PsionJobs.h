@@ -54,9 +54,10 @@ inline bool psionPath(const std::string& path, char drive, std::string& out, boo
 }
 
 // Runs job with the link on soc's dock port. checkpoint: a failure loads the state from before the job.
-// cancelled is asked between slices. limitNs is guest time for the whole job.
+// cancelled is asked between slices. The job's guest time limit grows with the bytes it moves over the link
+// (frondPlp::JobLimitNs), starting from expectedBytes.
 inline PsionJobReply runPsionJob(SocRevo& soc, const PsionJob& job, bool checkpoint, const std::function<bool()>& cancelled,
-                                 uint64_t limitNs = 600000000000ull) {
+                                 uint64_t expectedBytes = 0) {
     HostUartPort* port = soc.SerialHostPort();
     if (!port) return {false, "unsupported", "This device has no dock port."};
     std::vector<uint8_t> saved;
@@ -75,10 +76,20 @@ inline PsionJobReply runPsionJob(SocRevo& soc, const PsionJob& job, bool checkpo
     struct Context {
         frondPlp::Host* host;
         bool* detached;
-    } context{host.get(), &detached};
+        uint64_t moved;
+    } context{host.get(), &detached, 0};
     const bool attached = port->Attach(
-        [](void* c) { return frondPlp::Host::ReadByte(static_cast<Context*>(c)->host); },
-        [](uint_fast16_t byte, void* c) { frondPlp::Host::WriteByte(byte, static_cast<Context*>(c)->host); },
+        [](void* c) {
+            auto* context = static_cast<Context*>(c);
+            const uint_fast16_t byte = frondPlp::Host::ReadByte(context->host);
+            if (byte < 0x100) context->moved++;
+            return byte;
+        },
+        [](uint_fast16_t byte, void* c) {
+            auto* context = static_cast<Context*>(c);
+            context->moved++;
+            frondPlp::Host::WriteByte(byte, context->host);
+        },
         [](void* c) { return frondPlp::Host::HasBytes(static_cast<Context*>(c)->host); },
         [](void* c) { *static_cast<Context*>(c)->detached = true; }, &context);
     if (!attached) return {false, "busy", "The dock port can't take the link just now."};
@@ -120,7 +131,7 @@ inline PsionJobReply runPsionJob(SocRevo& soc, const PsionJob& job, bool checkpo
                      "The Psion didn't answer on the dock port. Turn Remote link on in its Control panel (Cable, 115200)."};
             break;
         }
-        if (now >= limitNs) {
+        if (now >= frondPlp::JobLimitNs(std::max(expectedBytes, context.moved))) {
             reply = {false, "timeout", "The Psion stopped answering during the job."};
             break;
         }
@@ -128,8 +139,9 @@ inline PsionJobReply runPsionJob(SocRevo& soc, const PsionJob& job, bool checkpo
         host->Service();
     }
     if (!detached) port->Detach();
-    remote.reset();
+    // The host first: its pending callbacks (the job's state) go while the remote they were made with is still there.
     host.reset();
+    remote.reset();
     if (!reply.ok && checkpoint) {
         if (soc.Load(saved.size(), saved.data()))
             reply.message += (!reply.message.empty() && reply.message.back() == '.' ? " " : ". ") +

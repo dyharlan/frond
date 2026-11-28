@@ -119,6 +119,8 @@ struct FakePsion final : Remote {
     std::vector<Program> running;
     std::vector<std::string> stops;
     uint64_t clock = 63000000000000000ull;
+    int32_t readError{0};   // answered for every read when set
+    bool dropReads{false};  // reads never answered, as when the link goes
 
     static std::string Key(std::string p) {
         for (auto& c : p) c = char(std::toupper(uint8_t(c)));
@@ -151,6 +153,8 @@ struct FakePsion final : Remote {
         done(errNone, out);
     }
     void Read(const std::string& path, std::function<void(int32_t, Bytes)> done) override {
+        if (dropReads) return;
+        if (readError) return done(readError, {});
         auto it = nodes.find(Key(path));
         if (it == nodes.end() || it->second.folder) return done(errNotFound, {});
         if (inUse.count(Key(path))) return done(errInUse, {});
@@ -335,6 +339,155 @@ void TestBackupRestore(const fs::path& work) {
     assert(!result.ok() && result.message.find("isn't a Frond backup") != std::string::npos);
 }
 
+uint32_t Get32(const Bytes& b, size_t at) {
+    return uint32_t(b[at] | b[at + 1] << 8 | b[at + 2] << 16 | uint32_t(b[at + 3]) << 24);
+}
+
+// Residuals for .sis files whose data offsets point into the header or the records: nothing is written past
+// the cut, the result is empty and the install still goes.
+void TestSisBadOffsets() {
+    const Bytes sis = TestSis();
+    Sis s;
+    std::string error;
+    for (uint32_t offset : {0u, 20u, 0x44u, 0x46u + 10u}) {
+        Bytes bad = sis;
+        SisBuilder::Put32(bad, 0x46 + 36 * 1 + 32, offset);
+        assert(s.Parse(bad, error));
+        assert(s.Residual(bad, 'C', 4).empty());
+    }
+    // A record past the end of the file list (more files than records) is refused, not read.
+    Bytes many = sis;
+    SisBuilder::Put16(many, 20, 0xffff);
+    assert(!s.Parse(many, error));
+    // A null record pointing past the end: Parse keeps it without data, Residual and the install skip it.
+    SisBuilder b;
+    b.name = "Null";
+    b.files.push_back({SisFile::standard, 0, "a.txt", "!:\\Documents\\a.txt", Of("a")});
+    b.files.push_back({SisFile::null, 0, "", "!:\\Documents\\later.dat", Of("xyz")});
+    Bytes withNull = b.Build();
+    SisBuilder::Put32(withNull, 0x46 + 36 + 28, 0x7fffffff);
+    SisBuilder::Put32(withNull, 0x46 + 36 + 32, 0xfffffff0);
+    assert(s.Parse(withNull, error) && s.files[1].length == 0 && s.files[1].offset == 0);
+    const Bytes r = s.Residual(withNull, 'C', 2);
+    assert(!r.empty() && Get32(r, 0x46 + 32) == r.size());
+    FakePsion psion;
+    JobResult result{-99, ""};
+    InstallSis(psion, withNull, "Null.sis", 'C', [&](JobResult rr) { result = rr; });
+    assert(result.ok() && result.message.find("Null installed, 1 file.") == 0);
+    assert(!psion.File("C:\\Documents\\later.dat"));
+}
+
+// Names from the Psion or backup.txt that would leave the backup folder are skipped and reported.
+void TestUnsafeNames(const fs::path& work) {
+    FakePsion psion;
+    psion.MakeDir("C:\\Documents\\", [](int32_t) {});
+    psion.Write("C:\\Documents\\ok", Of("ok"), [](int32_t) {});
+    psion.nodes[FakePsion::Key("C:\\..\\")] = {true, {}, 0, 1};
+    psion.names[FakePsion::Key("C:\\..\\")] = "C:\\..\\";
+    psion.nodes[FakePsion::Key("C:\\Documents\\a/b")] = {false, Of("slash"), 0, 1};
+    psion.names[FakePsion::Key("C:\\Documents\\a/b")] = "C:\\Documents\\a/b";
+    psion.nodes[FakePsion::Key("C:\\Documents\\.")] = {false, Of("dot"), 0, 1};
+    psion.names[FakePsion::Key("C:\\Documents\\.")] = "C:\\Documents\\.";
+    const fs::path folder = work / "unsafe";
+    fs::remove_all(folder);
+    fs::remove_all(work / "a");
+    JobResult result{-99, ""};
+    BackupDrive(psion, 'C', folder.string(), [&](JobResult r) { result = r; });
+    assert(result.ok() && result.message.find("Backed up 1 file, 2 bytes.") == 0);
+    assert(result.message.find("names the host can't use safely") != std::string::npos &&
+           result.message.find("Documents\\a/b") != std::string::npos && result.message.find("\n..") != std::string::npos);
+    assert(fs::exists(folder / "C" / "Documents" / "ok") && !fs::exists(folder / "C" / "Documents" / "a"));
+    // A backup.txt naming paths outside the folder: those are skipped, the rest goes back.
+    {
+        std::ofstream m(folder / "backup.txt", std::ios::app | std::ios::binary);
+        auto hex = [](const std::string& t) {
+            std::string out;
+            char d[3];
+            for (unsigned char c : t) std::snprintf(d, sizeof d, "%02x", c), out += d;
+            return out;
+        };
+        for (const char* bad : {"..\\..\\evil", "Documents\\..\\x", "/etc/passwd", "Documents\\\\y", "\\root"})
+            m << "f\t0\t0\t1\t" << hex(bad) << "\n";
+        m << "d\t10\t0\t" << hex("..") << "\n";
+    }
+    FakePsion fresh;
+    RestoreDrive(fresh, folder.string(), [&](JobResult r) { result = r; });
+    assert(result.ok() && result.message.find("Restored 1 file.") == 0 &&
+           result.message.find("names that aren't safe") != std::string::npos &&
+           result.message.find("/etc/passwd") != std::string::npos);
+    assert(fresh.File("C:\\Documents\\ok"));
+    for (const auto& [key, node] : fresh.nodes) assert(key.find("..") == std::string::npos && key.find('/') == std::string::npos);
+    fs::remove_all(folder);
+}
+
+// A backup that fails or is dropped part way leaves its folder empty, so the next one can use it.
+void TestBackupFailure(const fs::path& work) {
+    FakePsion psion;
+    psion.MakeDir("C:\\Documents\\", [](int32_t) {});
+    psion.Write("C:\\Documents\\a", Of("a"), [](int32_t) {});
+    const fs::path folder = work / "failing";
+    fs::remove_all(folder);
+    JobResult result{-99, ""};
+    psion.readError = -2;
+    BackupDrive(psion, 'C', folder.string(), [&](JobResult r) { result = r; });
+    assert(!result.ok() && fs::is_directory(folder) && fs::is_empty(folder));
+    // Dropped: the job's state goes with the link's callbacks, and the partial folder with it.
+    psion.readError = 0;
+    psion.dropReads = true;
+    result = {-99, ""};
+    BackupDriveOpen(psion, 'C', folder.string(), [&](JobResult r) { result = r; });
+    assert(result.status == -99 && fs::is_empty(folder));
+    psion.dropReads = false;
+    BackupDrive(psion, 'C', folder.string(), [&](JobResult r) { result = r; });
+    assert(result.ok() && fs::exists(folder / "backup.txt") && fs::exists(folder / "C" / "Documents" / "a") &&
+           !fs::exists(folder / ".frond-partial"));
+    fs::remove_all(folder);
+}
+
+// A read-only file that's in use keeps its read-only bit when the restore skips it; a bad drive letter
+// closes nothing.
+void TestRestoreReadOnlyAndDrive(const fs::path& work) {
+    FakePsion psion;
+    psion.MakeDir("C:\\Documents\\", [](int32_t) {});
+    psion.Write("C:\\Documents\\locked", Of("v1"), [](int32_t) {});
+    const fs::path folder = work / "readonly";
+    fs::remove_all(folder);
+    JobResult result{-99, ""};
+    BackupDrive(psion, 'C', folder.string(), [&](JobResult r) { result = r; });
+    assert(result.ok());
+    psion.SetAttributes("C:\\Documents\\locked", Rfsv32::readOnly, 0, [](int32_t) {});
+    psion.inUse.insert(FakePsion::Key("C:\\Documents\\locked"));
+    RestoreDrive(psion, folder.string(), [&](JobResult r) { result = r; });
+    assert(result.ok() && result.message.find("Documents\\locked") != std::string::npos);
+    assert(psion.nodes.at(FakePsion::Key("C:\\Documents\\locked")).attributes & Rfsv32::readOnly);
+    // Read-only and free: cleared, written, and set as the backup had it.
+    psion.inUse.clear();
+    RestoreDrive(psion, folder.string(), [&](JobResult r) { result = r; });
+    assert(result.ok() && result.message == "Restored 1 file.");
+    assert(*psion.File("C:\\Documents\\locked") == Of("v1") &&
+           !(psion.nodes.at(FakePsion::Key("C:\\Documents\\locked")).attributes & Rfsv32::readOnly));
+    // Bad drive letters: nothing closed.
+    psion.running.push_back({"Agenda.$12", "Z:\\System\\Apps\\Agenda\\Agenda.app", "", {}, false});
+    {
+        std::ofstream m(folder / "backup.txt", std::ios::binary | std::ios::trunc);
+        m << "frond-psion-backup 1 ?\n";
+    }
+    RestoreDrive(psion, folder.string(), [&](JobResult r) { result = r; });
+    assert(!result.ok() && psion.stops.empty());
+    BackupDrive(psion, '?', (work / "baddrive").string(), [&](JobResult r) { result = r; });
+    assert(!result.ok() && psion.stops.empty() && !fs::exists(work / "baddrive"));
+    fs::remove_all(folder);
+}
+
+// The job's time limit grows with the bytes moved, well past the link's own rate.
+void TestJobLimit() {
+    assert(JobLimitNs(0) == 600000000000ull);
+    // 1 MB at 115200 baud is about 91 s on the wire; the limit gives four times that on top of the base.
+    const uint64_t mb = 1u << 20;
+    assert(JobLimitNs(mb) - JobLimitNs(0) >= 4 * mb * 1000000000ull / 11520 - mb);
+    assert(JobLimitNs(16 * mb) > JobLimitNs(mb) && JobLimitNs(1ull << 40) == JobLimitNs(32 * mb));
+}
+
 void TestText() {
     assert(Latin1ToUtf8("caf\xe9") == "caf\xc3\xa9");
     assert(Utf8ToLatin1("caf\xc3\xa9 \xe2\x82\xac") == "caf\xe9 ?");
@@ -355,6 +508,11 @@ int main(int argc, char** argv) {
     TestInstall();
     TestLaunch();
     TestBackupRestore(work);
+    TestSisBadOffsets();
+    TestUnsafeNames(work);
+    TestBackupFailure(work);
+    TestRestoreReadOnlyAndDrive(work);
+    TestJobLimit();
     fs::remove_all(work / "backup");
     std::printf("plp-jobs: ok\n");
     return 0;

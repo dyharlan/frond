@@ -80,6 +80,11 @@ struct JobResult {
     bool ok() const { return status == errNone; }
 };
 
+// Guest time a link job may take once bytes have moved over the link (both ways counted): 600 s for answers
+// and closing programs, then 115200 baud (11520 bytes/s) at a quarter of its speed for PLP's framing, acks and
+// EPOC's own pace. Counts at most 32 MB, more than a Psion's drive.
+uint64_t JobLimitNs(uint64_t bytes);
+
 // Copies the .sis's files to drive (the language picked as Sis::Parse does), its embedded .sis files too, writes
 // its residual to C:\System\Install\<sisName> for Add/remove and starts the programs it runs at install.
 // Requisites aren't checked. message says what went in, with any text the .sis shows at install.
@@ -96,12 +101,13 @@ void WithProgramsClosed(Remote& remote, char drive, std::function<void(std::func
                         std::function<void(JobResult)> done);
 
 // The whole drive into folder (made if missing; it must be empty), inside WithProgramsClosed. Files still in use
-// are skipped and named in message.
+// and names that aren't safe on the host are skipped and named in message. It's written into a partial folder
+// first, so a failed or dropped backup leaves folder empty.
 void BackupDrive(Remote& remote, char drive, const std::string& folder, std::function<void(JobResult)> done);
 
 // A backup folder's files and folders written back onto its drive, with their attributes and times, inside
-// WithProgramsClosed. Files already there are replaced; others are left. Files still in use are skipped and
-// named in message.
+// WithProgramsClosed. Files already there are replaced; others are left. Files still in use and names that
+// could reach outside the folder are skipped and named in message.
 void RestoreDrive(Remote& remote, const std::string& folder, std::function<void(JobResult)> done);
 // The same without closing programs first.
 void BackupDriveOpen(Remote& remote, char drive, const std::string& folder, std::function<void(JobResult)> done);
