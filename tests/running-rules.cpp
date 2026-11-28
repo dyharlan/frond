@@ -111,12 +111,18 @@ class RunningRulesTest : public QObject {
         QVERIFY(!*row(t, s, Id::Microphone).on);
         QCOMPARE(row(t, s, Id::Microphone).value, QString("Permission denied"));
     }
-    // The Revo's keyboard is its own: no Palm infrared keyboard on its infrared port.
+    // The Revo's keyboard is its own: no Palm infrared keyboard row, and like Android it lists only what it has.
+    // The Dana keeps the row.
     void revoHasNoInfraredKeyboard() {
         const auto t = traitsFor(Device(deviceTypePsionRevo));
-        QVERIFY(!t.keyboard);
+        QVERIFY(!t.keyboard && t.listsPresentOnly);
         State s; s.ready = true; s.beamOff = true;
-        QVERIFY(!row(t, s, Id::Keyboard).enabled);
+        const auto list = ids(t, s);
+        QVERIFY(!has(list, Id::Keyboard));
+        QCOMPARE(has(list, Id::Microphone), t.microphone);
+        QCOMPARE(has(list, Id::Network), t.network);
+        const auto dana = traitsFor(named("alphasmart-dana"));
+        QVERIFY(dana.keyboard && row(dana, s, Id::Keyboard).enabled);
     }
     void onlyHardResetIsRedAndGroupsOnlyGrow() {
         for (auto* id : devices()) {
