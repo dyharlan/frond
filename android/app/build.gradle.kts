@@ -95,6 +95,7 @@ fun registerFetch(name: String, url: String, sha256: String, source: File) = tas
     description = "Downloads ${source.name}, checks its SHA-256 and unpacks it"
     val archive = File(sdlRoot, source.name + ".tar.gz")
     val stamp = File(source, ".frond-sha256")
+    val providerFactory = providers   // captured at configuration time
     outputs.file(stamp)
     doLast {
         fun hash(file: File): String = MessageDigest.getInstance("SHA-256")
@@ -112,7 +113,9 @@ fun registerFetch(name: String, url: String, sha256: String, source: File) = tas
             partial.renameTo(archive)
         }
         source.deleteRecursively()
-        project.providers.exec { commandLine("tar", "-xzf", archive.absolutePath, "-C", sdlRoot.absolutePath) }.result.get()
+        providerFactory.exec {
+            commandLine("tar", "-xzf", archive.absolutePath, "-C", sdlRoot.absolutePath)
+        }.result.get()
         stamp.writeText(sha256 + "\n")
     }
 }
