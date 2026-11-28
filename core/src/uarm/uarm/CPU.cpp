@@ -7576,20 +7576,36 @@ uint32_t cpuArm920RunJit(ArmCpu *cpu, uint32_t budget, int *stop, uint32_t span,
     cpu->leanDone = 0;
     // In a JIT run leanBudget only gives the access hooks their left.
     cpu->leanBudget = span ? span : budget;
-    cpu->jitAccessPc = 0;
-    cpu->jitCharged = 0;
-    uint32_t cpsr = cpuPrvMaterializeCPSR(cpu);
+    // ARM710T: a run that ends at a privilege change goes on at the other level here, as the board's next run would,
+    // with the budget and span less what it ran. Each part starts afresh for the access hooks (jitCharged, leanBudget).
+    const bool goOn = cpu->model == ArmCpuModel::arm710t && !cpu->jitSwiHalt;
+    uint32_t ran = 0, done = 0;
     int jitStop;
-    const uint32_t ran = jitRun(cpu->jit, cpu->regs, cpsr, budget, jitStop);
-    // A marked access that faulted, or ended the run, leaves its pc behind.
-    cpu->jitAccessPc = 0;
-    if (instructions) *instructions = jitLastInstructions(cpu->jit);
+    for (;;) {
+        cpu->jitAccessPc = 0;
+        cpu->jitCharged = 0;
+        uint32_t cpsr = cpuPrvMaterializeCPSR(cpu);
+        ran += jitRun(cpu->jit, cpu->regs, cpsr, budget, jitStop);
+        // A marked access that faulted, or ended the run, leaves its pc behind.
+        cpu->jitAccessPc = 0;
+        const uint32_t part = jitLastInstructions(cpu->jit);
+        done += part;
+        cpu->flags = cpsr & 0xf0000000UL;
+        cpu->Q = !!(cpsr & ARM_SR_Q);
+        cpu->T = !!(cpsr & ARM_SR_T);
+        if (!goOn || jitStop != FROND_JIT_BUDGET || !part || part >= budget || !jitLastSwitched(cpu->jit)) break;
+        budget -= part;
+        if (span) span -= std::min(span, part);
+        cpuClearSlowPath(cpu, arm920JitClearedSlowPath);
+        if (!cpuArm920JitCanRun(cpu)) break;
+        cpu->leanExit = false;
+        cpu->leanDone = 0;
+        cpu->leanBudget = span ? span : budget;
+    }
+    if (instructions) *instructions = done;
     *stop = jitStop == FROND_JIT_BUDGET ? arm920JitBudget :
             jitStop == FROND_JIT_HALT   ? arm920JitHalt :
             jitStop == FROND_JIT_COLD   ? arm920JitCold : arm920JitExit;
-    cpu->flags = cpsr & 0xf0000000UL;
-    cpu->Q = !!(cpsr & ARM_SR_Q);
-    cpu->T = !!(cpsr & ARM_SR_T);
     cpu->leanRun = false;
     cpu->leanJit = false;
     cpu->leanExit = false;

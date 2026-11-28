@@ -51,6 +51,9 @@ uint32_t jitRun(FrondJit *jit, uint32_t *regs, uint32_t &cpsr, uint32_t cycles, 
 unsigned jitQueuedBranches(const FrondJit *jit);
 // The instructions the last jitRun ran, a Thumb pair counted 2 (ARM920T); its clocks elsewhere.
 uint32_t jitLastInstructions(const FrondJit *jit);
+// Whether the last jitRun ended with FROND_JIT_BUDGET at a privilege change (an exception return, MSR CPSR or
+// SWI), with the CPU now at the other level.
+bool jitLastSwitched(const FrondJit *jit);
 // ARM920T: FCSE PID tags handed out since the last restart, and the restarts (every tag taken, code dropped).
 unsigned jitPidTags(const FrondJit *jit, uint64_t *restarts);
 // Most instructions generated code runs between two budget checks: no block is longer and

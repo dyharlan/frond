@@ -2725,6 +2725,7 @@ struct FrondJit {
     std::vector<uint32_t> remaskPa;
     std::vector<uint8_t *> remaskHost;
     uint32_t lastInstructions = 0;  // the last run's (jitLastInstructions)
+    bool lastSwitched = false;  // the last run ended at a privilege change (jitLastSwitched)
     // ARM920T FCSE tags by PID >> 25 (Env::pidTags): 0 for PID 0 and PIDs not seen since the last
     // reassignment, then 1 to kPidTags - 1 in the order PIDs first run.
     uint8_t pidTags[128] = {};
@@ -3276,6 +3277,7 @@ static uint32_t jitPrvRun(FrondJit *j, uint32_t *regs, uint32_t &cpsr, uint32_t 
              : e.queuedExit && j->queuedBranches > 1 && cpuJitWmmx(e.cpu) ? FROND_JIT_QUEUED : FROND_JIT_COLD;
     } else
         stop = FROND_JIT_BUDGET;
+    j->lastSwitched = stop == FROND_JIT_BUDGET && cpuJitPrivileged(j->cpu) != privileged;
     return clocks;
 }
 
@@ -3292,6 +3294,8 @@ uint32_t jitRun(FrondJit *j, uint32_t *regs, uint32_t &cpsr, uint32_t cycles, in
 }
 
 uint32_t jitLastInstructions(const FrondJit *j) { return j->lastInstructions; }
+
+bool jitLastSwitched(const FrondJit *j) { return j->lastSwitched; }
 
 unsigned jitPidTags(const FrondJit *j, uint64_t *restarts) {
     if (restarts) *restarts = j->tagRestarts;

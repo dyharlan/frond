@@ -616,11 +616,13 @@ void WindermereMachine::runFast(uint64_t clocks) {
                 left -= std::min<uint64_t>(left, instructions);
                 if (stop == arm920JitBudget || stop == arm920JitHalt) continue;
             }
-            // Code not compiled yet or a run that keeps stopping straight away goes to the lean path a while.
-            leanCount = stop == arm920JitCold || instructions < 4 ? 512 : stop == arm920JitExit ? 16 : 1;
+            // An exit is at an instruction the lean path can't run either (a register access, a fault, a CP15
+            // write), so it goes straight to the step. Code not compiled yet or a run that keeps stopping straight
+            // away goes to the lean path a while.
+            leanCount = stop == arm920JitExit ? 0 : stop == arm920JitCold || instructions < 4 ? 512 : 1;
             continue;
         }
-        if (!blPending) {
+        if (!blPending && leanCount) {
             uint32_t blNext = ~0u, leanClocks = 0;
             uint64_t bus = 0;
             const uint32_t count = uint32_t(std::min<uint64_t>(left, leanCount));
@@ -638,6 +640,7 @@ void WindermereMachine::runFast(uint64_t clocks) {
         // A BL suffix after a lean prefix, or an instruction neither the JIT nor the lean path runs: the
         // interpreter, with the same charge, at the time it runs at.
         blPending = false;
+        leanCount = UINT32_MAX;
         if (owed) chargeFast(std::exchange(owed, 0));
         step(1);
         ++stepRetiredCount;
