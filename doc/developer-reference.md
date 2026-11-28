@@ -1116,6 +1116,7 @@ While it is on the machine runs one instruction at a time on the interpreter, Fa
 | `BENCH_ZODIAC_LOAD` | A Zodiac state file saved by `BENCH_ZODIAC_SAVE`; `benchmark-replay` loads it and starts there. |
 | `BENCH_ZODIAC_SD2` | An SD image `benchmark-replay` puts in the Zodiac's second slot from the start, in memory. The run's end lists the sectors that differ from the file on stderr. |
 | `BENCH_ZODIAC_SAVE` | `MS:FILE` makes `benchmark-replay` save the Zodiac's state to FILE at guest time MS and stop. |
+| `BENCH_REVO_SAVE` | `MS:FOLDER` makes `benchmark-replay` save a Psion Revo as a machine folder at guest time MS and stop, for the Revo recipes' sessions. |
 | `BENCH_ZODIAC_SAVE_CONTINUE` | `1` makes `benchmark-replay` carry on after a `BENCH_ZODIAC_SAVE`. |
 | `BENCH_ZODIAC_MUSIC_HOOKS` | `1` turns the Zodiac music hooks on in `benchmark-replay` with the events counted, `log` also prints them. |
 | `BENCH_ZODIAC_TRACE` | Makes `benchmark-replay` print the Zodiac's state every N guest ms (250 when empty) with the YMF768 ready register reads so far, screen on and off times, and at the end the chip registers, the memory and PCM hashes, the guest time of the last ready register read and the ready register reads. |
@@ -1130,6 +1131,7 @@ While it is on the machine runs one instruction at a time on the interpreter, Fa
 | `TEST_TIMEOUT` | Seconds each `make test` recipe line may run before it's killed and fails. Default 300; a target can set its own. |
 | `TEST_KILL_GRACE` | Seconds between TERM and KILL when a test line times out. Default 10. |
 | `E2_SESSION`, `TX_SESSION`, `ZIRE72_SESSION`, `TG50_SESSION` | Smoke session files for the `e2-busy`, `tx-media`, `zire72-busy` and `tg50-busy` recipes of `make count-check`. No default; a recipe without one is skipped. |
+| `REVO_SESSION`, `REVO_PLUS_SESSION`, `REVO_618C_SESSION` | Psion Revo, Revo Plus and 618c sessions at the desktop (from `BENCH_REVO_SAVE` 30 s after a cold boot) for the `revo-busy`, `revo-plus-busy` and `revo-618c-busy` recipes of `make count-check`. No default; a recipe without one is skipped. |
 | `ZODIAC_CARDS` | Folder of Zodiac SD card images for the Zodiac game recipes of `make count-check`: `s2/doom2.img`, `s2/origo.img`, `s2/animated-dudes.img`, `s2/mtx-mototrax.img` and `s2/firehammer.img` with PopAccess, `s1/zuma.img`. No default; those recipes are skipped without it. |
 | `ZODIAC_ROM` | The Zodiac 1.1 ROM for `make test-zodiac-twgfx`. Default `Tapwave/Zodiac-2/Tapwave-Zodiac-2-v1.1.rom` under `FROND_DEVICE_IMAGES`; the test skips without it. |
 | `ZODIAC_TWGFX_ARGS` | Options for `make test-zodiac-twgfx`: `--update` rewrites `tests/zodiac-twgfx.golden`, `--engines fast` runs Fast only. |
