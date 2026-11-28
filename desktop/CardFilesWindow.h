@@ -38,6 +38,25 @@ class CardFilesWindow : public QDialog {
     };
     CardFilesWindow(Databases databases, const QString& title, QWidget* parent = nullptr);
     bool internal() const { return source.list != nullptr; }
+    // Drive: a running machine's drive with folders, through the core's commands (a Psion's C: over its
+    // PLP link). Paths are absolute with /. Each call runs one job; list answers with setDriveFiles() or
+    // driveFailed(), the others with driveDone().
+    struct Drive {
+        std::function<void(const QString& path)> list;
+        std::function<void(const QStringList& hostFiles, const QString& folder)> add;
+        std::function<void(const QStringList& paths, const QString& hostFolder)> exportTo;
+        std::function<void(const QString& path)> makeFolder;
+        std::function<void(const QStringList& paths)> remove;
+        std::function<void(const QString& path, const QString& name)> rename;
+    };
+    CardFilesWindow(Drive drive, const QString& title, QWidget* parent = nullptr);
+    bool remote() const { return drive.list != nullptr; }
+    // The folder `path` holds `entries`; used and total bytes are the drive's.
+    void setDriveFiles(const QString& path, const std::vector<frondCardFile::Entry>& entries, qint64 used, qint64 total);
+    // Listing failed: the folder is left as it was and the note says why.
+    void driveFailed(const QString& message);
+    // A drive job ended with `message` for the note; the folder is listed again.
+    void driveDone(const QString& message);
     // The databases db-list found; the window lists them.
     void setDatabases(const std::vector<runningRules::Database>& all);
     // A database job ended with `message` for the note; the list is asked for again.
@@ -116,6 +135,7 @@ class CardFilesWindow : public QDialog {
     // Internal: the commands, the database each listed file is, and a job in the core.
     Databases source;
     QHash<QString, QString> databaseOf;
+    Drive drive;
     bool waiting{false}, listed{false};
     void deleteWhenSafe();
 };

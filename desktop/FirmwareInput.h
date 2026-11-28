@@ -73,7 +73,11 @@ inline bool isZodiac(Device device) {
 // Which settings a device supports, from the device table.
 using Capabilities = DeviceCapabilities5;
 inline Capabilities capabilities(Device device) { return profile(device).capabilities; }
-inline bool infraredKeyboard(Device device) { return capabilities(device).keyboard && !isDana(device); }
+// The Psion's keyboard flag is its own built-in keyboard, so neither it nor the Dana takes the Palm infrared one.
+inline bool infraredKeyboard(Device device) {
+    return capabilities(device).keyboard && !isDana(device) &&
+           !(device != Device::automatic && profile(device).board == DeviceBoard5::windermereRevo);
+}
 // The Palm Portable Keyboard on the serial port.
 inline bool serialKeyboard(Device device) { return device != Device::automatic && deviceProfileSerialKeyboard5(int(device)); }
 

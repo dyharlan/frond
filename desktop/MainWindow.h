@@ -216,7 +216,13 @@ class MainWindow : public QMainWindow {
     // queued run of install, export-db or delete-db.
     void openInternal();
     void listInternal();
-    void startInternal(const QString& kind, const QList<QPair<QString, QString>>& commands, const QString& folder = {});
+    void startInternal(const QString& kind, const QList<QPair<QString, QString>>& commands, const QString& folder = {},
+                       const QStringList& labels = {});
+    // A Psion's C: drive in the Files window, over the core's psion-* commands.
+    void openPsionFiles();
+    void psionFilesReply(bool ok, const QString& message);
+    // Backs C: up to, or restores it from, a folder the user picks.
+    void psionBackup(bool restore);
     void internalNext();
     void internalReply(bool ok, const QString& message);
     void internalDone();
@@ -271,11 +277,14 @@ class MainWindow : public QMainWindow {
     QLabel* internalHeading{nullptr};
     QPushButton* internalButton{nullptr};
     bool internalListWanted{false};
+    QString psionListPath{QStringLiteral("/")};  // the C: folder the Files window wants listed
+    QPushButton *psionBackupButton{nullptr}, *psionRestoreButton{nullptr};
     bool keyboardDriverCheck{false};  // the next db-list answer says whether the keyboard driver is in the Palm
     struct InternalJob {
         bool active{false};
-        QString kind, folder;  // "install", "export" or "delete"; where an export goes
+        QString kind, folder;  // "install", "export" or "delete" (Psion: "add", "get", "mkdir", "rename"); where an export goes
         QList<QPair<QString, QString>> queue;
+        QStringList labels;    // each command's file name for messages, when given
         QString current;
         QStringList failed, zips;
         int done{0};

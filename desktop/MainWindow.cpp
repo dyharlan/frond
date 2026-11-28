@@ -534,6 +534,13 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     cardLayout->addWidget(internalButton);
     zaurusPcLinkButton = button(tr("PC Link…"), "zaurusPcLink", true);
     cardLayout->addWidget(zaurusPcLinkButton);
+    // A Psion's C: drive backs up to a host folder over the PLP link and restores from one.
+    psionBackupButton = button(tr("Back up…"), "psionBackup", true);
+    psionRestoreButton = button(tr("Restore…"), "psionRestore", true);
+    cardLayout->addWidget(psionBackupButton);
+    cardLayout->addWidget(psionRestoreButton);
+    connect(psionBackupButton, &QPushButton::clicked, this, [this] { psionBackup(false); });
+    connect(psionRestoreButton, &QPushButton::clicked, this, [this] { psionBackup(true); });
     zaurusPcLink = new ZaurusPcLinkDialog(client, this);
     connect(zaurusPcLinkButton, &QPushButton::clicked, zaurusPcLink, &ZaurusPcLinkDialog::browse);
     cardLayout->addStretch();
@@ -1279,6 +1286,14 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
             return;
         }
         if (command == "db-list") { databasesReply(ok, code, message); return; }
+        if (command == "psion-files") { psionFilesReply(ok, message); return; }
+        if (command == "psion-backup" || command == "psion-restore") {
+            if (stopping) return;
+            if (ok) notify(command == "psion-backup" ? tr("C: backed up.") : tr("C: restored."));
+            else if (code == "cancelled") notify(tr("Cancelled."));
+            else failure(message);
+            return;
+        }
         if (command == "winmo-apps") {
             if (!ok) appsPanel->showInstalledPrograms(false, message);
             return;
@@ -1383,7 +1398,9 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
             return;
         }
         if (command == "install") appsStale = true;
-        if (internalJob.active && !stopping && (command == "install" || command == "export-db" || command == "delete-db")) {
+        if (internalJob.active && !stopping && (command == "install" || command == "export-db" || command == "delete-db" ||
+                                                command == "psion-put" || command == "psion-get" || command == "psion-mkdir" ||
+                                                command == "psion-delete" || command == "psion-rename")) {
             internalReply(ok, message);
             return;
         }
@@ -2046,8 +2063,13 @@ void MainWindow::refresh() {
     appsPanel->setToolTip(guest || traits.cardInstall || zaurus ? QString() : reason);
     zaurusSdFamilyRow->setVisible(zaurus && supported);
     zaurusSdFamily->setEnabled(enabled && !cardInserted && !zaurusSdFamilyState.isEmpty());
-    internalHeading->setText(zaurus ? tr("Internal CF") : tr("Internal"));
+    const bool psion = frondFirmware::isPsion(currentDevice());
+    internalHeading->setText(zaurus ? tr("Internal CF") : psion ? tr("C: drive") : tr("Internal"));
     internalButton->setVisible(!zaurus);
+    psionBackupButton->setVisible(psion);
+    psionRestoreButton->setVisible(psion);
+    psionBackupButton->setEnabled(enabled && !internalFiles && !internalJob.active);
+    psionRestoreButton->setEnabled(enabled && !internalFiles && !internalJob.active);
 #ifdef Q_OS_WIN
     zaurusPcLinkButton->setVisible(false);
 #else
@@ -4129,6 +4151,7 @@ void MainWindow::databasesReply(bool ok, const QString& code, const QString& mes
 void MainWindow::openInternal() {
     if (!client.running()) return;
     if (internalFiles) { internalFiles->raise(); internalFiles->activateWindow(); return; }
+    if (frondFirmware::isPsion(runningDevice)) { openPsionFiles(); return; }
     CardFilesWindow::Databases d;
     d.list = [this] { internalListWanted = true; listInternal(); };
     d.install = [this](const QStringList& files) {
@@ -4157,18 +4180,95 @@ void MainWindow::openInternal() {
     // The window asked for the list while it was being built, before internalFiles was set.
     listInternal();
 }
-// Asks for db-list for the Internal window once the core is free.
+// Hexadecimal UTF-8, as the core's two-path file commands take each path.
+static QString hexPath(const QString& path) { return QString::fromLatin1(path.toUtf8().toHex()); }
+
+void MainWindow::openPsionFiles() {
+    CardFilesWindow::Drive d;
+    d.list = [this](const QString& path) { psionListPath = path; internalListWanted = true; listInternal(); };
+    d.add = [this](const QStringList& files, const QString& folder) {
+        QList<QPair<QString, QString>> commands;
+        QStringList labels;
+        for (const auto& f : files) {
+            const auto name = QFileInfo(f).fileName();
+            commands << qMakePair(QStringLiteral("psion-put"), hexPath(f) + '\n' + hexPath(frondCardFile::FatImage::joined(folder, name)));
+            labels << name;
+        }
+        startInternal("add", commands, {}, labels);
+    };
+    d.exportTo = [this](const QStringList& paths, const QString& folder) {
+        QList<QPair<QString, QString>> commands;
+        QStringList labels;
+        for (const auto& p : paths) {
+            const auto name = p.section('/', -1);
+            commands << qMakePair(QStringLiteral("psion-get"), hexPath(QDir(folder).filePath(name)) + '\n' + hexPath(p));
+            labels << name;
+        }
+        startInternal("get", commands, folder, labels);
+    };
+    d.makeFolder = [this](const QString& path) {
+        startInternal("mkdir", {qMakePair(QStringLiteral("psion-mkdir"), path)}, {}, {path.section('/', -1)});
+    };
+    d.remove = [this](const QStringList& paths) {
+        QList<QPair<QString, QString>> commands;
+        QStringList labels;
+        for (const auto& p : paths) { commands << qMakePair(QStringLiteral("psion-delete"), p); labels << p.section('/', -1); }
+        startInternal("delete", commands, {}, labels);
+    };
+    d.rename = [this](const QString& path, const QString& name) {
+        startInternal("rename", {qMakePair(QStringLiteral("psion-rename"), hexPath(path) + '\n' + hexPath(name))}, {},
+                      {path.section('/', -1)});
+    };
+    psionListPath = QStringLiteral("/");
+    internalFiles = new CardFilesWindow(std::move(d), tr("C: drive"), this);
+    internalFiles->setObjectName("internalFilesWindow");
+    internalFiles->deleteOnClose = true;
+    connect(internalFiles, &QDialog::finished, this, [this] { refresh(); });
+    internalFiles->show();
+    refresh();
+    listInternal();
+}
+// psion-files: "space\tUSED\tTOTAL", then a line per entry, "d" or "f", its size and its hexadecimal name.
+void MainWindow::psionFilesReply(bool ok, const QString& message) {
+    if (!internalFiles || !internalFiles->remote()) return;
+    if (!ok) { internalFiles->driveFailed(message); return; }
+    std::vector<frondCardFile::Entry> entries;
+    qint64 used = 0, total = 0;
+    for (const auto& line : message.split('\n', Qt::SkipEmptyParts)) {
+        const auto parts = line.split('\t');
+        if (parts.size() != 3) continue;
+        if (parts[0] == "space") { used = parts[1].toLongLong(); total = parts[2].toLongLong(); continue; }
+        frondCardFile::Entry e;
+        e.directory = parts[0] == "d";
+        e.size = parts[1].toLongLong();
+        e.name = QString::fromUtf8(QByteArray::fromHex(parts[2].toLatin1()));
+        if (!e.name.isEmpty()) entries.push_back(e);
+    }
+    internalFiles->setDriveFiles(psionListPath, entries, used, total);
+}
+void MainWindow::psionBackup(bool restore) {
+    if (!client.available() || busy || stopping || internalJob.active || !frondFirmware::isPsion(runningDevice)) return;
+    const auto folder = QFileDialog::getExistingDirectory(this, restore ? tr("Restore C: from a backup folder") : tr("Back up C: to a folder"));
+    if (folder.isEmpty()) return;
+    if (restore && QMessageBox::question(this, tr("Restore"), tr("Replace the files on C: with the backup's?"),
+                                         QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+    send(restore ? "psion-restore" : "psion-backup", folder);
+}
+// Asks for db-list for the Internal window (psion-files for a Psion's C: drive) once the core is free.
 void MainWindow::listInternal() {
     if (!internalListWanted || !internalFiles || !client.available() || busy || stopping || internalJob.active ||
         exchangeStage != ExchangeStage::None || deleteApp.active || installTotal > 0)
         return;
     internalListWanted = false;
-    if (!send("db-list")) internalListWanted = true;
+    if (!(internalFiles->remote() ? send("psion-files", psionListPath) : send("db-list"))) internalListWanted = true;
 }
-void MainWindow::startInternal(const QString& kind, const QList<QPair<QString, QString>>& commands, const QString& folder) {
+void MainWindow::startInternal(const QString& kind, const QList<QPair<QString, QString>>& commands, const QString& folder,
+                               const QStringList& labels) {
     if (!client.available() || busy || stopping || internalJob.active || exchangeStage != ExchangeStage::None || deleteApp.active ||
         installTotal > 0) {
-        if (internalFiles) internalFiles->databasesDone(tr("Frond is busy. Try again in a moment."));
+        if (internalFiles && internalFiles->remote()) internalFiles->driveDone(tr("Frond is busy. Try again in a moment."));
+        else if (internalFiles) internalFiles->databasesDone(tr("Frond is busy. Try again in a moment."));
         return;
     }
     const auto temp = internalJob.temp;
@@ -4177,13 +4277,15 @@ void MainWindow::startInternal(const QString& kind, const QList<QPair<QString, Q
     internalJob.kind = kind;
     internalJob.folder = folder;
     internalJob.queue = commands;
+    internalJob.labels = labels;
     internalJob.temp = temp;
     internalNext();
 }
 void MainWindow::internalNext() {
     while (!internalJob.queue.isEmpty()) {
         const auto [command, argument] = internalJob.queue.takeFirst();
-        internalJob.current = command == "install" ? QFileInfo(argument).fileName() : argument.section('\n', -1);
+        internalJob.current = !internalJob.labels.isEmpty() ? internalJob.labels.takeFirst()
+                            : command == "install" ? QFileInfo(argument).fileName() : argument.section('\n', -1);
         if (command == "export-db") internalJob.zips << argument.section('\n', 0, 0);
         if (send(command, argument)) return;
         if (command == "export-db") internalJob.zips.removeLast();
@@ -4213,18 +4315,25 @@ void MainWindow::internalDone() {
             else files += n;
         }
         message = files == 1 ? tr("1 file copied") : tr("%1 files copied").arg(files);
-    } else if (job.kind == "install") {
+    } else if (job.kind == "install" || job.kind == "add") {
         message = tr("%1 added").arg(job.done);
+    } else if (job.kind == "get") {
+        message = job.done == 1 ? tr("1 file copied") : tr("%1 files copied").arg(job.done);
+    } else if (job.kind == "mkdir" || job.kind == "rename") {
+        message = QString();
     } else {
         message = job.done == 1 ? tr("1 deleted") : tr("%1 deleted").arg(job.done);
     }
     job.temp.reset();
     if (!job.failed.isEmpty())
         QMessageBox::warning(internalFiles ? static_cast<QWidget*>(internalFiles) : this,
-                             job.kind == "install" ? tr("Couldn't add the files") : job.kind == "export" ? tr("Couldn't copy to the folder")
-                                                                                                      : tr("Couldn't delete"),
+                             job.kind == "install" || job.kind == "add" ? tr("Couldn't add the files")
+                             : job.kind == "export" || job.kind == "get" ? tr("Couldn't copy to the folder")
+                             : job.kind == "mkdir" ? tr("Couldn't make the folder")
+                             : job.kind == "rename" ? tr("Couldn't rename") : tr("Couldn't delete"),
                              job.failed.join('\n'));
-    if (internalFiles) internalFiles->databasesDone(message);
+    if (internalFiles && internalFiles->remote()) internalFiles->driveDone(message);
+    else if (internalFiles) internalFiles->databasesDone(message);
 }
 // Deletes an application and the RAM databases with its creator. The application goes first: if
 // the core refuses it (ROM, running, open) nothing else is touched.
