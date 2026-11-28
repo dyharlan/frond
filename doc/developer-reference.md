@@ -1172,8 +1172,8 @@ The embedded desktop SL-C3000 creation check uses X11 and takes private inputs a
 | `frond-jit` | Copy of `out/frond` for runs that name the JIT. |
 | `desktop` | The Qt app, `out/frond-desktop`. |
 | `test-zaurus-art` | Clamshell and folded layout, key hit areas and art. Optional `ZAURUS_ART_OUT` writes preview PNGs. |
-| `test-zaurus-package` | Stage an IPK on a card and check rollback on interrupted replacement. |
-| `test-zaurus-cf-ethernet`, `test-zaurus-cf-wifi` | Directed Billionton Ethernet and D-Link Wi-Fi CF card checks. |
+| `test-zaurus-package` | Stage an IPK on a card and check rollback on interrupted replacement. Outside `make test`. |
+| `test-zaurus-cf-ethernet`, `test-zaurus-cf-wifi` | Directed Billionton Ethernet and D-Link Wi-Fi CF card checks. Outside `make test`. |
 | `test-pxa270-ohci` | Directed Zaurus USB host controller and read-only flash drive checks. |
 | `deb`, `deb-arm64` | Debian packages. The arm64 one is built in Docker. |
 | `appimage`, `appimage-arm64` | AppImages for x86-64 and arm64, built in Docker on Debian 12. They carry mtools in `usr/lib/frond` for SD file exchange. |
@@ -1185,7 +1185,7 @@ The embedded desktop SL-C3000 creation check uses X11 and takes private inputs a
 | `fuzz` | Build every fuzz target (clang and libFuzzer, with ASan and UBSan) in `build/out/fuzz`, with seed corpora from `tests/fuzz/seeds.cpp`. Needs clang. |
 | `fuzz-run` | Run each fuzz target built by `fuzz` for `FUZZ_TIME` seconds, logs and crashes in `FUZZ_OUT`. `wifi-router`, `slirp-ip` and `netlib` run in their own network namespace (`unshare -rn`). |
 | `test` | Everything in the groups below marked "in `make test`". |
-| `test-desktop` | The Qt tests. Needs `mtools`. |
+| `test-desktop` | The Qt tests. Needs `mtools`. Outside `make test`. |
 | `smoke`, `smoke-sessions` | Real-firmware check per device, and making its sessions. Skips a device without firmware. |
 | `speed-check` | Speed against fixed guest work. |
 | `count-check` | Guest counts and hashes against `tools/speed-baseline.json`, wall-clock rounds only where they moved. |
@@ -1316,10 +1316,10 @@ Tests in `make test`, by area:
 | Device state and sessions | `test-tx-state`, `test-e2-state`, `test-tg50-state`, `test-clie-gamepad`, `test-device-profiles`, `test-device-controls`, `test-palm-candidate-art` (art for Palms not emulated yet, `PALM_CANDIDATE_ART_OUT` for preview PNGs), `test-sony-candidate-art` (art for CLIÉs not emulated yet, `SONY_CANDIDATE_ART_OUT` for preview PNGs), `test-e2-family-peripherals`, `test-multi-touch`, `test-68k-frame-bounds`, `test-68k-bus-state`, `test-session-v7`, `test-frond-68k`, `test-checkpoint-input`, `test-export-checkpoint`, `test-replay-snapshot`, `test-lifecycle`, `test-shortcut-keys`, `test-dana-host-keys`, `test-savestate-layout`, `test-controller-map`, `test-controller-map-live`, `test-controller-hotplug`, `test-host-controllers`, `test-window-layout` |
 | Palm databases | `test-native-database`, `test-native-primitives`, `test-native-governor`, `test-db-list`, `test-db-backup` |
 | Storage | `test-sd-image`, `test-sd`, `test-pxa-mmc` (memory SD and SDIO registers, transfers and interrupts), `test-sd-lifecycle` (partial transfers, removal and state compatibility), `test-card-backing`, `test-nand-store-fail` (a NAND write the backing refuses reports fail to the guest and the core carries on), `test-memory-stick-controller`, `test-memory-stick-media`, `test-ms-logical-equivalence` (the version 2 stick layout against the flat physical model, `build/out/test-ms-logical-equivalence SEQUENCES OPERATIONS` for a longer run), `test-memory-stick-pro`, `test-card-tool`, `test-storage-settle` (needs mtools), `test-storage-fat` (needs mtools), `test-storage-ms` (classic stick writes, the settled check and blank stick formats, needs mtools), `test-card-swap` (its firmware part on whichever smoke sessions are in `FROND_ARM_SESSIONS`), `test-card-reinsert` (the same sessions), `test-tg50-sd-refusal` (the TG50 smoke session; `sd-*` commands are refused on a Memory Stick device), `test-card-install`, `test-68k-card-swap` |
-| Audio | `test-sdl-audio`, `test-fast-audio`, `test-earlier-audio`, `test-audio-results`, `test-pxa-i2s-audio`, `test-tg50-pwm-audio`, `test-tg50-microphone-adc`, `test-tg50-microphone-dma`, `test-tg50-microphone-state`, `test-z72-microphone`, `test-z72-voice-memo`, `test-tg50-call-budget`, `test-tg50-pace`, `test-tg50-audio-replay`, `test-tg50-serial-board`, `test-tg50-serial-configuration`, `test-sony-ma2-fm` |
+| Audio | `test-sdl-audio`, `test-fast-audio`, `test-earlier-audio`, `test-audio-results`, `test-pxa-i2s-audio`, `test-tg50-pwm-audio`, `test-tg50-microphone-adc`, `test-tg50-microphone-dma`, `test-tg50-microphone-state`, `test-z72-microphone`, `test-tg50-call-budget`, `test-tg50-pace`, `test-tg50-audio-replay`, `test-tg50-serial-board`, `test-tg50-serial-configuration`, `test-sony-ma2-fm` |
 | Camera | `test-z72-camera`, `test-z72-camera-host`, `test-iwmmxt-shift`, `test-iwmmxt-ops` |
 | Serial, USB, infrared | `test-uart-lifecycle`, `test-uart-checkpoint`, `test-uart-flow`, `test-uart-dma-peer`, `test-tx-serial`, `test-hotsync-line`, `test-host-serial`, `test-pty-link`, `test-usb-enumeration`, `test-usb-host-fixture`, `test-usb-bridge`, `test-usb-bridge-soc`, `test-irda-endpoint`, `test-irda-link`, `test-irda-results`, `test-keyboard`, `test-zodiac-usb-function`, `test-mediaq-usb` |
-| Dana USB, printing and Wi-Fi | `test-68k-card-provider`, `test-68k-dana`, `test-68k-sd`, `test-68k-vz-registers`, `test-dana-card-inventory`, `test-isp-frame`, `test-isp-host-atl`, `test-isp-host-irq`, `test-isp-host-pio`, `test-isp-host-root`, `test-print-text`, `test-raw-print-file`, `test-raw-print-job`, `test-usb-raw-printer`, `test-usb-printer-runtime`, `test-usb-prism2-adapter` (the adapter leaf), `test-net-wifi-router` (the shared Ethernet router), `test-usb-wifi-runtime` (the Dana's adapter on the ISP1161 port: enumeration, slirp ARP, supply, port reset, swap with the printer, reset, load, a load mid frame and a rejected load), `test-dana-wifi-module` (the Dana Wireless's built-in Wi-Fi module). `desktop-print` in `make test-desktop` covers the USB port row |
+| Dana USB, printing and Wi-Fi | `test-68k-dana`, `test-68k-vz-registers`, `test-print-text`, `test-net-wifi-router` (the shared Ethernet router). `desktop-print` in `make test-desktop` covers the USB port row |
 | Battery | `test-battery-power`, `test-pxa-battery-pins`, `test-68k-battery`, `test-zodiac-battery` |
 | Sync Manager | `test-sync-engine`, `test-sync-pim`, `test-sync-airsync`, `test-sync-pwi`, `test-sync-files`, `test-sync-jni` |
 | Link protocol | `test-link-protocol` |
@@ -1354,8 +1354,8 @@ Not in `make test`. The first group builds a program and runs it with a private 
 | `test-frond-68k-busy` | IIIx 3.1 ROM, `m68k-palmos-gcc` and the 3.5 SDK in `~/Projects/palm/palm-os-sdk`. Database commands while an app is busy for 45 s. |
 | `test-frond-68k-install` | IIIx 3.1 ROM, `m68k-palmos-gcc` and the 3.5 SDK in `~/Projects/palm/palm-os-sdk`. Installs at the launcher and with another app in front, and install and export while hidden. |
 | `test-68k-ms` | Memory Stick controller (MB86189) on the 68k core, and runtime card changes for it. |
-| `test-68k-ez-uart-spi` | EZ and VZ UART receive with the receiver off, and the SPIM interrupt following its control bits. |
-| `test-68k-host-transport` | `frond-68k` host link pacing: bytes reach the guest at the line's rate after an idle spell, a drain and refill, and an IrDA frame gap. |
+| `test-68k-ez-uart-spi` | EZ and VZ UART receive with the receiver off, and the SPIM interrupt following its control bits. In `make test`. |
+| `test-68k-host-transport` | `frond-68k` host link pacing: bytes reach the guest at the line's rate after an idle spell, a drain and refill, and an IrDA frame gap. In `make test`. |
 | `test-frond-arm-install` | T\|X, E2, Zire 72 and TG50 smoke sessions (`FROND_ARM_SESSIONS`, else `build/smoke/machines`), `m68k-palmos-gcc` and the 3.5 SDK. The same installs on each ARM device, and host calls while the Palm sleeps. |
 | `test-link-irda-cores` | T\|X smoke session (`FROND_ARM_SESSIONS`, else `build/smoke/machines`) and the IR probe (`FROND_IR_PROBE`, else pilrc and the SDK). Two T\|X cores beam to each other over two link hubs on loopback, also after one sleeps and wakes. |
 | `test-host-call-wake` | T\|X and Zire 72 smoke sessions as above. A GDB breakpoint on EvtWakeup: `guest-ready` wakes nothing, a host call wakes at most once. |
@@ -1370,6 +1370,13 @@ Not in `make test`. The first group builds a program and runs it with a private 
 | `test-host-microphone`, `test-host-microphone-state` | Nothing. Host microphone unit tests. |
 | `test-csr-bcsp-lifetime`, `test-bluetooth-opp-peer` | Nothing. Bluetooth unit tests. |
 | `test-bluetooth-dun` | `btvirt` (`BLUETOOTH_PROVIDER`, default `build/bluetooth-provider`). The Bluetooth phone end to end. |
+| `test-z72-voice-memo` | Zire 72 session in `Z72_SESSION`. Voice Memo records a fake 1 kHz microphone through the real ROM. Skipped without the session. |
+| `test-68k-card-provider`, `test-68k-sd`, `test-dana-card-inventory` | Nothing. Dana card image, SD and card inventory unit tests. |
+| `test-isp-frame`, `test-isp-host-atl`, `test-isp-host-irq`, `test-isp-host-pio`, `test-isp-host-root` | Nothing. Unit tests of the Dana's ISP1161 USB host (`EmRegsISPDana`): frames, ATL, interrupts, PIO and the root hub. |
+| `test-raw-print-file`, `test-raw-print-job`, `test-usb-raw-printer`, `test-usb-printer-runtime` | Nothing. Raw print file and job unit tests, and the Dana's USB raw printer and its runtime. |
+| `test-usb-prism2-adapter` | The Prism 2.5 adapter leaf. |
+| `test-usb-wifi-runtime` | The Dana's adapter on the ISP1161 port: enumeration, slirp ARP, supply, port reset, swap with the printer, reset, load, a load mid frame and a rejected load. |
+| `test-dana-wifi-module` | The Dana Wireless's built-in Wi-Fi module. |
 
 Dana core keyboard commands are `dana-down NAME`, `dana-up NAME` and
 `dana-text TEXT`, in the console and control socket. Names come from
