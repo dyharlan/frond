@@ -20,6 +20,7 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "SerialModem.h"
 #pragma GCC diagnostic pop
+#include "SerialPrinter.h"
 #include "ir/Sir.h"
 #include "revo_board.h"
 #include "revo_gauge.h"
@@ -905,6 +906,66 @@ void testDockModem() {
     modemService = [] {};
 }
 
+// Frond Printer on the dock port: CTS, DSR and DCD up; a job ends when DTR drops or after 5 s with nothing,
+// and a load throws away a job still coming in.
+void testDockPrinter() {
+    auto m = make();
+    SerialPrinter printer;
+    auto runFor = [&](uint64_t ns) {
+        const uint64_t end = m->nanoseconds() + ns;
+        while (m->nanoseconds() < end) {
+            assert(m->run(m->runHz() / 1000) == WinStop::budget);
+            printer.Service();
+        }
+    };
+    std::string error;
+    assert(printer.Start(m->serialPort(), error));
+    assert((rd(*m, 0x710) & 7) == 2 && printer.Describe() == "printer idle");
+    wr(*m, 0xe18, 0, 1);
+    wr(*m, 0xe08, 0x08, 1);
+    wr(*m, 0x708, 3);
+    wr(*m, 0x704, 0x70);
+    wr(*m, 0x70c, 1);
+    auto send = [&](const std::string& text) {
+        for (char c : text) {
+            while (rd(*m, 0x710) & 0x20) runFor(100000);
+            wr(*m, 0x700, uint8_t(c));
+        }
+        runFor(5000000);
+    };
+    send("Hello\r\n\f");
+    assert(printer.Receiving() && printer.ReceivingBytes() == 8);
+    // DTR drops: the job ends.
+    wr(*m, 0xe08, 0x0a, 1);
+    runFor(2000000);
+    assert(!printer.Receiving() && printer.HeldJobs() == 1 && printer.HeldBytes() == 8);
+    // A second job ends after 5 s with nothing.
+    wr(*m, 0xe08, 0x08, 1);
+    send("two");
+    runFor(4000000000ull);
+    assert(printer.Receiving());
+    runFor(1500000000ull);
+    assert(printer.HeldJobs() == 2 && printer.HeldBytes() == 11);
+    struct Out {
+        static RawPrintJob::Publication Take(void* to, const uint8_t* d, size_t n) {
+            static_cast<std::string*>(to)->assign(reinterpret_cast<const char*>(d), n);
+            return RawPrintJob::Publication::published;
+        }
+    };
+    std::string out;
+    assert(printer.Save(Out::Take, &out) == RawPrintJob::State::published && out == "Hello\r\n\ftwo");
+    assert(printer.HeldBytes() == 0);
+    // A load throws away the job coming in.
+    send("three");
+    std::vector<uint8_t> saved;
+    assert(m->saveState(saved, error) && m->loadState(saved.data(), saved.size(), error));
+    assert(!printer.Receiving() && printer.Dropped() == 1);
+    printer.Service();
+    assert((rd(*m, 0x710) & 7) == 2);
+    printer.Stop();
+    assert((rd(*m, 0x710) & 7) == 5);
+}
+
 int main() {
     testFrame();
     testContrast();
@@ -923,6 +984,7 @@ int main() {
     testInfraredLoad();
     testDockSerial();
     testDockModem();
+    testDockPrinter();
     std::puts("windermere-machine: ok");
     return 0;
 }

@@ -26,6 +26,8 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "SerialModem.h"
 #pragma GCC diagnostic pop
+#include "RawPrintFile.h"
+#include "SerialPrinter.h"
 #include "HostInfrared.h"
 #include "UsbHostBridge.h"
 #include "../../common/sync/ActiveSync.h"
@@ -340,6 +342,7 @@ class DesktopControl {
     }
     static std::string SerialState(commands::Context& ctx) {
         if (ctx.modem && ctx.modem->Active()) return ctx.modem->Describe();
+        if (ctx.serialPrinter && ctx.serialPrinter->Active()) return ctx.serialPrinter->Describe();
         if (!ctx.serial) return "off";
         const auto state = ctx.serial->Describe();
         return state == "off" && !ctx.serialError.empty() ? "off " + ctx.serialError : state;
@@ -770,7 +773,7 @@ class DesktopControl {
             command == "ms-mkdir" || command == "ms-delete" || command == "ms-rename";
         const bool fileCommand = command == "save" || (command == "install" || command == "install-copy") || (command == "export" || command == "export-db") || command == "sd-insert" || command == "sd-export" || command == "sd2-insert" || command == "sd2-export" || command == "ms-insert" || command == "ms-export" || command == "input-replay";
         if (fileCommand && !frondPosix::IsAbsolutePath(path)) return {false, "argument", "An absolute file path is required."};
-        if (!fileCommand && !msFilesCommand && command != "sd-create" && command != "ms-create" && command != "sd-put-in" && command != "ms-put-in" && command != "sd2-create" && command != "sd2-put-in" && command != "ms-read-only" && command != "launch-app" && command != "delete-db" && command != "db-list" && command != "network-mode" && command != "keyboard-attach" && command != "keyboard-key" && command != "gamepad" && command != "gamepad-key" && command != "serial-mode" && command != "usb-mode" && command != "irda-mode" && command != "irprinter" && command != "printer" && command != "bluetooth-mode" && command != "sound-mode" && command != "display" && command != "microphone-mode" && command != "camera-mode" && command != "hold" && command != "battery" && command != "zaurus-lid" && command != "zaurus-battery-door" && command != "headphones" && command != "headphones-preference" && command != "zaurus-remote" && command != "zaurus-remote-key" && command != "cradle-button" && command != "voice-key" && command != "cradle" && command != "speed" && command != "sync-profile" && command != "sync-start" && command != "activesync-start" && command != "activesync-answer" && !path.empty()) return {false, "argument", "This command takes no argument."};
+        if (!fileCommand && !msFilesCommand && command != "sd-create" && command != "ms-create" && command != "sd-put-in" && command != "ms-put-in" && command != "sd2-create" && command != "sd2-put-in" && command != "ms-read-only" && command != "launch-app" && command != "delete-db" && command != "db-list" && command != "network-mode" && command != "keyboard-attach" && command != "keyboard-key" && command != "gamepad" && command != "gamepad-key" && command != "serial-mode" && command != "usb-mode" && command != "irda-mode" && command != "irprinter" && command != "serialprinter" && command != "printer" && command != "bluetooth-mode" && command != "sound-mode" && command != "display" && command != "microphone-mode" && command != "camera-mode" && command != "hold" && command != "battery" && command != "zaurus-lid" && command != "zaurus-battery-door" && command != "headphones" && command != "headphones-preference" && command != "zaurus-remote" && command != "zaurus-remote-key" && command != "cradle-button" && command != "voice-key" && command != "cradle" && command != "speed" && command != "sync-profile" && command != "sync-start" && command != "activesync-start" && command != "activesync-answer" && !path.empty()) return {false, "argument", "This command takes no argument."};
         if (command == "install-copy" && !ctx.soc->InstallsToCard())
             return {false, "unsupported", "Install to SD is unavailable for this device."};
         if ((command == "install" || command == "install-copy") && ctx.soc->InstallsToCard()) {
@@ -891,6 +894,25 @@ class DesktopControl {
         }
         if (command == "irda-state") return {true,"infrared",ctx.infrared ? ctx.infrared->Describe() : "off"};
         if (command == "printer") return {false,"unsupported","This device has no USB printer."};
+        // Frond Printer on the serial port: status, save ABSOLUTE_PATH (the held jobs) or clear.
+        if (command == "serialprinter") {
+            auto* printer = ctx.serialPrinter && ctx.serialPrinter->Active() ? ctx.serialPrinter : nullptr;
+            const auto split=path.find(' ');
+            const std::string action=path.substr(0,split), argument=split==std::string::npos?"":path.substr(split+1);
+            if (action == "save") {
+                if (!printer || !printer->HeldBytes())
+                    return {false,"serialprinter",printer ? "Nothing to save." : "The serial printer is off."};
+                RawPrintFile output(argument);
+                const bool ok=printer->Save(RawPrintFile::Output,&output) == RawPrintJob::State::published;
+                return {ok,"serialprinter",ok ? "Saved." : output.error};
+            }
+            if (action == "clear") {
+                if (!printer) return {false,"serialprinter","The serial printer is off."};
+                printer->Clear();
+            } else if (action != "status" && !action.empty())
+                return {false,"argument","Use status, save PATH or clear."};
+            return {true,"serialprinter",printer ? printer->Describe() : "off"};
+        }
         if (command == "irprinter") {
             if (!ctx.infrared || !caps.infrared) return {false,"unsupported","This device has no infrared port."};
             const auto split=path.find(' ');
@@ -974,6 +996,7 @@ class DesktopControl {
                 ctx.usb->Stop();
                 ctx.serial->Stop();
                 if (ctx.modem) ctx.modem->Stop();
+                if (ctx.serialPrinter) ctx.serialPrinter->Stop();
                 ctx.serialError.clear();
                 if (!device->StartSerialActiveSync()) return {false, "serial", "Couldn't attach the serial ActiveSync cable."};
                 return {true, "sync", "Starting ActiveSync over serial."};
@@ -1034,7 +1057,8 @@ class DesktopControl {
                 return {true, "sync", "Starting a HotSync over USB."};
             }
             if (!serialSync) {
-                if (!caps.serial || !ctx.serial || ctx.serial->GetConfig().kind != Kind::off || (ctx.modem && ctx.modem->Active()))
+                if (!caps.serial || !ctx.serial || ctx.serial->GetConfig().kind != Kind::off || (ctx.modem && ctx.modem->Active()) ||
+                    (ctx.serialPrinter && ctx.serialPrinter->Active()))
                     return {false, "busy", "Serial and USB are in use. Set one of them to sync first."};
                 ctx.serialError.clear();
                 if (!(ctx.serialPort ? ctx.serial->Start(ctx.serialPort, config, ctx.serialError)
@@ -1169,18 +1193,28 @@ class DesktopControl {
         }
         if (command == "serial-state") return {true, "serial", SerialState(ctx)};
         if (command == "serial-mode") {
+            if (path == "printer") {
+                if (!ctx.serialPrinter || !ctx.serial) return {false, "unsupported", "This serial port takes no printer."};
+                ctx.serial->Stop();
+                if (ctx.modem) ctx.modem->Stop();
+                ctx.serialError.clear();
+                if (!ctx.serialPrinter->Start(ctx.serialPort, ctx.serialError)) return {false, "serial", ctx.serialError};
+                return {true, "serial", SerialState(ctx)};
+            }
             if (path == "modem") {
                 if (!caps.modem || !ctx.modem || !ctx.serial)
                     return {false, "unsupported", std::string("The ") + deviceProfile5(ctx.soc->GetDeviceType())->displayName + " has no modem."};
                 ctx.serial->Stop();
+                if (ctx.serialPrinter) ctx.serialPrinter->Stop();
                 ctx.serialError.clear();
                 if (!ctx.modem->Start(ctx.serialPort, ctx.serialError)) return {false, "serial", ctx.serialError};
                 return {true, "serial", SerialState(ctx)};
             }
             HostSerial::Config config;
             if (!ctx.serial || !HostSerial::Parse(path, config))
-                return {false, "argument", caps.modem ? "Use off, pty, tcp:PORT, unix:PATH, sync or modem." : "Use off, pty, tcp:PORT, unix:PATH or sync."};
+                return {false, "argument", ctx.serialPrinter && ctx.serialPort && caps.modem ? "Use off, pty, tcp:PORT, unix:PATH, sync, modem or printer." : caps.modem ? "Use off, pty, tcp:PORT, unix:PATH, sync or modem." : "Use off, pty, tcp:PORT, unix:PATH or sync."};
             if (ctx.modem) ctx.modem->Stop();
+            if (ctx.serialPrinter) ctx.serialPrinter->Stop();
             if (auto* device = dynamic_cast<SocS3C2442*>(ctx.soc)) {
                 if (config.kind == HostSerial::Kind::syncManager)
                     return {false, "argument", "Use activesync-start serial."};
