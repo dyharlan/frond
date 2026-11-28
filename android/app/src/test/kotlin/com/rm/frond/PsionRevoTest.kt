@@ -228,6 +228,22 @@ class PsionRevoTest {
         assertEquals(key(KeyEvent.KEYCODE_APOSTROPHE, shift = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_SEMICOLON, KeyEvent.META_SHIFT_ON, '"'.code, us = true))
     }
 
+    // On the US models the phone's ' , . keys type their own characters; on the UK Revo they stay by position.
+    @Test fun usModelsTypeThePhonesQuoteCommaAndFullStop() {
+        val shift = KeyEvent.META_SHIFT_ON
+        assertEquals(key(KeyEvent.KEYCODE_PERIOD, shift = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_APOSTROPHE, 0, '\''.code, us = true))
+        assertEquals(key(KeyEvent.KEYCODE_APOSTROPHE, shift = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_APOSTROPHE, shift, '"'.code, us = true))
+        assertEquals(key(KeyEvent.KEYCODE_COMMA), RevoKeys.hardwareKey(KeyEvent.KEYCODE_COMMA, 0, ','.code, us = true))
+        assertEquals(key(KeyEvent.KEYCODE_5, fn = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_COMMA, shift, '<'.code, us = true))
+        assertEquals(key(KeyEvent.KEYCODE_PERIOD), RevoKeys.hardwareKey(KeyEvent.KEYCODE_PERIOD, 0, '.'.code, us = true))
+        assertEquals(key(KeyEvent.KEYCODE_6, fn = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_PERIOD, shift, '>'.code, us = true))
+        for (code in listOf(KeyEvent.KEYCODE_APOSTROPHE, KeyEvent.KEYCODE_COMMA, KeyEvent.KEYCODE_PERIOD)) {
+            assertNull(RevoKeys.hardwareKey(code, 0, 'x'.code))
+            assertNull(RevoKeys.hardwareKey(code, shift, '?'.code))
+        }
+        assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_A, 0, 'a'.code, us = true))
+    }
+
     private class Folder(val files: MutableMap<String, ByteArray> = sortedMapOf(), val folders: MutableMap<String, Folder> = sortedMapOf(),
                          val failOn: String? = null) : CardFiles.HostFolder {
         override fun folder(name: String) = Folder(failOn = failOn).also { folders[name] = it }

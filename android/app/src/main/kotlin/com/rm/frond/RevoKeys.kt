@@ -80,13 +80,16 @@ object RevoKeys {
         KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_F1, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
         KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
     ) + (KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) + (KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9)
+    // On the US keyboard the Revo's ' , . key has : , . on it, Shift ? and ', so the phone's own ' , . keys
+    // are typed by their character there.
+    private val placedUs = placed - setOf(KeyEvent.KEYCODE_APOSTROPHE, KeyEvent.KEYCODE_COMMA, KeyEvent.KEYCODE_PERIOD)
     private const val COMMAND = KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON
 
     // A phone keyboard key the core has no Revo key for, typed as its character (char is the event's
     // unicodeChar, so Shift+= is +). Null for the keys the core maps itself, keys with no character,
     // Ctrl or Meta held, and characters the Revo can't type.
     fun hardwareKey(keyCode: Int, metaState: Int, char: Int, us: Boolean = false): PalmKeys.Key? =
-        if (keyCode in placed || metaState and COMMAND != 0 || char <= 0 || char > 0xffff) null else forChar(char.toChar(), us)
+        if (keyCode in (if (us) placedUs else placed) || metaState and COMMAND != 0 || char <= 0 || char > 0xffff) null else forChar(char.toChar(), us)
 
     // The phone's Shift and Alt keys held in metaState. They already reach the core as the Revo's Shift and
     // Fn, so they're let go around a character typed with hardwareKey.
