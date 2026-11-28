@@ -822,6 +822,14 @@ void testDockSerial() {
     peer.in = "z";
     runFor(1000000);
     assert(!port->WantsInput() && peer.in == "z" && m->soc.uarts[1].received == 2);
+    // A load with the cable still in: the host is let go but its lines stay, so DCD doesn't drop and come back.
+    wr(*m, 0x714, 0);
+    std::vector<uint8_t> saved;
+    std::string why;
+    assert(m->saveState(saved, why));
+    assert(m->loadState(saved.data(), saved.size(), why));
+    assert((rd(*m, 0x710) & 7) == 2 && !(rd(*m, 0x714) & 4));
+    assert(port->Attach(DockPeer::read, DockPeer::write, DockPeer::active, nullptr, &peer));
     port->Detach();
     assert((rd(*m, 0x710) & 7) == 5);
 }

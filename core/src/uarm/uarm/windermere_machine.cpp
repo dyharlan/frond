@@ -312,7 +312,21 @@ struct WindermereMachine::SerialPort final : HostUartPort {
         };
         return true;
     }
+    // The host lets go: the cable is out, so the lines drop.
     void Detach() override {
+        Release();
+        m.setSerialInputs(0);
+    }
+    // A reset or a load made a new machine: the host attaches again. Its lines stay as they were, so the guest
+    // sees no change it didn't save.
+    void Replaced() {
+        if (!context) return;
+        const auto notify = detached;
+        void* const host = context;
+        Release();
+        if (notify) notify(host);
+    }
+    void Release() {
         read = nullptr;
         write = nullptr;
         active = nullptr;
@@ -322,15 +336,6 @@ struct WindermereMachine::SerialPort final : HostUartPort {
         u.live = nullptr;
         u.pending = nullptr;
         u.take = nullptr;
-        m.setSerialInputs(0);
-    }
-    // A reset or a load made a new machine: the host attaches again.
-    void Replaced() {
-        if (!context) return;
-        const auto notify = detached;
-        void* const host = context;
-        Detach();
-        if (notify) notify(host);
     }
     bool SetInputs(uint8_t asserted) override {
         m.setSerialInputs(asserted);

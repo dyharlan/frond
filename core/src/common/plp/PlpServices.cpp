@@ -42,7 +42,12 @@ void Server::Open(std::function<void(bool)> done) {
             if (done) done(ok);
             if (ok) Next();
         },
-        [this](const Bytes& m) { Answer(m); });
+        [this](const Bytes& m) { Answer(m); },
+        [this] {
+            // The link went or the Psion closed the channel: what was asked fails, Open works again.
+            channel = 0;
+            Fail();
+        });
     if (!channel && done) done(false);
 }
 
@@ -64,11 +69,15 @@ void Server::Next() {
 }
 
 void Server::Fail() {
-    auto waiting = std::move(pending);
-    pending.clear();
     busy = false;
-    for (auto& p : waiting)
-        if (p.reply) p.reply(errDisconnected, {});
+    // Requests the replies make while the channel is gone (closing a handle) fail too: their handles belong
+    // to the old link.
+    while (!pending.empty() && !IsOpen()) {
+        auto waiting = std::move(pending);
+        pending.clear();
+        for (auto& p : waiting)
+            if (p.reply) p.reply(errDisconnected, {});
+    }
 }
 
 void Rfsv32::Request(uint16_t command, const Bytes& arguments, Reply reply) {
@@ -81,6 +90,8 @@ void Rfsv32::Request(uint16_t command, const Bytes& arguments, Reply reply) {
 
 void Rfsv32::Answer(const Bytes& m) {
     if (!busy || pending.empty()) return;
+    // A reply for another request (a late one from before) is dropped.
+    if (m.size() < 4 || GetU16(m, 2) != GetU16(pending.front().request, 2)) return;
     Pending p = std::move(pending.front());
     pending.pop_front();
     busy = false;

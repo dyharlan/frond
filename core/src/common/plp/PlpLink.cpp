@@ -67,10 +67,14 @@ bool FrameDecoder::Feed(uint8_t b) {
             }
             return false;
         case State::body:
-            if (b == dle)
+            if (b == dle) {
                 state = State::bodyDle;
-            else
+            } else if (frame.size() >= maxFrame) {
+                bad++;
+                state = b == syn ? State::dle : State::hunt;
+            } else {
                 frame.push_back(b);
+            }
             return false;
         case State::bodyDle:
             if (b == dle) {
@@ -81,6 +85,11 @@ bool FrameDecoder::Feed(uint8_t b) {
                 state = State::body;
             } else if (b == etx) {
                 state = State::crcHigh;
+            } else if (b == stx && !frame.empty() && frame.back() == syn) {
+                // SYN DLE STX: the frame was cut short and a new one starts.
+                bad++;
+                frame.clear();
+                state = State::body;
             } else {
                 // Not a valid escape: the frame is broken.
                 bad++;
@@ -190,7 +199,9 @@ void Link::Handle(const Bytes& frame, uint64_t now) {
                     if (changed) changed(true);
                 }
             } else {
-                // EPOC asking to connect: answer with our own magic, it acks with 0.
+                // EPOC asking to connect: answer with our own magic, it acks with 0. While up, EPOC has
+                // started its link again: what was waiting is lost and NCP goes down, then up on the ack.
+                if (state == State::up) Down();
                 Bytes p;
                 PutHeader(p, typeConnect, 4);
                 p.insert(p.end(), {0x46, 0x52, 0x4f, 0x4e});

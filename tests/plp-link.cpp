@@ -316,12 +316,161 @@ void TestSplit() {
     assert(f[1][3] == 2 && f[2][3] == 1 && f[2].size() == 1 + 3 + 604 - 500);
 }
 
+
+// The link's data frame with sequence seq (1-7) carrying hex.
+Bytes Data(int seq, const std::string& hex) {
+    Bytes b{uint8_t(0x30 | seq)};
+    Bytes h = Hex(hex);
+    b.insert(b.end(), h.begin(), h.end());
+    return b;
+}
+
+// From connect to RFSV open, as TestSplit: the link channel is ours 1, the Psion's 1; RFSV ours 2, theirs 2.
+void BringUp(Host& host, uint64_t& now) {
+    host.Start();
+    Drain(host.link);
+    Feed(host.link, Hex("2400001234"), ++now);
+    Feed(host.link, Data(1, "0000060600000000"), ++now);
+    Feed(host.link, Data(2, "0001034c494e4b2e2a00"), ++now);
+    Feed(host.link, Data(3, "0001040100"), ++now);
+    assert(host.ncp.Ready());
+    host.rfsv.Open(nullptr);
+    Feed(host.link, Hex("01"), ++now);
+    Feed(host.link, Data(4, "0002040200"), ++now);
+    assert(host.rfsv.IsOpen());
+    Drain(host.link);
+}
+
+const std::string driveReply = "0202011100" "%s" "00000000" "00000000000000000000000000000000000000000000000000ff";
+
+std::string DriveReply(const char* op) {
+    char b[200];
+    std::snprintf(b, sizeof b, driveReply.c_str(), op);
+    return b;
+}
+
+// Frames too long are dropped; a frame cut short by a new SYN DLE STX gives way to it.
+void TestDecoderLimits() {
+    FrameDecoder d;
+    Bytes good{0x31, 0xaa};
+    Bytes wire;
+    EncodeFrame(Bytes(FrameDecoder::maxFrame + 10, 0x41), true, wire);
+    unsigned frames = 0;
+    for (uint8_t b : wire) frames += d.Feed(b);
+    assert(frames == 0 && d.BadFrames() == 1);
+    wire.clear();
+    EncodeFrame(good, true, wire);
+    for (uint8_t b : wire) frames += d.Feed(b);
+    assert(frames == 1 && d.Frame() == good);
+    // Half a frame, then a whole one straight after.
+    for (uint8_t b : Bytes{0x16, 0x10, 0x02, 0x30, 0x55, 0x66}) frames += d.Feed(b);
+    for (uint8_t b : wire) frames += d.Feed(b);
+    assert(frames == 2 && d.Frame() == good && d.BadFrames() == 2);
+    // SYN as data inside a frame is still data.
+    Bytes withSyn{0x31, 0x16, 0x02, 0x16};
+    wire.clear();
+    EncodeFrame(withSyn, true, wire);
+    for (uint8_t b : wire) frames += d.Feed(b);
+    assert(frames == 3 && d.Frame() == withSyn);
+}
+
+// A reply carrying another request's operation id is dropped; the right one answers.
+void TestOperationId() {
+    uint64_t now = 0;
+    Host host([&] { return now; });
+    BringUp(host, now);
+    int32_t status = 1;
+    uint32_t bits = 0;
+    host.rfsv.DriveList([&](int32_t s, uint32_t b) {
+        status = s;
+        bits = b;
+    });
+    Drain(host.link);
+    Feed(host.link, Data(5, DriveReply("0700")), ++now);
+    assert(status == 1);
+    Feed(host.link, Data(6, DriveReply("0000")), ++now);
+    assert(status == errNone && bits == 1u << 25);
+}
+
+// The link drops with a request waiting: it fails, and once EPOC connects again RFSV opens and answers.
+void TestReconnect() {
+    uint64_t now = 0;
+    Host host([&] { return now; });
+    BringUp(host, now);
+    int32_t status = 1;
+    host.rfsv.DriveList([&](int32_t s, uint32_t) { status = s; });
+    // EPOC asks for another request before the drop's reply: it fails as well.
+    int32_t second = 1;
+    host.rfsv.DriveList([&](int32_t s, uint32_t) { second = s; });
+    Drain(host.link);
+    Feed(host.link, Hex("10"), ++now);
+    assert(status == errDisconnected && second == errDisconnected && !host.rfsv.IsOpen() && !host.ncp.Ready());
+    // EPOC connects again.
+    bool ready = false;
+    host.ncp.ready = [&] { ready = true; };
+    Feed(host.link, Hex("21"), ++now);
+    auto f = Drain(host.link);
+    assert(f.size() == 1 && f[0][0] == 0x24);
+    Feed(host.link, Hex("00"), ++now);
+    assert(host.link.Up());
+    Feed(host.link, Data(1, "0000060600000000"), ++now);
+    Feed(host.link, Data(2, "0001034c494e4b2e2a00"), ++now);
+    Feed(host.link, Data(3, "0001040100"), ++now);
+    assert(ready);
+    host.rfsv.Open(nullptr);
+    Feed(host.link, Hex("01"), ++now);
+    Feed(host.link, Data(4, "0002040200"), ++now);
+    assert(host.rfsv.IsOpen());
+    Drain(host.link);
+    uint32_t bits = 0;
+    status = 1;
+    // Our data runs from sequence 1 again (NCP's four took 1-4); operation ids run on, the failed ones were 0 and 1.
+    host.rfsv.DriveList([&](int32_t s, uint32_t b) {
+        status = s;
+        bits = b;
+    });
+    f = Drain(host.link);
+    assert(f.size() == 1 && ToHex(f[0]) == "3502020113000200");
+    Feed(host.link, Data(5, DriveReply("0200")), ++now);
+    assert(status == errNone && bits == 1u << 25);
+}
+
+// EPOC connecting while the link is up restarts it: waiting and queued frames go, NCP goes down and comes up
+// again on the ack.
+void TestLinkRestart() {
+    Link::Options o;
+    o.resendNs = 1000;
+    Link link(o);
+    std::vector<bool> changes;
+    link.changed = [&](bool up) { changes.push_back(up); };
+    link.Start(0);
+    Feed(link, Hex("2400001234"), 1);
+    for (int i = 0; i < 10; i++) link.Send({uint8_t(i)}, 2);
+    Drain(link);
+    Feed(link, Hex("21"), 3);
+    auto f = Drain(link);
+    assert(f.size() == 1 && f[0][0] == 0x24);
+    assert(changes == std::vector<bool>({true, false}));
+    Feed(link, Hex("00"), 4);
+    assert(link.Up() && changes == std::vector<bool>({true, false, true}) && link.NextServiceNs() == UINT64_MAX);
+    // Nothing from before goes out, and data starts again from sequence 1.
+    link.Service(4 + 10 * o.resendNs);
+    assert(Drain(link).empty());
+    link.Send({0x77}, 5);
+    f = Drain(link);
+    assert(f.size() == 1 && ToHex(f[0]) == "3177");
+}
+
 }  // namespace
 
 int main() {
     TestFrames();
     TestLink();
     TestSplit();
+    TestDecoderLimits();
+    TestOperationId();
+    TestReconnect();
+    TestLinkRestart();
     TestRevoSession();
     std::printf("plp: ok\n");
     return 0;

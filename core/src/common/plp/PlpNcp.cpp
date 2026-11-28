@@ -24,14 +24,20 @@ Ncp::Ncp(Link& link) : link(link) {
 }
 
 void Ncp::Reset() {
-    for (auto& [n, c] : channels)
-        if (!c.open && c.opened) c.opened(false);
+    // Every channel goes; their owners hear after the state is clear, so they can connect again later.
+    auto gone = std::move(channels);
     channels.clear();
     held.clear();
     pendingSends.clear();
     registering.clear();
     linkChannel = 0;
     linkRemote = -1;
+    for (auto& [n, c] : gone) {
+        if (!c.open && c.opened)
+            c.opened(false);
+        else if (c.open && c.closed)
+            c.closed();
+    }
 }
 
 int Ncp::FreeChannel() {
@@ -140,12 +146,14 @@ void Ncp::Control(uint8_t from, uint8_t type, const Bytes& body) {
             auto it = channels.find(local);
             if (it == channels.end()) break;
             Opened o = it->second.open ? nullptr : it->second.opened;
+            Closed cl = it->second.open ? it->second.closed : nullptr;
             if (local == linkChannel) {
                 linkChannel = 0;
                 linkRemote = -1;
             }
             channels.erase(it);
             if (o) o(false);
+            if (cl) cl();
             break;
         }
         default:
@@ -159,7 +167,7 @@ void Ncp::ConnectByName(int channel, const std::string& name) {
     SendControl(uint8_t(channel), connectToServer, b);
 }
 
-int Ncp::Connect(const std::string& server, Opened opened, Data data) {
+int Ncp::Connect(const std::string& server, Opened opened, Data data, Closed closed) {
     if (!Ready()) return 0;
     int n = FreeChannel();
     if (!n) return 0;
@@ -167,6 +175,7 @@ int Ncp::Connect(const std::string& server, Opened opened, Data data) {
     c.name = server;
     c.opened = std::move(opened);
     c.data = std::move(data);
+    c.closed = std::move(closed);
     if (server == rfsvName) {
         ConnectByName(n, server + ".*");
     } else {

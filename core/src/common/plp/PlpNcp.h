@@ -34,10 +34,12 @@ class Ncp {
     std::function<void()> ready;
 
     // Opens a channel to the Psion's server. Names other than SYS$RFSV are registered first. opened runs
-    // once with the outcome; data runs with each whole message.
+    // once with the outcome; data runs with each whole message; closed runs if an open channel goes with the
+    // link or the Psion closes it (not after Close).
     using Opened = std::function<void(bool ok)>;
     using Data = std::function<void(const Bytes&)>;
-    int Connect(const std::string& server, Opened opened, Data data);
+    using Closed = std::function<void()>;
+    int Connect(const std::string& server, Opened opened, Data data, Closed closed = nullptr);
     // A message on an open channel, split into frames of up to 250 bytes.
     bool Send(int channel, const Bytes& message);
     void Close(int channel);
@@ -61,6 +63,7 @@ class Ncp {
         bool open{false}, linkChannel{false};
         Opened opened;
         Data data;
+        Closed closed;
         Bytes partial;
     };
     void Receive(const Bytes& frame);

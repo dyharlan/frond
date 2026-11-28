@@ -32,10 +32,12 @@ uint16_t Crc16(const uint8_t* data, size_t size, uint16_t crc = 0);
 // The payload as a frame on the wire; epoc stuffs ETX as DLE EOT (EPOC's side does, SIBO's doesn't).
 void EncodeFrame(const Bytes& payload, bool epoc, Bytes& out);
 
-// Frames out of a byte stream. Bytes outside a frame are skipped; a frame whose CRC doesn't match is dropped
-// and counted.
+// Frames out of a byte stream. Bytes outside a frame are skipped; a frame whose CRC doesn't match, one longer
+// than maxFrame or one cut short by a new SYN DLE STX is dropped and counted.
 class FrameDecoder {
    public:
+    // EPOC's longest is an NCP frame of 250 bytes and its headers; this leaves room.
+    static constexpr size_t maxFrame = 1024;
     // True when byte ends a good frame, then in Frame().
     bool Feed(uint8_t byte);
     const Bytes& Frame() const { return frame; }
