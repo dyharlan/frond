@@ -714,8 +714,8 @@ The Revo, Revo Plus and 618c run EPOC R5 from the ROM file, with no NAND and no 
 - 618c: it starts in Chinese. Switch input with Fn+R English, Fn+H Zhuyin and Fn+J Cangjie, or tap the A icon at the bottom right of the screen. Zhuyin and Cangjie type. Pinyin isn't checked.
 - Desktop: the window draws the Revo with its icon bar and keyboard. Click the screen, the icons round it and the keys, or type. Esc is On and wakes it, Backspace and Delete are Del, Alt is Fn and Menu or F1 is Menu. Ctrl shortcuts go to the Revo.
 - Android: tap the screen and icons, or type on the phone's keyboard or an attached one. The letters, digits and the Revo's symbols are typed, with Shift or Fn for the ones on shifted keys. Characters the Revo has no key for are dropped. The Show keyboard row draws the Revo's keyboard.
-- Beam, on Android, and Infrared on Linux: Off, Mobile phone or Printer. See [Mobile phone over infrared](#mobile-phone-over-infrared) and [Printing over infrared](#printing-over-infrared).
-- Serial is the dock port: Off or Modem on Android, and on Linux also the endpoint choices.
+- Beam, on Android, and Infrared on Linux: Off, Mobile phone, Printer or a connection. See [Mobile phone over infrared](#mobile-phone-over-infrared) and [Printing over infrared](#printing-over-infrared).
+- Serial is the dock port: Off, Modem or a connection on Android, and on Linux also the endpoint choices.
 
 Install, files and backup run over the PLP link on the dock port, so the Revo has to be running, its Remote link on (the default), and Serial left on Off. A job that fails leaves C: as it was.
 

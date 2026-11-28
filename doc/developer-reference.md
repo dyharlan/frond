@@ -16,7 +16,7 @@ The 68k Palms (the Palm IIIx and the rest of the 68k group in the README's Devic
 | `-v`, `--version` | Print the version and exit. |
 | `-n`, `--nand FILE` | NAND image, for devices that have one. |
 | `--device NAME` | Device for raw firmware, such as `palm-tx`, `palm-e2`, `palm-zire-72`, `sony-clie-tg50`, `sharp-zaurus-sl-c3000`, `psion-revo`, `psion-revo-plus` or `psion-revo-618c`. The E2 is also found from its NOR header. |
-| `--engine exact\|fast` | CPU engine: `exact` is the interpreter, `fast` is the JIT where it's built in. Default `exact`, or `fast` on the SL-C3000. `FROND_JIT` overrides it. |
+| `--engine exact\|fast` | CPU engine: `exact` is the interpreter, `fast` is the JIT where it's built in. Default `exact`, or `fast` on the SL-C3000 and the Psion Revos. `FROND_JIT` overrides it. |
 | `--psion-model revo-plus\|mako` | For the Psion Revo Plus, the model: the UK Revo Plus or the Diamond Mako (US locale). A saved machine takes it at its next reset. |
 | `--battery SETTING` | Start with `max` (default), `level N` or `host N`, with N from 0 to 100. Quote settings with spaces. Add `charging` or `battery` for the charging state. |
 | `--headphones-in` | Start with headphones plugged in on the T\|X, Tungsten E2/E3, Zire 72 or Zaurus SL-C3000. |
@@ -376,20 +376,20 @@ The Zire 72 camera starts on the test pattern each run and goes back to it on a 
 
 ### Psion Revo
 
-Commands for the Psion Revos (`psion-revo`, `psion-revo-plus`, `psion-revo-618c`), all over the PLP link on the dock port. Other devices answer `unsupported`. `install` and `launch-app` also work on the Revo, with different arguments. Each job takes the dock port for as long as it runs, so they fail with `busy` while `serial-mode` has the port (turn it off first), and they need the Revo's Remote link on, its default. The guest runs until the job ends: 15 s of guest time to answer, 600 s in all. A job that writes loads its checkpoint if it fails, so the Psion is as it was before. Paths are absolute on C:, like `/Documents/Notes`, without `\ : * ? " < > |`. A file path or folder on the host is absolute too. Files up to 16 MB.
+Commands for the Psion Revos (`psion-revo`, `psion-revo-plus`, `psion-revo-618c`), all over the PLP link on the dock port. On other devices they answer `argument` or `command`. `install` and `launch-app` also work on the Revo, with different arguments. Each job takes the dock port for as long as it runs, so they fail with `busy` while `serial-mode` has the port (turn it off first), and they need the Revo's Remote link on, its default. The guest runs until the job ends: 15 s of guest time to answer, and a limit that starts at 600 s and grows with the bytes moved. A job that writes loads its checkpoint if it fails, so the Psion is as it was before. Paths are absolute on C:, like `/Documents/Notes`, without `\ : * ? " < > |`. A file path or folder on the host is absolute too. Files up to 16 MB.
 
 | Command | Argument | Success reply |
 | --- | --- | --- |
-| `install` | host `.sis` file | `installed`: files go to C:, ER5 `.sis` files only (installer 100, no Unicode, no options or conditions) |
-| `launch-app` | program name or path, up to 255 bytes | `launched`: tries C:, D:, then `Z:\System\Apps\N\N.app` |
+| `install` | host `.sis` file | `done`: files go to C:, ER5 `.sis` files only (installer 100, no Unicode, no options or conditions) |
+| `launch-app` | program name or path, up to 255 bytes | `done`: tries C:, D:, then `Z:\System\Apps\N\N.app` |
 | `psion-files` | folder path | `files`: first `space USED TOTAL` in bytes, then a line per entry, `d` or `f`, its size and its name as hex, tab separated |
 | `psion-get` | hex host path, newline, hex Psion path | `exported`: copies the Psion file to the host |
 | `psion-put` | hex host path, newline, hex Psion path | `changed`: copies a host file to the Psion, replacing one |
 | `psion-mkdir`, `psion-delete` | Psion path | `changed`: delete takes a file or an empty folder |
 | `psion-rename` | hex Psion path, newline, hex new name (no `/`) | `changed` |
-| `psion-backup` | host folder | `changed`: writes backup.txt and the C: files under the folder, through a `.frond-partial` folder moved up on success. Programs with files open are closed for it and started again. Files in use that can't be read are listed in the message |
-| `psion-restore` | host folder with backup.txt | `changed`: writes the backed up files back, closing and restarting programs the same way |
-| `psion-sync` | | Contacts and Agenda with the Sync Manager profile, see below |
+| `psion-backup` | host folder | `done`: writes backup.txt and the C: files under the folder, through a `.frond-partial` folder moved up on success. Programs with files open are closed for it and started again. Files in use that can't be read are listed in the message |
+| `psion-restore` | host folder with backup.txt | `done`: writes the backed up files back, closing and restarting programs the same way |
+| `psion-sync` | | `done`: Contacts and Agenda with the Sync Manager profile, see below |
 | `serialprinter` | `status`, `save ABSOLUTE_PATH` or `clear` | `serialprinter`: for `--serial printer`, the held output as `irprinter` does for the infrared printer. The job ends when DTR drops or after 5 s of guest time with no data. A job over 16 MB waits |
 
 `psion-sync` takes no argument. With the profile from `--sync-profile`, else the machine's assignment, else Default (the device key is `--sync-machine`, else `psion:` and the Psion's creation date), it reads `C:\System\Data\Contacts.cdb` and `C:\Documents\Agenda` with Contacts, Agenda and the other programs closed, keeps the Psion's copies in the profile, merges both ways and writes a changed file as `.frond`, deletes the original and renames it in. The profile's changes are kept only once the whole job has worked, programs restarted included. If it fails or is cancelled, the checkpoint loads and the profile goes back too. `cancel-files` with the job ID cancels it. Contacts.cdb has to exist, so a Psion that never opened Contacts says to open it once. The reply message says what moved, for example `Contacts synced: 2 to the Psion, 5 from it, 1 deleted.` and the same for Agenda, or why the Agenda was left as it is.
@@ -681,11 +681,12 @@ Times are guest seconds.
 | `--no-skip` | Turn the poll skip off. |
 | `--pcm FILE` | Write the codec and buzzer output as PCM. |
 | `--ir-phone`, `--peer-load STATE`, `--ir-log FILE` | The IR phone in front of UART1, or a second Revo from a state as the beaming peer, and a log of the IR frames. |
+| `--peer-key`, `--peer-tap`, `--peer-shot` | Like `--key`, `--tap` and `--shot`, but for the second Revo loaded with `--peer-load`. |
 | `--modem`, `--serial-printer OUT` | The dock's Hayes modem or Frond Printer. |
 | `--plp T,LOG` with `--plp-read PATH`, `--plp-clip OUT`, `--plp-paste TEXT`, `--plp-print OUT` | Plug the PC end of the PLP link into the dock at T, list the drives and C:\, read a file and ask for the machine info, every frame going to LOG. The others open the clipboard or Printer via PC channel, or write TEXT to the clipboard first. |
 | `--plp-do ACTION` | Run Frond's Psion jobs in order, each inside a checkpoint: `install:SIS`, `launch:APP`, `backup:FOLDER`, `restore:FOLDER`, `put:HOST>EPOC`, `get:EPOC>HOST` or `list:EPOCFOLDER`. A failed job loads the state from before it and drops the rest. |
 
-`test-revo-session` and `test-revo-control` are outside `make test`. They run on a Revo ROM, 1.06 (390), given as `REVO_ROM`, and skip without it. `REVO_ENGINE` is `exact` or `fast`, `REVO_EVIDENCE` a new folder for the session test's evidence, and `PLP_JOBS` the `test-plp-jobs` program, which `test-revo-control` uses to write a `.sis`. The control test sets `FROND_TEST_DESKTOP_ANY`, which lets a test drive a device's runner commands before the desktop app shows it. `EPOC_CONTACTS` and `EPOC_AGENDA` add real Contacts.cdb and Agenda files, or a folder of them, to `test-epoc-pim`.
+`test-revo-session` and `test-revo-control` are outside `make test`. They run on a Revo ROM, 1.06 (390), given as `REVO_ROM`, and skip without it. `REVO_ENGINE` is `exact` or `fast`, `REVO_EVIDENCE` a new folder for the session test's evidence, and `PLP_JOBS` the `test-plp-jobs` program, which `test-revo-control` uses to write a `.sis`. The control test sets `FROND_TEST_DESKTOP_ANY`, which lets a test drive a device's runner commands before the desktop app shows it. `EPOC_CONTACTS` adds a real Contacts.cdb and `EPOC_AGENDA` a folder of Agenda files to `test-epoc-pim`.
 
 ## 68k Palms (frond-68k)
 

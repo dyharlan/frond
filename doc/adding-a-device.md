@@ -129,7 +129,7 @@ A `DeviceProfile5` has these fields. The name is what sessions, settings, the co
 | `setup`, `launcher` | `tx`, `wallpaper` | `e2`, `wallpaper-upper` | `zire`, `wallpaper` | `tg50`, `tg50-clie` | `iiix`, `iiix` | `revo`, `revo` |
 | Runner | `frond` | `frond` | `frond` | `frond` | `frond-68k` | `frond` |
 
-The IIIx also has `cpuHz` (16,580,608, the speed setting's Original) and `runs68k`. The Revo's `cpuHz` is 36,864,000. The Revo Plus (`psion-revo-plus`, 16 MiB RAM) and the 618c (`psion-revo-618c`, 16 MiB ROM and RAM) have the same profile otherwise. The Diamond Mako is a Revo Plus with the US locale in its EEPROM, a Model setting and not a profile.
+The IIIx also has `cpuHz` (16,580,608, the speed setting's Original) and `runs68k`. The Revo's `cpuHz` is 36,864,000. The Revo Plus (`psion-revo-plus`, 16 MiB RAM) and the 618c (`psion-revo-618c`, 16 MiB ROM and RAM) have the same profile otherwise. The Diamond Mako is a Revo Plus with the US locale in its EEPROM, it's a Model setting on the Revo Plus.
 
 `repalm` is an inherited model with no frontend. `palm-m515` is a reserved name with button bar art and no board, so the core refuses it.
 
