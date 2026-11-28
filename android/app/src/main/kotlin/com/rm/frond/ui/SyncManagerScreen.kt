@@ -261,8 +261,8 @@ internal fun SyncDeviceDialog(
                         }) { Text("Enable file exchange") }
                     }
                 }
-                // A Psion syncs only its Contacts.
-                if ((palm || psion) && assigned != 0L && start == null) SyncKind.entries.filter { palm || it == SyncKind.CONTACTS }.forEach { kind ->
+                // A Psion syncs its Contacts, and its Agenda as Calendar and Tasks; it has no memos.
+                if ((palm || psion) && assigned != 0L && start == null) SyncKind.entries.filter { palm || it != SyncKind.MEMOS }.forEach { kind ->
                     val action = actions.optString(kind.wire, "sync")
                     Choice(kind.label, action.takeIf(conduitActions::containsKey) ?: "sync", conduitActions.keys.toList(), { conduitActions.getValue(it) }) {
                         if (work.busy) return@Choice

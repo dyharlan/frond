@@ -33,7 +33,7 @@ internal enum class SyncProtocol(val label: String, val startCommand: String) {
 
     companion object {
         // HotSync on a Palm OS device with a cradle HotSync or infrared (IR HotSync), ActiveSync on the rx1950. The
-        // Dana's ROM has no IR connection for HotSync, so it has neither. A Psion syncs its Contacts over the PLP link.
+        // Dana's ROM has no IR connection for HotSync, so it has neither. A Psion syncs its Contacts and Agenda over the PLP link.
         fun forDevice(device: Device): SyncProtocol? = when {
             cradleHotSync(device) || device.palmOs && device.infrared && !device.isDana() -> HOT_SYNC
             device.rx1950 && device.usb -> ACTIVE_SYNC

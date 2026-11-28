@@ -386,7 +386,7 @@ bool editMachine(QWidget* parent, const QString& id, Protocol protocol, bool net
         profiles->setCurrentIndex(std::max(0, profiles->findData(QVariant::fromValue<qlonglong>(wanted))));
     };
     load(assignment ? assignment->profileId : 0);
-    // A Psion has only the Contacts action, and no connection choice.
+    // A Psion has Contacts, and Calendar and Tasks for its Agenda, but no Memos and no connection choice.
     const bool psion = protocol == Protocol::psion;
     const bool palm = protocol != Protocol::activeSync;
     auto* transport = !palm || (networkHotSync && !psion) ? new QComboBox(&dialog) : nullptr;
@@ -397,7 +397,7 @@ bool editMachine(QWidget* parent, const QString& id, Protocol protocol, bool net
         layout->addRow(QObject::tr("Connection"), transport);
     }
     std::array<QComboBox*, 4> actions{};
-    for (int i = 0; i < (psion ? 1 : int(actions.size())); ++i) {
+    for (int i = 0; i < (psion ? 3 : int(actions.size())); ++i) {
         if (!palm) break;
         actions[i] = new QComboBox(&dialog);
         for (const auto* label : actionNames) actions[i]->addItem(QCoreApplication::translate("SyncWindow", label));
