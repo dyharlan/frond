@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
@@ -109,12 +110,40 @@ class PsionRevoTest {
         assertEquals(key(KeyEvent.KEYCODE_O, fn = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_MINUS, 0, '-'.code))
         assertEquals(key(KeyEvent.KEYCODE_COMMA, shift = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_SLASH, 0, '/'.code))
         assertEquals(key(KeyEvent.KEYCODE_5), RevoKeys.hardwareKey(KeyEvent.KEYCODE_NUMPAD_5, 0, '5'.code))
-        // Held modifiers and keys the core maps itself are left to SDL.
-        assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_MINUS, KeyEvent.META_SHIFT_ON, '_'.code))
+        // Shifted and other keys the Revo lacks type their character, with the phone's Shift let go.
+        val shift = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        assertEquals(key(KeyEvent.KEYCODE_I, fn = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_EQUALS, shift, '+'.code))
+        assertEquals(key(KeyEvent.KEYCODE_APOSTROPHE, fn = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_SEMICOLON, shift, ':'.code))
+        assertEquals(key(KeyEvent.KEYCODE_1, fn = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_MINUS, shift, '_'.code))
+        for ((code, c) in listOf(KeyEvent.KEYCODE_GRAVE to '~', KeyEvent.KEYCODE_AT to '@', KeyEvent.KEYCODE_POUND to '#',
+                KeyEvent.KEYCODE_STAR to '*', KeyEvent.KEYCODE_PLUS to '+'))
+            assertEquals("$c", RevoKeys.forChar(c), RevoKeys.hardwareKey(code, 0, c.code))
+        assertEquals(listOf(KeyEvent.KEYCODE_SHIFT_LEFT), RevoKeys.heldModifiers(shift))
+        assertEquals(listOf(KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_ALT_LEFT),
+            RevoKeys.heldModifiers(KeyEvent.META_SHIFT_RIGHT_ON or KeyEvent.META_ALT_LEFT_ON or KeyEvent.META_ALT_ON))
+        assertEquals(emptyList<Int>(), RevoKeys.heldModifiers(0))
+        // Ctrl, keys without a character or a Revo one, and keys the core maps itself are left to SDL.
+        assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_BACK, 0, 0))
+        assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_GRAVE, 0, 'é'.code))
         assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_MINUS, KeyEvent.META_CTRL_ON, '-'.code))
         assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_A, 0, 'a'.code))
         assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_2, 0, '2'.code))
         for (code in placed) assertNull(RevoKeys.hardwareKey(code, 0, 'x'.code))
+    }
+
+    @Test fun imeReplacementsBackspaceOnlyOverTypedCharacters() {
+        // é has no Revo key, so only "ab" was typed and only that is taken back.
+        assertEquals(PalmKeys.Edit(2, "x"), PalmKeys.edit("abé", "x", RevoKeys::forText))
+        assertEquals(PalmKeys.Edit(1, "d"), PalmKeys.edit("abc", "abd", RevoKeys::forText))
+        assertEquals(PalmKeys.Edit(0, "e"), PalmKeys.edit("é", "e"))
+    }
+
+    @Test fun modemSyncIsOnlySentWhereTheCoreHasIt() {
+        assertNull(modemSyncMode(InfraredChoice.OFF, InfraredChoice.MODEM, false))
+        assertNull(modemSyncMode(InfraredChoice.MODEM, InfraredChoice.OFF, false))
+        assertEquals("off", modemSyncMode(InfraredChoice.OFF, InfraredChoice.MODEM, true))
+        assertEquals("sync", modemSyncMode(InfraredChoice.MODEM, InfraredChoice.OFF, true))
+        assertNull(modemSyncMode(InfraredChoice.OFF, InfraredChoice.OFF, true))
     }
 
     private fun le32(file: RandomAccessFile, at: Long, value: Long) {
@@ -152,10 +181,10 @@ class PsionRevoTest {
         }
     }
 
-    private class Folder(val files: MutableMap<String, ByteArray> = sortedMapOf(), val folders: MutableMap<String, Folder> = sortedMapOf()) :
-        CardFiles.HostFolder {
-        override fun folder(name: String) = Folder().also { folders[name] = it }
-        override fun file(name: String): OutputStream = object : ByteArrayOutputStream() {
+    private class Folder(val files: MutableMap<String, ByteArray> = sortedMapOf(), val folders: MutableMap<String, Folder> = sortedMapOf(),
+                         val failOn: String? = null) : CardFiles.HostFolder {
+        override fun folder(name: String) = Folder(failOn = failOn).also { folders[name] = it }
+        override fun file(name: String): OutputStream = if (name == failOn) throw IOException("full") else object : ByteArrayOutputStream() {
             override fun close() { files[name] = toByteArray() }
         }
     }
@@ -178,6 +207,11 @@ class PsionRevoTest {
         assertEquals("frond-psion-backup 1 C\n", String(out.files.getValue("backup.txt")))
         assertTrue(out.folders.getValue("C").folders.getValue("Documents").files.isEmpty())
         assertEquals(listOf<Byte>(1, 2, 3), out.folders.getValue("C").folders.getValue("System").files.getValue("System.ini").toList())
+
+        // A copy that fails partway leaves no backup.txt behind, so Restore won't take the folder.
+        val partial = Folder(failOn = "System.ini")
+        assertTrue(runCatching { PsionFiles.copyOut(staged, partial) }.isFailure)
+        assertFalse("backup.txt" in partial.files)
 
         val picked = Node("Revo backup", kids = listOf(Node("backup.txt", "list".toByteArray()),
             Node("C", kids = listOf(Node("System", kids = listOf(Node("System.ini", byteArrayOf(9))))))))

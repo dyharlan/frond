@@ -78,8 +78,7 @@ open class CoreLink(
               attachedSync: Boolean = false, modemSync: Boolean = false): String? {
         synchronized(lock) {
             if (modeCommand == "serial-mode") {
-                val syncMode = if (choice == InfraredChoice.MODEM && modemSync) "sync"
-                    else if (state.value.choice == InfraredChoice.MODEM) "off" else null
+                val syncMode = modemSyncMode(choice, state.value.choice, modemSync)
                 if (syncMode != null) {
                     val reply = control.request("modem-sync", syncMode, timeoutSeconds = 30)
                     if (!reply.ok) return reply.message
@@ -179,6 +178,15 @@ open class CoreLink(
     private companion object {
         const val TAG = "Frond"
     }
+}
+
+// The modem-sync argument for a serial change from current to choice, or null for none. modem-sync is the
+// 68k core's only (modemSync is false on ARM devices), so ARM cores never get it.
+internal fun modemSyncMode(choice: String, current: String, modemSync: Boolean): String? = when {
+    !modemSync -> null
+    choice == InfraredChoice.MODEM -> "sync"
+    current == InfraredChoice.MODEM -> "off"
+    else -> null
 }
 
 // <no_backup>/link-run/<name>-<pid>.sock, the folder at mode 0700 as the core's unix: endpoint and the

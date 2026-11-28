@@ -54,8 +54,9 @@ object PalmKeys {
     // changed, then the rest of the new text.
     data class Edit(val backspaces: Int, val typed: String)
 
-    fun edit(from: String, to: String): Edit {
+    // Only the characters keys could type were sent, so only those are backspaced over.
+    fun edit(from: String, to: String, keys: (CharSequence) -> List<Key> = ::forText): Edit {
         val same = from.commonPrefixWith(to).length
-        return Edit(from.length - same, to.substring(same))
+        return Edit(keys(from.substring(same)).size, to.substring(same))
     }
 }

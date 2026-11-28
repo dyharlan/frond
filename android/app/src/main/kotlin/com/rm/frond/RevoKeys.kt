@@ -54,18 +54,30 @@ object RevoKeys {
 
     fun forText(text: CharSequence): List<PalmKeys.Key> = text.mapNotNull { forChar(it) }
 
-    // Phone keys with no place on the Revo's keyboard, which the core leaves out.
-    private val unplaced = setOf(
-        KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_SLASH, KeyEvent.KEYCODE_SEMICOLON,
-        KeyEvent.KEYCODE_LEFT_BRACKET, KeyEvent.KEYCODE_RIGHT_BRACKET, KeyEvent.KEYCODE_BACKSLASH,
-        KeyEvent.KEYCODE_NUMPAD_ADD, KeyEvent.KEYCODE_NUMPAD_SUBTRACT, KeyEvent.KEYCODE_NUMPAD_MULTIPLY,
-        KeyEvent.KEYCODE_NUMPAD_DIVIDE, KeyEvent.KEYCODE_NUMPAD_EQUALS, KeyEvent.KEYCODE_NUMPAD_DOT,
-        KeyEvent.KEYCODE_NUMPAD_COMMA,
-    ) + (KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9)
-    private const val HELD = KeyEvent.META_SHIFT_ON or KeyEvent.META_ALT_ON or KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON
+    // Phone keys the core maps to Revo keys by position (revoHostKey); every other key with a character
+    // is typed as that character.
+    private val placed = setOf(
+        KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_APOSTROPHE,
+        KeyEvent.KEYCODE_COMMA, KeyEvent.KEYCODE_PERIOD, KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT,
+        KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT,
+        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_F1, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+    ) + (KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) + (KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9)
+    private const val COMMAND = KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON
 
-    // A phone keyboard key the core has no Revo key for, typed as its character instead: only with no
-    // modifier held, so the Revo's Shift and Fn are free. Null for the keys the core maps itself.
+    // A phone keyboard key the core has no Revo key for, typed as its character (char is the event's
+    // unicodeChar, so Shift+= is +). Null for the keys the core maps itself, keys with no character,
+    // Ctrl or Meta held, and characters the Revo can't type.
     fun hardwareKey(keyCode: Int, metaState: Int, char: Int): PalmKeys.Key? =
-        if (keyCode !in unplaced || metaState and HELD != 0 || char <= 0) null else forChar(char.toChar())
+        if (keyCode in placed || metaState and COMMAND != 0 || char <= 0 || char > 0xffff) null else forChar(char.toChar())
+
+    // The phone's Shift and Alt keys held in metaState. They already reach the core as the Revo's Shift and
+    // Fn, so they're let go around a character typed with hardwareKey.
+    fun heldModifiers(metaState: Int): List<Int> = listOfNotNull(
+        KeyEvent.KEYCODE_SHIFT_LEFT.takeIf { metaState and KeyEvent.META_SHIFT_LEFT_ON != 0 },
+        KeyEvent.KEYCODE_SHIFT_RIGHT.takeIf { metaState and KeyEvent.META_SHIFT_RIGHT_ON != 0 },
+        KeyEvent.KEYCODE_ALT_LEFT.takeIf { metaState and KeyEvent.META_ALT_LEFT_ON != 0 },
+        KeyEvent.KEYCODE_ALT_RIGHT.takeIf { metaState and KeyEvent.META_ALT_RIGHT_ON != 0 },
+    )
 }

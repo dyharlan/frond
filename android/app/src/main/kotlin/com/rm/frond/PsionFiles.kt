@@ -263,7 +263,8 @@ class PsionFiles(
         // Copies a folder's files and subfolders into to. Returns the number of files.
         internal fun copyOut(from: File, to: CardFiles.HostFolder): Int {
             var files = 0
-            for (f in from.listFiles().orEmpty().sortedBy { it.name }) {
+            // backup.txt goes last, so a backup that fails partway has none and Restore refuses it.
+            for (f in from.listFiles().orEmpty().sortedWith(compareBy({ it.name == BACKUP_LIST }, { it.name }))) {
                 if (f.isDirectory) files += copyOut(f, to.folder(f.name))
                 else {
                     to.file(f.name).use { o -> f.inputStream().use { it.copyTo(o, 1 shl 16) } }

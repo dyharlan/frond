@@ -95,7 +95,7 @@ class PalmKeyboard(context: Context, private val keys: (CharSequence) -> List<Pa
         override fun getTextAfterCursor(length: Int, flags: Int): CharSequence = ""
 
         private fun replaceComposing(text: String) {
-            val edit = PalmKeys.edit(composing, text)
+            val edit = PalmKeys.edit(composing, text, keys)
             repeat(edit.backspaces) { press(PalmKeys.Key(KeyEvent.KEYCODE_DEL)) }
             keys(edit.typed).forEach(::press)
         }
@@ -112,6 +112,13 @@ class PalmKeyboard(context: Context, private val keys: (CharSequence) -> List<Pa
             SDLActivity.onNativeKeyUp(key.code)
             if (key.shift) SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_SHIFT_LEFT)
             if (key.fn) SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_ALT_LEFT)
+        }
+
+        // As press, with the held keys let go first and pressed again after.
+        fun press(key: PalmKeys.Key, held: List<Int>) {
+            held.forEach(SDLActivity::onNativeKeyUp)
+            press(key)
+            held.forEach(SDLActivity::onNativeKeyDown)
         }
     }
 }

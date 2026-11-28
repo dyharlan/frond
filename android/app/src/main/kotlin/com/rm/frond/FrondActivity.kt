@@ -712,7 +712,7 @@ open class FrondActivity : SDLActivity() {
         // A phone key the Revo has no key for types its character on the Revo's keyboard instead.
         if (launchDevice().epoc && !leaving && !ControllerMap.fromController(event)) {
             RevoKeys.hardwareKey(event.keyCode, event.metaState, event.unicodeChar)?.let { key ->
-                if (event.action == android.view.KeyEvent.ACTION_DOWN) PalmKeyboard.press(key)
+                if (event.action == android.view.KeyEvent.ACTION_DOWN) PalmKeyboard.press(key, RevoKeys.heldModifiers(event.metaState))
                 return true
             }
         }
