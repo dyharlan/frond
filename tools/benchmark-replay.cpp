@@ -377,16 +377,9 @@ void runZodiac(std::vector<uint8_t>& rom, DeviceType5 device, const char* replay
     uint64_t paceNext=0;
     const auto threadsStart=threadCpuNs();
     const auto start=std::chrono::steady_clock::now();
-    // The LCD is read at 60 Hz of guest time, as a host display would, and before a snapshot: decoding it
-    // every 1 ms slice would take most of the run's time.
-    uint64_t frameAt=0, frameNumber=0;
     for (;;) {
         uint32_t first=0,last=0;
-        const bool snapshotDue=next<events.size() && events[next].kind=="snapshot" &&
-                               events[next].ms*1000000<=soc->GetTime()-clockStart;
-        const bool frameDue=soc->GetTime()-clockStart>=frameAt || snapshotDue;
-        while (soc->GetTime()-clockStart>=frameAt) frameAt=++frameNumber*1000000000ull/60;
-        if (auto pending=frameDue?soc->GetPendingFrame(first,last):nullptr) {
+        if (auto pending=soc->GetPendingFrame(first,last)) {
             std::memcpy(frame.data(),pending,pixels*sizeof(uint32_t));
             const auto hash=hashBytes(hashInit,frame.data(),pixels*sizeof(uint32_t));
             const uint64_t guest=soc->GetTime()-clockStart;
