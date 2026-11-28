@@ -47,6 +47,13 @@ The 68k Palms (the Palm IIIx and the rest of the 68k group in the README's Devic
 | `--audio-period FRAMES` | Host audio period, 64 to 8192. Default 512. Low-latency audio sizes its limits from it; Android passes 1024 or more. |
 | `-q`, `--no-sound` | Start with audio off. |
 | `--no-rumble` | Zodiac: turn rumble off (the machine setting Rumble off), on game controllers and in the window. |
+| `--controller-map MAP` | Game controller buttons for the device's buttons, as `KEY:BUTTON,...` with SDL button names, or `none`. Entries the device can't use are dropped. |
+| `--controller-listen` | Print each game controller button as it is pressed, for 60 seconds, then exit. Takes no session. |
+| `--direct-stick` | Zodiac, Fast engine only: the ROM takes each stick sample as it is, without its filter. |
+| `--music-hooks` | Zodiac: catch the games' MIDI music calls and print them on standard error. |
+| `--music-soundfont FILE` | Zodiac: play the games' MIDI music through this SoundFont 2 file. Turns the music hooks on. |
+| `--music-midi-out PORT` | Zodiac: send the games' MIDI music to this MIDI output port, given as its number or part of its name from `--music-midi-ports`, or `virtual` for a port of Frond's own. Turns the music hooks on. |
+| `--music-midi-ports` | List the MIDI output ports and exit. |
 | `--fast-audio`, `--experimental-fast-audio` | Preview one qualified TX, E2, E3 or Zire 72 stereo stream before the firmware audio queue. The E3 and E2 de-NVFS image use the HAL path with an ARM stream-start verifier and no Thumb queue hooks. |
 | `--low-latency-queue` | The `--fast-audio` queue limits without the preview, on any device and firmware: low startup thresholds, and the 120 Hz slice and pending caps of 6 and 4 host periods (3072/2048 frames at the default 512) while non-silent frames were queued in the last 100 ms. The frontends pass it for Low-latency audio on ARM devices with sound when the firmware is not qualified for the preview, including modified E3 images, the TG50 and the rx1950. |
 | `--gdb PORT` | Wait for GDB on 127.0.0.1:PORT before running, see [GDB and PACE monitor](#gdb-and-pace-monitor). |
@@ -58,15 +65,18 @@ The 68k Palms (the Palm IIIx and the rest of the 68k group in the README's Devic
 | `--sync-machine KEY`, `--sync-profile NAME` | Use the key to remember the handheld's assigned profile, or name a profile for this run. |
 | `--sync-user NAME`, `--sync-network` | Set the name given to a new Palm on its first HotSync, or route Network HotSync to the built-in Sync Manager, respectively. |
 | `--desktop-socket PATH` | Connect to the desktop launcher's control socket, see [Control socket](#control-socket). Not with `--run-for` or `--script`. |
+| `--test-palm-wifi` | Refuse session saves, for Palm Wi-Fi Card test runs (`tools/frond-run.py --test-palm-wifi`). Needs `--desktop-socket`, not with `--save-on-disconnect`. |
 | `--save-on-disconnect FILE` | Save the session to this absolute path if the control socket closes without a `quit`, then exit, 1 if that save failed. Holds `FILE.core` locked for the run. Needs `--desktop-socket`. |
 | `--script FILE` | Run console commands from a file at start. One per line, `#` starts a comment. |
 | `--display WxH` | Display mode, if the device supports it: 160x160, 160x240, 240x240, 240x320, 320x320, 320x480, 480x480 or 480x720. |
 | `--window-scale N` | Window scale: 1, 1.25, 1.5, 1.75 or 2. Default is the largest that fits. |
 | `--small-window` | Same as `--window-scale 1`. |
+| `--window-hidden` | Start with the window unmapped, for the desktop app to embed. The `window-show` command maps it. |
 | `--window-fit MODE` | Fit the device to a resizable window: `fit`, `whole` or `fill`. |
 | `--window-background RRGGBB` | Colour around a fitted device. Default 000000. |
 | `--smooth-lcd` | Smooth pixels instead of sharp nearest-neighbour. |
 | `--hide-keyboard` | Hide the TG50 keyboard. |
+| `--hide-buttons` | Start without the device's button bar art and keys. |
 | `--gamepad on\|off` | TG50: the CLIÉ game controller plugged in or out at start, over the session's state. Without it the session's state stays. |
 | `--jog-controls hidden\|screen\|keyboard` | TG50 jog controls: hidden, left of the LCD, or left of the keyboard. Default `screen`. |
 | `--hide-jog-controls` | Same as `--jog-controls hidden`. |
@@ -298,6 +308,8 @@ Error codes seen across commands: `argument`, `unsupported` (the device lacks it
 | `attention` | Guest LED and vibration state, sent when it changes, for example `led=green vibrate=1`. |
 | `sync` | Sync Manager status when it changes, or a failure starting a pending HotSync. |
 | `shortcut` | A key pressed in the Palm window that belongs to the app, as `ctrl+s`, `ctrl+shift+s`, `ctrl+1` or `f12`: F11, F12, and Ctrl (with Shift) and a letter or digit. They never reach the Palm. With the infrared keyboard attached, Ctrl keys go to the Palm and only `f11` and `f12` are sent. |
+| `pointer-press` | The time in ms of a mouse button 1 to 3 press in the Palm's X11 window, so the app can focus the embedded window with it. Both cores send it, on X11 only. |
+| `winmo-apps`, `winmo-apps-error` | The reply to `winmo-apps`: the programs Windows Mobile has installed as the XML its Remove Programs query returns, or the error text. |
 | `serial`, `usb`, `infrared`, `bluetooth`, `microphone`, `camera` | The new state, sent when it changes, for example a peer connecting or the camera going back to the pattern. |
 
 ### State and guest commands
@@ -307,12 +319,16 @@ Error codes seen across commands: `argument`, `unsupported` (the device lacks it
 | `device-state` | | `device`: profile name |
 | `window-id` | | `window`: `x11 ID`, the decimal X11 window id the app can embed. `unsupported` when the window isn't an X11 window (Wayland, the dummy video driver). `--window-fit fit` (or `whole` for whole steps, `fill`) makes the Palm follow the window's size; the desktop app uses `fit`. |
 | `window-layout` | | `layout`: `x y width height windowWidth windowHeight`, where the fitted device sits in the window and the window's size, both in the window's own units. `unsupported` without a window. Only `frond`. |
+| `window-show` | | `window`: `shown`. Maps a window that started with `--window-hidden` and could not be embedded. `unsupported` without a window. |
+| `app-active` | `on` or `off` | `app-active`: tells the core whether the desktop app has the focus, for the game controller and held inputs (`off` releases them unless the Palm window has the keyboard focus). |
+| `controller-map` | `KEY:BUTTON,...` or `none` | `controller-map`: applies the map as `--controller-map` does and returns it as the core keeps it. `unsupported` on devices that take no game controller. |
 | `power-state` | | `power`: `asleep` or `awake`, then `wakes=N`, the wakes from sleep since the core started. Not on `frond-68k`. |
 | `guest-ready` | | `guest-ready`; `not-ready` until Palm OS is at an application-call boundary |
 | `speed-state` | | `speed`: `N MHz, limit N MHz, N%, N underruns` (the Zodiac's figures are MIPS) |
 | `guest-orientation` | | `orientation`: `portrait`, `landscape`, `reverse-portrait` or `reverse-landscape` (TX only; `unknown` if unreadable) |
 | `save` | file | `saved` |
 | `install` | file (PRC or PDB) | `installed`, or `needs-reset` (reset to finish). Errors: `corrupt`, `memory`, `open`, `overwrite`, `unsupported`, `not-ready`, `read` |
+| `install-copy` | file (any file) | `copied`. Windows CE devices only (`unsupported` elsewhere): copies the file into the top folder of the SD card, which the guest sees taken out and put back. `install` does the same on these devices and replies `autorun` for a CAB, which it also sets to start the guest's installer; `install-copy` never starts one. Errors `no-card`, `folder`, `ejected`, `protected`, `read`, `card`, `card-out` (the card couldn't be put back). |
 | `launch-app` | database name, up to 31 bytes | `launched`; errors `launch`, `not-ready` |
 | `delete-db` | database name, up to 31 bytes | `deleted`; errors `missing`, `rom`, `running` (the open application), `open`, `delete`, `not-ready` |
 | `export` | ZIP file | `exported`: all RAM databases |
@@ -349,6 +365,9 @@ State commands take no argument. Mode commands change the setting and reply with
 | `sync-start` | Empty, `local` or `network` | `sync`: start HotSync on USB or serial. Over USB the press goes in once the device comes up, or after 2 s (a Zodiac's USB only comes up once HotSync runs), and right after a sync it waits like `hotsync`. `local` also disables Network HotSync. With `network`, open the guest's HotSync app and return `network` with a prompt to tap Network HotSync. |
 | `activesync-start` | `usb`, `serial` or empty for the configured transport, then optionally `ask` | `sync`: start ActiveSync on Windows Mobile. With `ask`, a device with no partnership and no saved answer waits at stage `partnership-question` for `activesync-answer`; without it, it pairs. |
 | `activesync-answer` | `set-up` or `guest` | `sync`: answer the partnership question. `guest` syncs nothing and isn't asked again. `none` when no question is open. |
+| `winmo-apps` | | `pending`: lists the installed programs over an ActiveSync connection it opens (USB, closed again after unless it was up), and sends the `winmo-apps` or `winmo-apps-error` event. Windows Mobile only; `busy` while an ActiveSync is open, `asleep`. |
+| `voice-key` | `d` or `u` | `voice-key`: `down` or `up`. Holds or releases the voice or record key, on devices that have one. |
+| `sd-wifi-insert`, `sd-wifi-eject` | | `inserted`, `ejected`: put the Palm Wi-Fi Card in the SD slot or take it out. `busy` if an SD card is in the slot, `empty` with no card to eject. `unsupported` unless the device can take the card (the Zire 72, the Tungsten E2, or an E3 with its known firmware). While it is in, `sd-state` reads `inserted wifi`, or `inserted wifi ejected` with an SD card also out, and `sd-eject` ejects it. |
 | `sound-state` | | `sound`: `on`, `muted` or `off` |
 | `sound-mode` | `on` or `off` | `sound` |
 | `microphone-state`, `microphone-epoch` | | `microphone` |
@@ -587,6 +606,8 @@ python3 tools/frond-run.py --session ready.frond \
 | `--headless` | SDL dummy video and audio. |
 | `--sound` | Sound on (off by default). |
 | `--serial ENDPOINT`, `--usb ENDPOINT` | `off`, `pty`, `tcp:PORT` or `unix:PATH`, passed to the core. |
+| `--palm-wifi-card` | Insert the Palm Wi-Fi Card after launching and use Virtual Wi-Fi. Not with `--sd-insert`. |
+| `--test-palm-wifi` | Run the core with `--test-palm-wifi`, insert the test Palm Wi-Fi Card after launching, eject it before the exports and skip the session save. Not with `--sd-insert`. |
 
 The JSON has `version`, `status` (`ok` or `error`), `stage`, `error`, the socket `steps`, input hashes, `elapsed_seconds`, `core_exit_code` and `artifacts`. The exit status is 0 for ok, 1 for a failed run and 2 for bad arguments. The core log is `core.log`. The machine runs from a copy in `working/` in the output folder and the saved session is `working/working.frond` (with its card files beside it); `artifacts.machine` and `artifacts.session` give both paths, and `working/` can be passed to `--session` for a following run.
 
@@ -656,6 +677,9 @@ out/frond-68k iiix.frond --serial pty
 | `--window-scale N` | Screen pixels per Palm pixel, 1 to 4. Default 2. The desktop passes twice its own scale. |
 | `--window-fit MODE`, `--window-background RRGGBB` | Fit the device to a resizable window (`fit`, `whole` or `fill`) and the colour around it, as for `frond`. |
 | `--smooth-lcd` | Smooth pixels instead of nearest-neighbour. |
+| `--window-hidden` | Start with the window unmapped, for the desktop app to embed. |
+| `--hide-buttons` | Start without the device's button bar art and keys. |
+| `--controller-map MAP` | Game controller buttons for the device's keys, as `KEY:BUTTON,...` with SDL button names. |
 | `-q`, `--no-sound` | Start with sound off. |
 | `--audio-output FILE` | Write the piezo sound to a WAV file. |
 | `--audio-period FRAMES` | Host audio period, 64 to 8192. Default 512. |
@@ -889,8 +913,23 @@ The 68k Palms work as in VS Code, in Eclipse's Terminal view.
 | `FROND_JIT_HOT` | Times a block is reached before it's compiled. `1` compiles at once. Default 4. |
 | `FROND_JIT_MAX_UNCHECKED` | Most cycles generated code runs without checking its budget. `0` means unchecked. |
 | `FROND_JIT_STATS` | Print JIT counters at exit. |
+| `FROND_JIT_REUSE_PROFILE`, `FROND_JIT_INVAL_LINE_PROFILE` | With `FROND_JIT_STATS`, also count the reuse of saved blocks across translation tables, or the instruction cache line invalidates by instruction address. |
+| `FROND_JIT_NO_KEEP` | Any value turns off the ARM920T (Zodiac) Fast engine's keeping of page table word records. |
+| `FROND_JIT_FASTMEM` | Set to `1` on arm64 with 4 KiB pages to let generated code reach guest memory through the reserved arena directly. Off by default. |
+| `FROND_JIT_FASTMEM_VERIFY` | Any value but empty or `0` reserves that arena on any host and checks its mapping against the JIT's page tables, stopping on a mismatch. For tests. |
+| `FROND_PXA270_IRQ_MASK` | Set to `1` to check IRQ and FIQ against their own CPSR masks on PXA270 devices (the ARM920T checks them that way already). Used by the JIT differential test. |
+| `FROND_PXA270_TTB_HEAT` | Android arm64 builds, set to `1`: the user level JIT of a PXA270 counts block heat per translation table base and compiles a block at 16 visits. |
+| `FROND_QUEUED_BRANCHES` | `2` or `4` lets a PXA270 Fast run queue that many branches in generated code. Default 1. |
 | `FROND_DELAY_SKIP`, `FROND_POLL_SKIP` | Set to `0` to disable Fast delay-loop or GPIO polling-loop skips, respectively. |
 | `FROND_ASP_POLL_SKIP` | Set to `0` to disable the Zodiac Fast skip for the pen FIFO poll. |
+| `FROND_CARD_POLL_SKIP`, `FROND_CARD_LOOKAHEAD` | Set to `0` to turn off the Zodiac's Fast skip of the ROM card driver's STATUS waits, or its Fast card lookahead (the MMC/SD status reads worked out ahead of the board's time). |
+| `FROND_SLOT2_LEAN`, `FROND_SLOT2_POLL_SKIP` | Set to `0` to turn off the Zodiac's Fast lean path for the second SD slot's block reads, or its Fast skip of that slot's status waits. |
+| `FROND_SURFACE_WAIT_SKIP` | Set to `0` to turn off the Zodiac Fast skip of Xploids' draw retry. |
+| `FROND_ZODIAC_CROSS`, `FROND_ZODIAC_CROSS_END` | Set to `0` to stop a Zodiac Fast quiet span running past the queued graphics batches' completions, or past the last one's. |
+| `FROND_ZODIAC_KEEP_CHECKS`, `FROND_ZODIAC_SUBMIT_LAG` | Set to `0` to turn off, in Zodiac Fast, keeping the lean CS5 checks across a lagged ring submit, or leaving the board behind the chip at a ring submit. |
+| `FROND_ZODIAC_DEFER_SUBMIT`, `FROND_ZODIAC_DEFER_CROSSING` | Set to `0` to turn off, in Zodiac Fast, queuing a ring submit without charging the cycles before it, or doing that past queued batches' completions in a crossing span. |
+| `FROND_ZODIAC_GFX_THREAD` | Set to `0` to run the Zodiac Fast engine's graphics fills on the emulation thread instead of the fill worker thread. |
+| `FROND_ZODIAC_GFX_STATS` | Print the fill worker's counts (jobs, waits, full ring, wakes, busy time) when the process exits. |
 | `FROND_INPUT_TRACE` | Write host input timing to this file, or set it to `stderr`. |
 | `FROND_FRAME_TRACE` | Write a line per frame handed to the window to this file: host time, guest time and the host time the guest's time stands for (the end of the last slice in real time), all in microseconds. |
 | `FROND_ZODIAC_STOP_ON_EXCEPTION` | Stop at a Zodiac CPU exception instead of handing it to the guest. |
@@ -915,6 +954,8 @@ The 68k Palms work as in VS Code, in Eclipse's Terminal view.
 | `FROND_SAVE_REFERENCE` | For tests: before each socket save, also do the whole save on the emulation thread to this file, at the same instant, to compare the background save with. |
 | `FROND_SAVE_TEST_WRITES` | For tests: during each background write, write a numbered mark to the last NAND page and SD sector, standing in for the guest. |
 | `FROND_TWGLUE_LOG` | Zodiac: file to write a log of a Tapwave game's TwGlue and r9 module calls to. See below. |
+| `FROND_PALM_CONDUIT_HOST` | Path of `PalmConduitHost.exe`, the helper Sync Manager runs for Palm conduits. The desktop app sets it when it finds the helper. |
+| `FROND_SDL_THREAD_ABORT` | Set to stop the process, instead of reporting once, when an SDL game controller call comes from outside the SDL thread. The tests set it. |
 | `FROND_VFS_TRACE` | Trace guest file calls for Memory Stick file access to stderr. |
 | `FROND_TRACE_WAKE` | Log `native: host wake` to stderr each time the core wakes an idle UI task for a host call (T|X and Zire 72), for `tests/host-call-wake.py`. |
 | `FROND_WIFI_TRACE` | Trace the virtual Wi-Fi card. |
@@ -1018,6 +1059,7 @@ While it is on the machine runs one instruction at a time on the interpreter, Fa
 | `BENCH_ZODIAC_SD2` | An SD image `benchmark-replay` puts in the Zodiac's second slot from the start, in memory. The run's end lists the sectors that differ from the file on stderr. |
 | `BENCH_ZODIAC_SAVE` | `MS:FILE` makes `benchmark-replay` save the Zodiac's state to FILE at guest time MS and stop. |
 | `BENCH_ZODIAC_SAVE_CONTINUE` | `1` makes `benchmark-replay` carry on after a `BENCH_ZODIAC_SAVE`. |
+| `BENCH_ZODIAC_MUSIC_HOOKS` | `1` turns the Zodiac music hooks on in `benchmark-replay` with the events counted, `log` also prints them. |
 | `BENCH_ZODIAC_TRACE` | Makes `benchmark-replay` print the Zodiac's state every N guest ms (250 when empty) with the YMF768 ready register reads so far, screen on and off times, and at the end the chip registers, the memory and PCM hashes, the guest time of the last ready register read and the ready register reads. |
 | `BENCH_JIT_ASYNC` | Any value but empty or `0` makes `benchmark-replay` compile Fast code on the compile thread, as the app does. |
 | `BIKE_SESSION`, `FRONDBENCH_SESSION` | Session files for `make speed-check`. No default; a workload without one is skipped. |
@@ -1037,6 +1079,14 @@ While it is on the machine runs one instruction at a time on the interpreter, Fa
 | `COUNT_ARGS` | Options for `make count-check`, like `--only tg50-boot` or `--update`. |
 | `SPEED_REAL_MS` | Optional real-device FrondBench times, like `Integer=1000,Memory=500`, for a ratio column. |
 | `RX1950_FIRMWARE`, `RX1950_OUT`, `RX1950_INSTRUCTIONS` | `test-rx1950-boot`: the folder with CEBL.nbf and CEOS.nbf, where the logs go (default `build/rx1950-boot-logs`) and the instruction budget. |
+| `ZODIAC_1_EVIDENCE` | New folder (mode 0700) where `make test-zodiac-1-boot` copies the cold boot's `welcome.png` and `boot.log`. |
+| `ZODIAC_FAST_LEAN_SLOT2`, `ZODIAC_FAST_LEAN_RING` | Set either to make `test-zodiac-fast-lean` run only the second SD slot checks, or only the graphics ring checks, so they can be rerun with the `FROND_ZODIAC_*` and `FROND_SLOT2_*` options off. |
+| `ZAURUS_CF_SCRATCH` | Work folder of `tests/zaurus-cf-builder.py`. Default `build/zaurus-cf-builder`. |
+| `FROND_COMMIT_STORE` | Where `tools/commit-build.sh` and `tools/speed-check.py` keep the per-commit build folders. Default `/mnt/scratch/frond/commit-builds` when `/mnt/scratch/frond` exists, else `build/`. |
+| `FUZZ_TIME`, `FUZZ_OUT` | `make fuzz-run`: seconds each fuzz target runs (default 120) and the folder for its logs, corpus and crashes (default `build/fuzzing`). `FUZZ_ONLY` picks targets and `FUZZ_FLAGS` adds libFuzzer options. |
+| `FUZZ_CC`, `FUZZ_CXX`, `FUZZ_MOC` | Compilers and Qt `moc` for `make fuzz`. Default `clang-19` and `clang++-19` when present, else `clang` and `clang++`, and `/usr/lib/qt6/libexec/moc` when present, else `moc`. |
+| `FUZZ_JNI_INCLUDE` | The JDK `include` folder for the JNI fuzz targets and `make test-sync-jni`. Default the first one under `/usr/lib/jvm`. |
+| `FUZZ_SLIRP_TARBALL` | The libslirp source archive `make fuzz` builds against. Default the one `android/build-network.py` fetches, in `android/build/net/sources/`. |
 
 ### Build
 
@@ -1050,8 +1100,10 @@ While it is on the machine runs one instruction at a time on the interpreter, Fa
 | `DESKTOP_DEV_PATHS` | `ON` lets desktop builds find helpers in the checkout. Packaging can set it to `OFF`. |
 | `DYNARMIC_CMAKE_ARGS` | Extra CMake arguments for building Dynarmic. |
 | `WINDOWS_SHIM_CXX`, `WINDOWS_SHIM_OUT` | Compiler and output directory for `make installer-shims`. |
+| `WINDOWS_SHIM_WINDRES` | The resource compiler for `make installer-shims`. Default the compiler's target name plus `-windres`. |
 | `FROND_DYNARMIC_SRC`, `FROND_DYNARMIC_LIBS` | Where the core's makefile finds the Dynarmic source and libraries. `make` sets them from `DYNARMIC_SRC`. |
 | `DYNARMIC_SRC` | The Dynarmic source. Default `vendor/dynarmic`. |
+| `PKG_ROOT` | Where the arm64 and AppImage Docker builds work. Default `/mnt/scratch/frond/pkg` when that folder exists, else `build`. |
 | `JIT_DIFF_ARGS` | Arguments for `make test-jit-differential`, such as `--seeds 1: --duration 3600` or `--seed N`. Replaces the default runs. |
 | `PALM_SDK` | Palm OS SDK for `make frondbench` and the Palm probes. |
 | `SLIRP_RESOLV_CONF` | `resolv.conf` the Android build gives libslirp. |
@@ -1089,6 +1141,8 @@ All in `tools/`. Most take `--help`.
 | `check-audio-probe.py`, `check-bluetooth-probe.py`, `check-irda-probe.py` | Check the logs of the Palm probe apps. |
 | `check-compatibility.py`, `compatibility-results.py`, `app-compatibility.py` | App and system compatibility runs and their result decoding. |
 | `build-palm-probe.py` | Builds a Palm probe app from `tests/palm/` with a local SDK (`--probe NAME`, `--sdk PATH`). |
+| `prepare-e3-wifi.py INSTALLER OUTPUT` | Makes the numbered Tungsten E3 Wi-Fi driver PRCs from Palm's Wi-Fi Installer 1.2 (its SHA-256 is checked) into a new private folder, see `using-frond.md`. |
+| `build-wince-autorun.py OUTPUT` | Rebuilds the Windows CE ARMv4T autorun helper with LLVM 19 (`clang-19`): a `.exe` writes the image itself, any other name writes the C++ header `WinCeAutorunData.h`. |
 | `build-bluetooth-provider.py`, `build-bluetooth-opp-peer.py` | Build the BlueZ H4 provider (`btvirt`, also installed by `make deb` as `/usr/lib/frond/btvirt`) and the virtual peer (OPP and SPP test peer, and the Bluetooth phone, installed as `/usr/lib/frond/bluetooth-phone`). |
 | `bluetooth-opp-peer.c`, `bluetooth-dun.cpp`, `bluetooth-hotsync.cpp`, `bluetooth-rfcomm-stream.h`, `bluez-bdaddr.patch`, `bluez-bthost-config.patch`, `bluez-bthost-stream.patch` | Sources and patches for those. |
 | `palm-pppd.sh DEVICE` | Runs slirp (or pppd with `--pppd`) on a 68k Palm's serial PTY or `tcp:PORT`, see 68k Palm serial and PPP. `slirp-select-fix.c` is the shim it preloads. |
@@ -1118,8 +1172,8 @@ The embedded desktop SL-C3000 creation check uses X11 and takes private inputs a
 | `frond-jit` | Copy of `out/frond` for runs that name the JIT. |
 | `desktop` | The Qt app, `out/frond-desktop`. |
 | `test-zaurus-art` | Clamshell and folded layout, key hit areas and art. Optional `ZAURUS_ART_OUT` writes preview PNGs. |
-| `test-zaurus-package` | Stage an IPK on a card and check rollback on interrupted replacement. |
-| `test-zaurus-cf-ethernet`, `test-zaurus-cf-wifi` | Directed Billionton Ethernet and D-Link Wi-Fi CF card checks. |
+| `test-zaurus-package` | Stage an IPK on a card and check rollback on interrupted replacement. Outside `make test`. |
+| `test-zaurus-cf-ethernet`, `test-zaurus-cf-wifi` | Directed Billionton Ethernet and D-Link Wi-Fi CF card checks. Outside `make test`. |
 | `test-pxa270-ohci` | Directed Zaurus USB host controller and read-only flash drive checks. |
 | `deb`, `deb-arm64` | Debian packages. The arm64 one is built in Docker. |
 | `appimage`, `appimage-arm64` | AppImages for x86-64 and arm64, built in Docker on Debian 12. They carry mtools in `usr/lib/frond` for SD file exchange. |
@@ -1128,8 +1182,10 @@ The embedded desktop SL-C3000 creation check uses X11 and takes private inputs a
 | `device-profiles` | Build the device profile dump. |
 | `generate-device-data`, `check-device-data` | Write, or check, the generated profile data. |
 | `check-docs` | This reference matches the sources. |
+| `fuzz` | Build every fuzz target (clang and libFuzzer, with ASan and UBSan) in `build/out/fuzz`, with seed corpora from `tests/fuzz/seeds.cpp`. Needs clang. |
+| `fuzz-run` | Run each fuzz target built by `fuzz` for `FUZZ_TIME` seconds, logs and crashes in `FUZZ_OUT`. `wifi-router`, `slirp-ip` and `netlib` run in their own network namespace (`unshare -rn`). |
 | `test` | Everything in the groups below marked "in `make test`". |
-| `test-desktop` | The Qt tests. Needs `mtools`. |
+| `test-desktop` | The Qt tests. Needs `mtools`. Outside `make test`. |
 | `smoke`, `smoke-sessions` | Real-firmware check per device, and making its sessions. Skips a device without firmware. |
 | `speed-check` | Speed against fixed guest work. |
 | `count-check` | Guest counts and hashes against `tools/speed-baseline.json`, wall-clock rounds only where they moved. |
@@ -1140,105 +1196,115 @@ The embedded desktop SL-C3000 creation check uses X11 and takes private inputs a
 | `test-zodiac-twgfx` | Run the TwGfx test program on Fast and Exact from a card and check its table (ok, the ROM's error, refused with Frond's stop text, or crashed) against `tests/zodiac-twgfx.golden`. Needs the Palm tools, mtools and `ZODIAC_ROM`; skipped without them. About 5 minutes. Outside `make test`. |
 | `device-session-probe` | Build the device session probe. |
 | `test-zodiac-jit` | ARM920T Exact/Fast instruction checks. Optional `build/out/test-zodiac-jit ROM` compares private SmallROM traces. |
-| `zodiac-boot-probe`, `test-zodiac-boot-probe` | Build the experimental i.MX1 boot probe or run its firmware-free CPU and memory checks. Outside `make test`. |
+| `zodiac-boot-probe`, `test-zodiac-boot-probe` | Build the experimental i.MX1 boot probe or run its firmware-free CPU and memory checks. |
 | `rx1950-boot`, `test-rx1950-boot` | Build the HP iPAQ rx1950 boot tool, or run it until the file system writes to NAND (skips without the firmware). Outside `make test`. |
 | `test-zodiac-code-hooks` | Stop at ARM and Thumb code hooks, then continue after clearing the hooks. Outside `make test`. |
-| `test-zodiac-guest-exceptions` | Synthetic guest data and prefetch aborts, undefined instructions and alignment faults in Exact and Fast. Outside `make test`. |
-| `test-zodiac-faster` | Zodiac guest clock and execution checks at Faster speed. Outside `make test`. |
-| `test-zodiac-mmu` | ARM920 TTBR/DACR, abort/reset and retained instruction-cache checks in Exact and Fast. Outside `make test`. |
+| `test-zodiac-guest-exceptions` | Synthetic guest data and prefetch aborts, undefined instructions and alignment faults in Exact and Fast. |
+| `test-zodiac-faster` | Zodiac guest clock and execution checks at Faster speed. |
+| `test-zodiac-mmu` | ARM920 TTBR/DACR, abort/reset and retained instruction-cache checks in Exact and Fast. |
 | `test-zodiac` | All the Zodiac tests below that are in `make test`. |
 | `test-zodiac-sound` | Zodiac sound words, slots, frame rate against guest time and saved state. |
 | `test-zodiac-rumble` | YMF768 bank 1 register 0x48 motor and LED bits reaching the attention path, on the model and through the machine in Exact and Fast. |
+| `test-zodiac-speed-line` | The Zodiac speed log line's FM sounding share. |
+| `test-zodiac-graphics-worker` | The Fast fill worker thread against fills on the calling thread: the same bank bytes, dirty state and saved state at each sync point. Also run with ThreadSanitizer. |
+| `test-zodiac-card-swap-cli` | Second SD slot card swaps through the native runner's Unix control socket, with a made-up ROM. Skipped on Windows. |
+| `test-zodiac-music-hook` | The Tapwave Midi Library found, and on `ZODIAC_ROM` the 1.1 ROM's; a guest's calls caught with their arguments in Exact and both Fast paths with the guest's run unchanged. |
+| `test-zodiac-music-player` | The music hooks' host sequencer: song messages at their guest times, tempo, Stop and Close, merged songs, song end and limits. ASan and UBSan. |
+| `test-zodiac-smf` | The host Standard MIDI File reader for the music hooks. ASan and UBSan. |
+| `test-zodiac-music-synth` | The SoundFont music synth: notes, holds, backlog, refusing a file that isn't a SoundFont, and the clock following the guest audio. ASan and UBSan, then ThreadSanitizer. |
+| `test-zodiac-midi-out` | The MIDI out engine against a fake port and clock: messages at their host times and never early, stops, holds, lookahead and the clock's two threads. ASan and UBSan, then ThreadSanitizer. |
+| `test-zodiac-1-boot` | `ZODIAC_ROM` (the 1.1 ROM). A Fast cold boot of the Zodiac 1 with `--framebuffer-output`, then both Zodiac models save, reopen and refuse a launch of the other model's session. `ZODIAC_1_EVIDENCE` keeps the first picture and log. Outside `make test`. |
 | `test-zodiac-stick-view` | The stick turning with the guest and host orientation. |
 | `test-zodiac-ymf768` | YMF768 register answers, power steps in the ready register and their save, FIFO and interrupt line, A4 pitch and mixing. |
 | `test-tg50-voicerec` | The TG50 Voice Recorder opens on the ROM PACE. Skips without the TG50 session. |
-| `test-zodiac-dcache` | ARM920 data cache, writeback, aliases, maintenance and instruction/JIT coherence in Exact and Fast. Outside `make test`. |
-| `test-imx1-aitc` | i.MX1 AITC reset, enable/type/force, priority/mask/vector, masked GPIO A/B/C/D requests and transactional bootstrap rejection checks. Outside `make test`. |
-| `test-imx1-clocks-gpio` | Static i.MX1 clock/GPIO reset and configuration, access rejection and explicit clock/pin limits. Outside `make test`. |
-| `test-imx1-gpio-idle` | Held GPIO level interrupts, masked history and transactional AITC guards. Outside `make test`. |
-| `test-imx1-gpio-active` | GPIO edge/level pending bits, W1C, masked events, knownness, separate board samples and transactional AITC requests. Outside `make test`. |
-| `test-imx1-gpio-pad` | Logical pad history, inactive edge baselines, SSR feedback and guarded AITC source 11. Outside `make test`. |
-| `test-imx1-spll` | Explicit nominal System PLL staging/restart, LF/output hold, spacing, FCLK/BCLK guards, phase and portable maximum charges. Outside `make test`. |
-| `test-imx1-mpll` | MCU PLL fields, restart readiness, nominal asynchronous ratios, fractional handoff and chunk invariance. Outside `make test`. |
-| `test-imx1-timer`, `test-imx1-timer2`, `test-zodiac-timer-probe` | Both timer instances, elapsed PERCLK1 progression, independent phases, compare requests, transactional AITC guards and elapsed-interrupt diagnostics in Exact/Fast. Outside `make test`. |
-| `test-zodiac-gpio-input` | Synthetic CLI scenarios for independent GPIO-A/B/D samples, idle level interrupt/ISR guards, both explicit PLL settling assumptions, headers, unknown defaults and invalid values. Outside `make test`. |
-| `test-zodiac-thumb-probe` | Exact/Fast Thumb fetch and page/end boundaries, retained cache, BL halfword state, mixed ARM/Thumb execution and conservative probe guards. Outside `make test`. |
-| `test-zodiac-thumb-add-pc` | ARM920T Thumb high ADD PC operands, flags, halfword targets, fetch aborts and probe guards, requiring generated Fast execution for each directed instruction. Outside `make test`. |
-| `test-imx1-live-clocks` | Asynchronous PRESC/BCLK divider changes, retained timer/reference phases, active/staged ratio guards and unchanged FastBus limits. Outside `make test`. |
-| `test-zodiac-user-bank` | Privileged User-bank transfers, bank visibility, saved-context MOVS returns and guarded forms. Outside `make test`. |
+| `test-zodiac-dcache` | ARM920 data cache, writeback, aliases, maintenance and instruction/JIT coherence in Exact and Fast. |
+| `test-imx1-aitc` | i.MX1 AITC reset, enable/type/force, priority/mask/vector, masked GPIO A/B/C/D requests and transactional bootstrap rejection checks. |
+| `test-imx1-clocks-gpio` | Static i.MX1 clock/GPIO reset and configuration, access rejection and explicit clock/pin limits. |
+| `test-imx1-gpio-idle` | Held GPIO level interrupts, masked history and transactional AITC guards. |
+| `test-imx1-gpio-active` | GPIO edge/level pending bits, W1C, masked events, knownness, separate board samples and transactional AITC requests. |
+| `test-imx1-gpio-pad` | Logical pad history, inactive edge baselines, SSR feedback and guarded AITC source 11. |
+| `test-imx1-spll` | Explicit nominal System PLL staging/restart, LF/output hold, spacing, FCLK/BCLK guards, phase and portable maximum charges. |
+| `test-imx1-mpll` | MCU PLL fields, restart readiness, nominal asynchronous ratios, fractional handoff and chunk invariance. |
+| `test-imx1-timer`, `test-imx1-timer2`, `test-zodiac-timer-probe` | Both timer instances, elapsed PERCLK1 progression, independent phases, compare requests, transactional AITC guards and elapsed-interrupt diagnostics in Exact/Fast. |
+| `test-zodiac-gpio-input` | Synthetic CLI scenarios for independent GPIO-A/B/D samples, idle level interrupt/ISR guards, both explicit PLL settling assumptions, headers, unknown defaults and invalid values. |
+| `test-zodiac-thumb-probe` | Exact/Fast Thumb fetch and page/end boundaries, retained cache, BL halfword state, mixed ARM/Thumb execution and conservative probe guards. |
+| `test-zodiac-thumb-add-pc` | ARM920T Thumb high ADD PC operands, flags, halfword targets, fetch aborts and probe guards, requiring generated Fast execution for each directed instruction. |
+| `test-imx1-live-clocks` | Asynchronous PRESC/BCLK divider changes, retained timer/reference phases, active/staged ratio guards and unchanged FastBus limits. |
+| `test-imx1-steps-until` | `imx1StepsUntil`'s 64-bit and divided-denominator branches against its 128-bit count, on random clock-like values and edge cases. |
+| `test-zodiac-user-bank` | Privileged User-bank transfers, bank visibility, saved-context MOVS returns and guarded forms. |
 | `test-zodiac-ldm-return` | LDM exception-return bank ordering, base writeback, partial faults, target policy, cache/MMU continuation and explicit Fast interpreter fallback. Outside `make test`. |
 | `test-zodiac-twglue-log` | The TwGlue log on a small ARM program: entry, a table call with a text argument and its return, and an r9 module call. Outside `make test`. |
 | `test-zodiac-arm-add-pc` | Aligned ARM ADD PC linkage, flags, wraparound, retained fetch state and generated Exact/Fast parity. Outside `make test`. |
-| `test-zodiac-irq` | IRQ/FIQ boundaries and masks, banked return, NIMASK and unknown-input guards, timer and GPIO ISR acknowledgement, Thumb BL interruption, stall preflight, generated batches and ARMv5 regressions. Outside `make test`. |
-| `test-zodiac-exception` | ARM/Thumb SWI entry and MOVS return, F preservation on exceptions, banked registers, vectors, cache/MMU continuations, probe guards and Exact/Fast generated code with ARMv5 regressions. Outside `make test`. |
-| `test-zodiac-multiply` | ARMv4T scalar multiply flags and C/V policy, operands, accumulation, rejected forms and Exact/Fast parity, including ordinary generated blocks and ARMv5TE regression vectors. Outside `make test`. |
-| `test-zodiac-swap` | ARMv4 SWP and SWPB on the ARM920T: aligned, misaligned and Rd = Rm forms, Fast blocks, probe guards and Exact/Fast parity. Outside `make test`. |
-| `test-zodiac-lcdc-contrast` | Explicit LCD-clock contrast policy, native transaction, counter/clock, strict and panel/DMA guards in Exact/Fast. Outside `make test`. |
-| `test-zodiac-ssi-startup` | SSI1 mux/idle configuration, empty readback, guarded effects and Exact/Fast startup. Outside `make test`. |
-| `test-zodiac-uart-startup` | Disabled UART1/2 control, reset/readback, guarded effects and Exact/Fast startup. Outside `make test`. |
-| `test-zodiac-dma-channel` | Disabled DMA channel allocation/configuration, reset and Exact/Fast execution. Outside `make test`. |
-| `test-zodiac-dma-startup` | Idle DMA global reset/control, guarded channel effects and Exact/Fast startup. Outside `make test`. |
-| `test-zodiac-store-pc` | ARM920T word STR/STM PC+12, address modes, writeback, conditions, aborts and Exact/Fast interpreter fallback. Outside `make test`. |
-| `test-zodiac-armv4-probe` | Exact halfword/signed-byte and block transfers, scalar multiply and conservative probe guards. Outside `make test`. |
-| `test-imx1-asp` | ASP configuration/reset, fixed PX1, explicit manual U stimulus, guest-clock conversion, FIFO, compare, IRQ and transactional guards. Outside `make test`. |
-| `test-imx1-rtc` | Retained RTC input, binary fields, elapsed reference clocks, sampling/alarm events, fractional phases, rollover, System PLL stall and IRQ guards. Outside `make test`. |
-| `test-zodiac-rtc-input` | Explicit RTC seed parsing, default unknown time and propagation through a synthetic ROM. Outside `make test`. |
-| `test-imx1-watchdog` | Watchdog cold reset, bounded active interval, service sequences, write-once WDE, sticky possible-timeout boundary, reset-request guards and inactive source 63. Outside `make test`. |
-| `test-imx1-pwm` | PWM reset, unknown initial duty, CLK32/PERCLK1 counter, FIFO/repeats, clock/access guards and read-clear source 34. Outside `make test`. |
-| `test-imx1-i2c` | I2C register/reset guards, HCLK divider timing, unknown/ACK/NACK responses, receive priming, START/STOP and source 39. Outside `make test`. |
-| `test-imx1-i2c-read-window` | Explicit 256-byte I2C read window, controller transactions, offsets, bounds, master NACK/STOP and unknown protocols. Outside `make test`. |
-| `test-zodiac-asp-input` | Fixed PX1 and manual U stimulus parsing, reset retention, timed polling and FIFO consumption with a synthetic ROM. Outside `make test`. |
+| `test-zodiac-irq` | IRQ/FIQ boundaries and masks, banked return, NIMASK and unknown-input guards, timer and GPIO ISR acknowledgement, Thumb BL interruption, stall preflight, generated batches and ARMv5 regressions. |
+| `test-zodiac-exception` | ARM/Thumb SWI entry and MOVS return, F preservation on exceptions, banked registers, vectors, cache/MMU continuations, probe guards and Exact/Fast generated code with ARMv5 regressions. |
+| `test-zodiac-multiply` | ARMv4T scalar multiply flags and C/V policy, operands, accumulation, rejected forms and Exact/Fast parity, including ordinary generated blocks and ARMv5TE regression vectors. |
+| `test-zodiac-swap` | ARMv4 SWP and SWPB on the ARM920T: aligned, misaligned and Rd = Rm forms, Fast blocks, probe guards and Exact/Fast parity. |
+| `test-zodiac-lcdc-contrast` | Explicit LCD-clock contrast policy, native transaction, counter/clock, strict and panel/DMA guards in Exact/Fast. |
+| `test-zodiac-ssi-startup` | SSI1 mux/idle configuration, empty readback, guarded effects and Exact/Fast startup. |
+| `test-zodiac-uart-startup` | Disabled UART1/2 control, reset/readback, guarded effects and Exact/Fast startup. |
+| `test-zodiac-dma-channel` | Disabled DMA channel allocation/configuration, reset and Exact/Fast execution. |
+| `test-zodiac-dma-startup` | Idle DMA global reset/control, guarded channel effects and Exact/Fast startup. |
+| `test-zodiac-store-pc` | ARM920T word STR/STM PC+12, address modes, writeback, conditions, aborts and Exact/Fast interpreter fallback. |
+| `test-zodiac-armv4-probe` | Exact halfword/signed-byte and block transfers, scalar multiply and conservative probe guards. |
+| `test-imx1-asp` | ASP configuration/reset, fixed PX1, explicit manual U stimulus, guest-clock conversion, FIFO, compare, IRQ and transactional guards. |
+| `test-imx1-rtc` | Retained RTC input, binary fields, elapsed reference clocks, sampling/alarm events, fractional phases, rollover, System PLL stall and IRQ guards. |
+| `test-zodiac-rtc-input` | Explicit RTC seed parsing, default unknown time and propagation through a synthetic ROM. |
+| `test-imx1-watchdog` | Watchdog cold reset, bounded active interval, service sequences, write-once WDE, sticky possible-timeout boundary, reset-request guards and inactive source 63. |
+| `test-imx1-pwm` | PWM reset, unknown initial duty, CLK32/PERCLK1 counter, FIFO/repeats, clock/access guards and read-clear source 34. |
+| `test-imx1-i2c` | I2C register/reset guards, HCLK divider timing, unknown/ACK/NACK responses, receive priming, START/STOP and source 39. |
+| `test-imx1-i2c-read-window` | Explicit 256-byte I2C read window, controller transactions, offsets, bounds, master NACK/STOP and unknown protocols. |
+| `test-zodiac-asp-input` | Fixed PX1 and manual U stimulus parsing, reset retention, timed polling and FIFO consumption with a synthetic ROM. |
 | `test-zodiac-cs4-capture` | Explicit opaque port-0 byte parsing, raw indexed command recording, optional bank/index/byte samples, EIM/width/sequence guards and unknown unsupplied reads. Outside `make test`. |
-| `test-zodiac-cs5-reset` | Explicit opaque W4200 reset-status input, all 256 samples, native reset-helper PC/EIM/width/phase guards, configured aperture/defaults and the full identity guard. Outside `make test`. |
-| `test-zodiac-cs5-configuration` | Configured virtual aperture, native defaults transaction, rejected access state preservation and unknown full identity/revision. Outside `make test`. |
-| `test-zodiac-virtual-graphics` | Explicit virtual 5744 identity/revision, reset and interface configuration state, strict guards, invalid profile options and synthetic Exact/Fast setup. Outside `make test`. |
-| `test-zodiac-graphics-memory` | Native window programming/readback, bounded CPU/GPU memory views, byte lanes, dirty spans, reset retention and paired lookup state. Synthetic probe bus access runs with `test-zodiac-virtual-graphics` in Exact/Fast. Outside `make test`. |
-| `test-zodiac-graphics-controller` | Native BIST/memory setup, external-memory RMW and mode commands, state-derived polling, guest-cycle completion and VRAM gating. Width, caller, value and sequence rejection plus reset retention. Outside `make test`. |
-| `test-zodiac-graphics-engine` | Native engine/scissor setup, bounded empty-ring configuration, address/tag fields and stored option RMW. Rejected transactions, EIM changes, reset and opening the following display transaction. Outside `make test`. |
-| `test-zodiac-graphics-commands` | Bounded native context packets, guest-timed solid RGB565 paint, busy/consumer readback, rejection atomicity, clipping and byte order. Outside `make test`. |
-| `test-zodiac-graphics-gpu` | The host GPU path against the CPU model: every fill kind the GPU takes, sources in either bank, fills left to the CPU, CPU reads and writes of every width on pages the GPU holds (masked writes and their patches), the differential mode and recovery from an injected GL error. `--bench FRAMES [SIZE [a4]]` times a fill-heavy frame loop with and without the GPU. Exits 77 (skipped) with no usable GPU. Outside `make test`. |
-| `test-zodiac-graphics-display` | Staged/active display words, guest latch and scan deadlines, clock requests, RGB565 conversion, stride/bounds, independent dirty generations and reset. Synthetic bus/frame Exact/Fast runs with `test-zodiac-virtual-graphics`. Outside `make test`. |
-| `test-zodiac-cs5-bus` | Fixed/DTACK/WAIT handshakes, guest HCLK stalls and timeout, narrow ports, GPIO mux, unknown-data guards, retained VRAM, asynchronous clock partitions and full synthetic Exact/Fast timer IRQ boundary. Outside `make test`. |
-| `test-zodiac-graphics-clocks` | Register-driven virtual PLL and counter, DAC/gain/offset/range, lock and measurement deadlines, normal/fast dividers and multiple calibrated targets. Outside `make test`. |
-| `test-zodiac-graphics-interrupts` | GPU masked pending, enables, W1C and knownness; explicit A13 ownership, timed status/acknowledgement and scan events during CS5 waits with Exact/Fast IRQ/FIQ parity. Outside `make test`. |
-| `test-zodiac-graphics-acquisition` | Explicit virtual raw axes and mode-1 input, native bounded polling, guest-time conversion, reset/cancellation, retained tagged FIFO, read-only counts, GPIO source patterns and real timed helper readback/identity on Exact/Fast. Outside `make test`. |
-| `test-zodiac-graphics-gpio` | Virtual two-bank GPIO, direction/latch/pull-down state, logical output pads, stored readback, unknown inputs and strict/reset/access guards. Outside `make test`. |
-| `test-zodiac-i2c-image` | Private I2C image parsing, exact length and explicit endpoint attachment with a synthetic ROM. Outside `make test`. |
-| `test-imx1-sysctrl` | SCM GCCR/FMCR configuration, guarded boot and memory mux changes, fetch isolation and Timer 1 phase. Outside `make test`. |
-| `test-imx1-eim` | EIM chip-select register state and strict bootstrap limits. Outside `make test`. |
-| `test-zodiac-mmio` | Bootstrap register/RAM state and Exact/Fast probe checks. Optional `build/out/test-zodiac-mmio-probe ROM` compares private scenarios. Outside `make test`. |
-| `test-imx1` | Every i.MX1 test below. Outside `make test`. |
-| `test-imx1-mmcsd` | MMC/SD controller registers. Outside `make test`. |
-| `test-imx1-mmcsd-card` | MMC/SD controller with a card behind it. Outside `make test`. |
-| `test-imx1-memory-dma` | i.MX1 memory-to-memory DMA: the move, DISR and interrupt timing, guards, abort, reset and saved state. Outside `make test`. |
-| `test-imx1-uart` | i.MX1 UART registers and FIFOs. Outside `make test`. |
-| `test-imx1-mpll-retune` | Equal-frequency MCU PLL reprogramming and the CPU handoff. Outside `make test`. |
-| `test-imx1-rtc-live-writes` | RTC interrupt configuration with an active watchdog. Outside `make test`. |
-| `test-imx1-run-cache` | The UART cache flag survives board assignment. Outside `make test`. |
-| `test-zodiac-asp-pen` | The ASP pen path with a generated ROM, or `FROND_ZODIAC_ASP_ROM`. Outside `make test`. |
-| `test-zodiac-bounded` | Bounded Zodiac machine runs. Outside `make test`. |
-| `test-zodiac-cscr-ssi-clocks` | Independent SSI serial and bus-clock divider changes. Outside `make test`. |
+| `test-zodiac-cs5-reset` | Explicit opaque W4200 reset-status input, all 256 samples, native reset-helper PC/EIM/width/phase guards, configured aperture/defaults and the full identity guard. |
+| `test-zodiac-cs5-configuration` | Configured virtual aperture, native defaults transaction, rejected access state preservation and unknown full identity/revision. |
+| `test-zodiac-virtual-graphics` | Explicit virtual 5744 identity/revision, reset and interface configuration state, strict guards, invalid profile options and synthetic Exact/Fast setup. |
+| `test-zodiac-graphics-memory` | Native window programming/readback, bounded CPU/GPU memory views, byte lanes, dirty spans, reset retention and paired lookup state. Synthetic probe bus access runs with `test-zodiac-virtual-graphics` in Exact/Fast. |
+| `test-zodiac-graphics-controller` | Native BIST/memory setup, external-memory RMW and mode commands, state-derived polling, guest-cycle completion and VRAM gating. Width, caller, value and sequence rejection plus reset retention. |
+| `test-zodiac-graphics-engine` | Native engine/scissor setup, bounded empty-ring configuration, address/tag fields and stored option RMW. Rejected transactions, EIM changes, reset and opening the following display transaction. |
+| `test-zodiac-graphics-commands` | Bounded native context packets, guest-timed solid RGB565 paint, busy/consumer readback, rejection atomicity, clipping and byte order. |
+| `test-zodiac-graphics-gpu` | The host GPU path against the CPU model: every fill kind the GPU takes, sources in either bank, fills left to the CPU, CPU reads and writes of every width on pages the GPU holds (masked writes and their patches), the differential mode and recovery from an injected GL error. `--bench FRAMES [SIZE [a4]]` times a fill-heavy frame loop with and without the GPU. Exits 77 (skipped) with no usable GPU. |
+| `test-zodiac-graphics-display` | Staged/active display words, guest latch and scan deadlines, clock requests, RGB565 conversion, stride/bounds, independent dirty generations and reset. Synthetic bus/frame Exact/Fast runs with `test-zodiac-virtual-graphics`. |
+| `test-zodiac-cs5-bus` | Fixed/DTACK/WAIT handshakes, guest HCLK stalls and timeout, narrow ports, GPIO mux, unknown-data guards, retained VRAM, asynchronous clock partitions and full synthetic Exact/Fast timer IRQ boundary. |
+| `test-zodiac-graphics-clocks` | Register-driven virtual PLL and counter, DAC/gain/offset/range, lock and measurement deadlines, normal/fast dividers and multiple calibrated targets. |
+| `test-zodiac-graphics-interrupts` | GPU masked pending, enables, W1C and knownness; explicit A13 ownership, timed status/acknowledgement and scan events during CS5 waits with Exact/Fast IRQ/FIQ parity. |
+| `test-zodiac-graphics-acquisition` | Explicit virtual raw axes and mode-1 input, native bounded polling, guest-time conversion, reset/cancellation, retained tagged FIFO, read-only counts, GPIO source patterns and real timed helper readback/identity on Exact/Fast. |
+| `test-zodiac-graphics-gpio` | Virtual two-bank GPIO, direction/latch/pull-down state, logical output pads, stored readback, unknown inputs and strict/reset/access guards. |
+| `test-zodiac-i2c-image` | Private I2C image parsing, exact length and explicit endpoint attachment with a synthetic ROM. |
+| `test-imx1-sysctrl` | SCM GCCR/FMCR configuration, guarded boot and memory mux changes, fetch isolation and Timer 1 phase. |
+| `test-imx1-eim` | EIM chip-select register state and strict bootstrap limits. |
+| `test-zodiac-mmio` | Bootstrap register/RAM state and Exact/Fast probe checks. Optional `build/out/test-zodiac-mmio-probe ROM` compares private scenarios. |
+| `test-imx1` | Every i.MX1 test below. |
+| `test-imx1-mmcsd` | MMC/SD controller registers. |
+| `test-imx1-mmcsd-card` | MMC/SD controller with a card behind it. |
+| `test-imx1-memory-dma` | i.MX1 memory-to-memory DMA: the move, DISR and interrupt timing, guards, abort, reset and saved state. |
+| `test-imx1-uart` | i.MX1 UART registers and FIFOs. |
+| `test-imx1-mpll-retune` | Equal-frequency MCU PLL reprogramming and the CPU handoff. |
+| `test-imx1-rtc-live-writes` | RTC interrupt configuration with an active watchdog. |
+| `test-imx1-run-cache` | The UART cache flag survives board assignment. |
+| `test-zodiac-asp-pen` | The ASP pen path with a generated ROM, or `FROND_ZODIAC_ASP_ROM`. |
+| `test-zodiac-bounded` | Bounded Zodiac machine runs. |
+| `test-zodiac-cscr-ssi-clocks` | Independent SSI serial and bus-clock divider changes. |
 | `test-zodiac-fast-lean` | The Fast engine's lean path against Exact: TLB flush on CP15 writes, the stop pc and an unsupported access. Outside `make test`. |
-| `test-zodiac-gpio-event` | Firmware-free GPIO scenarios through the command-line probe. Outside `make test`. |
-| `test-zodiac-graphics-a4` | Graphics A4 copy packets, with private files from `FROND_ZODIAC_A4_*`. Outside `make test`. |
-| `test-zodiac-graphics-packed-mono` | Packed monochrome graphics through the probe. Outside `make test`. |
-| `test-zodiac-graphics-plain-copy` | Plain graphics copy packets, the stretch blit at every ratio, line packets and the backlight word with drawing queued, with private files from `FROND_ZODIAC_PLAIN_*`. Outside `make test`. |
-| `test-zodiac-graphics-sd` | The SD slot as the graphics side sees it, with a card: detect, init, PIO reads and writes, errors, and save and load mid-transfer. Outside `make test`. |
-| `test-zodiac-session-cards` | A Zodiac session with a card in each slot saves and loads with both, with slot 2 ejected, with one card, and after slot 2's card was taken out. Outside `make test`. |
-| `test-zodiac-idle-wake` | MCU PLL shutdown and qualified WFI wake. Outside `make test`. |
-| `test-zodiac-live-controls` | Live controls (pen, keys, stick) on a running Zodiac machine. Outside `make test`. |
+| `test-zodiac-gpio-event` | Firmware-free GPIO scenarios through the command-line probe. |
+| `test-zodiac-graphics-a4` | Graphics A4 copy packets, with private files from `FROND_ZODIAC_A4_*`. |
+| `test-zodiac-graphics-packed-mono` | Packed monochrome graphics through the probe. |
+| `test-zodiac-graphics-plain-copy` | Plain graphics copy packets, the stretch blit at every ratio, line packets and the backlight word with drawing queued, with private files from `FROND_ZODIAC_PLAIN_*`. |
+| `test-zodiac-graphics-sd` | The SD slot as the graphics side sees it, with a card: detect, init, PIO reads and writes, errors, and save and load mid-transfer. |
+| `test-zodiac-session-cards` | A Zodiac session with a card in each slot saves and loads with both, with slot 2 ejected, with one card, and after slot 2's card was taken out. |
+| `test-zodiac-idle-wake` | MCU PLL shutdown and qualified WFI wake. |
+| `test-zodiac-live-controls` | Live controls (pen, keys, stick) on a running Zodiac machine. |
 | `test-zodiac-ymf-ready` | The Zodiac boot's chip power cycle (35 s and 40 s), sleep and wake end their YMF768 power waits in a few tries, run in Exact and Fast from a state Fast saved just before: screen times, frames and chip registers the same in both. A load from a state saved mid power-up gives the same register reads (within one in Fast) and chip registers. Needs the Zodiac ROM in `FROND_DEVICE_IMAGES`. Outside `make test`. |
-| `test-zodiac-machine` | Qualified generated guests, one-shot against sliced execution. Outside `make test`. |
-| `test-zodiac-machine-state` | Zodiac machine save and load. Outside `make test`. |
-| `test-zodiac-machine-state-cli` | Two probe processes, one saves and the other loads and has to end like an uninterrupted run. Outside `make test`. |
-| `test-zodiac-machine-state-reject` | Zodiac machine states that must be refused. Outside `make test`. |
-| `test-zodiac-mmcsd-empty` | An empty MMC/SD slot, with a generated ROM or `FROND_ZODIAC_MMCSD_ROM`. Outside `make test`. |
-| `test-zodiac-normal-runtime` | The normal runtime's view turn, pen, stick and EEPROM identity, with no firmware. Outside `make test`. |
-| `test-zodiac-pcm-transport` | PCM transport and disabled UART startup. Outside `make test`. |
-| `test-zodiac-state-fingerprint` | The state layout fingerprint is the desktop's, so states move between hosts. Skipped without an NDK. Outside `make test`. |
-| `test-zodiac-stop-mode` | Stop mode: both PLLs off, CLK32 only, wake on the GPIO lines and the RTC. Outside `make test`. |
-| `test-zodiac-trace-window` | The trace window through the probe. Outside `make test`. |
-| `test-zodiac-video` | The W4200 video overlay as player code drives it: ring, window, YUV planes and format bits. Outside `make test`. |
+| `test-zodiac-machine` | Qualified generated guests, one-shot against sliced execution. |
+| `test-zodiac-machine-state` | Zodiac machine save and load. |
+| `test-zodiac-machine-state-cli` | Two probe processes, one saves and the other loads and has to end like an uninterrupted run. |
+| `test-zodiac-machine-state-reject` | Zodiac machine states that must be refused. |
+| `test-zodiac-mmcsd-empty` | An empty MMC/SD slot, with a generated ROM or `FROND_ZODIAC_MMCSD_ROM`. |
+| `test-zodiac-normal-runtime` | The normal runtime's view turn, pen, stick and EEPROM identity, with no firmware. |
+| `test-zodiac-pcm-transport` | PCM transport and disabled UART startup. |
+| `test-zodiac-state-fingerprint` | The state layout fingerprint is the desktop's, so states move between hosts. Skipped without an NDK. |
+| `test-zodiac-stop-mode` | Stop mode: both PLLs off, CLK32 only, wake on the GPIO lines and the RTC. |
+| `test-zodiac-trace-window` | The trace window through the probe. |
+| `test-zodiac-video` | The W4200 video overlay as player code drives it: ring, window, YUV planes and format bits. |
 | `bluetooth-opp-peer` | Build the OPP test peer, Bluetooth phone and SPP HotSync peer. |
 
 Tests in `make test`, by area:
@@ -1247,19 +1313,19 @@ Tests in `make test`, by area:
 | --- | --- |
 | CPU and engines | `test-cpu`, `test-arm920-fcse`, `test-arm920-jit-tables`, `test-arm-conditions`, `test-pxa270-wmmx`, `test-instruction-cache`, `test-mmu-fast-path`, `test-xscale-stale-dcache`, `test-mem-region-bounds`, `test-xscale-prefetch`, `test-jit-overshoot`, `test-jit-differential`, `test-jit-compile-thread`, `test-zodiac-jit`, `test-xscale-cost`, `test-xscale-cost-session` |
 | SoC and timing | `test-s3c2442`, `test-s3c2442-machine`, `test-pxa-timer`, `test-pxa-power`, `test-pxa255-udc`, `test-pxa255-udc-clock`, `test-pxa255-udc-dma`, `test-pxa255-udc-dma-state`, `test-pxa270-udc`, `test-scheduler`, `test-microwire64x16`, `test-pxa-clock`, `test-pxa-faster` |
-| Device state and sessions | `test-tx-state`, `test-e2-state`, `test-tg50-state`, `test-clie-gamepad`, `test-device-profiles`, `test-device-controls`, `test-palm-candidate-art` (art for Palms not emulated yet, `PALM_CANDIDATE_ART_OUT` for preview PNGs), `test-sony-candidate-art` (art for CLIÉs not emulated yet, `SONY_CANDIDATE_ART_OUT` for preview PNGs), `test-e2-family-peripherals`, `test-multi-touch`, `test-68k-frame-bounds`, `test-68k-bus-state`, `test-session-v7`, `test-frond-68k`, `test-checkpoint-input`, `test-export-checkpoint`, `test-replay-snapshot`, `test-lifecycle`, `test-shortcut-keys`, `test-dana-host-keys`, `test-savestate-layout` |
+| Device state and sessions | `test-tx-state`, `test-e2-state`, `test-tg50-state`, `test-clie-gamepad`, `test-device-profiles`, `test-device-controls`, `test-palm-candidate-art` (art for Palms not emulated yet, `PALM_CANDIDATE_ART_OUT` for preview PNGs), `test-sony-candidate-art` (art for CLIÉs not emulated yet, `SONY_CANDIDATE_ART_OUT` for preview PNGs), `test-e2-family-peripherals`, `test-multi-touch`, `test-68k-frame-bounds`, `test-68k-bus-state`, `test-session-v7`, `test-frond-68k`, `test-checkpoint-input`, `test-export-checkpoint`, `test-replay-snapshot`, `test-lifecycle`, `test-shortcut-keys`, `test-dana-host-keys`, `test-savestate-layout`, `test-controller-map`, `test-controller-map-live`, `test-controller-hotplug`, `test-host-controllers`, `test-window-layout` |
 | Palm databases | `test-native-database`, `test-native-primitives`, `test-native-governor`, `test-db-list`, `test-db-backup` |
 | Storage | `test-sd-image`, `test-sd`, `test-pxa-mmc` (memory SD and SDIO registers, transfers and interrupts), `test-sd-lifecycle` (partial transfers, removal and state compatibility), `test-card-backing`, `test-nand-store-fail` (a NAND write the backing refuses reports fail to the guest and the core carries on), `test-memory-stick-controller`, `test-memory-stick-media`, `test-ms-logical-equivalence` (the version 2 stick layout against the flat physical model, `build/out/test-ms-logical-equivalence SEQUENCES OPERATIONS` for a longer run), `test-memory-stick-pro`, `test-card-tool`, `test-storage-settle` (needs mtools), `test-storage-fat` (needs mtools), `test-storage-ms` (classic stick writes, the settled check and blank stick formats, needs mtools), `test-card-swap` (its firmware part on whichever smoke sessions are in `FROND_ARM_SESSIONS`), `test-card-reinsert` (the same sessions), `test-tg50-sd-refusal` (the TG50 smoke session; `sd-*` commands are refused on a Memory Stick device), `test-card-install`, `test-68k-card-swap` |
-| Audio | `test-sdl-audio`, `test-fast-audio`, `test-earlier-audio`, `test-audio-results`, `test-pxa-i2s-audio`, `test-tg50-pwm-audio`, `test-tg50-microphone-adc`, `test-tg50-microphone-dma`, `test-tg50-microphone-state`, `test-z72-microphone`, `test-z72-voice-memo`, `test-tg50-call-budget`, `test-tg50-pace`, `test-tg50-audio-replay`, `test-tg50-serial-board`, `test-tg50-serial-configuration` |
+| Audio | `test-sdl-audio`, `test-fast-audio`, `test-earlier-audio`, `test-audio-results`, `test-pxa-i2s-audio`, `test-tg50-pwm-audio`, `test-tg50-microphone-adc`, `test-tg50-microphone-dma`, `test-tg50-microphone-state`, `test-z72-microphone`, `test-tg50-call-budget`, `test-tg50-pace`, `test-tg50-audio-replay`, `test-tg50-serial-board`, `test-tg50-serial-configuration`, `test-sony-ma2-fm` |
 | Camera | `test-z72-camera`, `test-z72-camera-host`, `test-iwmmxt-shift`, `test-iwmmxt-ops` |
-| Serial, USB, infrared | `test-uart-lifecycle`, `test-uart-checkpoint`, `test-uart-flow`, `test-uart-dma-peer`, `test-tx-serial`, `test-hotsync-line`, `test-host-serial`, `test-pty-link`, `test-usb-enumeration`, `test-usb-host-fixture`, `test-usb-bridge`, `test-usb-bridge-soc`, `test-irda-endpoint`, `test-irda-link`, `test-irda-results`, `test-keyboard`, `test-zodiac-usb-function` |
-| Dana USB, printing and Wi-Fi | `test-68k-card-provider`, `test-68k-dana`, `test-68k-sd`, `test-68k-vz-registers`, `test-dana-card-inventory`, `test-isp-frame`, `test-isp-host-atl`, `test-isp-host-irq`, `test-isp-host-pio`, `test-isp-host-root`, `test-print-text`, `test-raw-print-file`, `test-raw-print-job`, `test-usb-raw-printer`, `test-usb-printer-runtime`, `test-usb-prism2-adapter` (the adapter leaf), `test-net-wifi-router` (the shared Ethernet router), `test-usb-wifi-runtime` (the Dana's adapter on the ISP1161 port: enumeration, slirp ARP, supply, port reset, swap with the printer, reset, load, a load mid frame and a rejected load), `test-dana-wifi-module` (the Dana Wireless's built-in Wi-Fi module). `desktop-print` in `make test-desktop` covers the USB port row |
+| Serial, USB, infrared | `test-uart-lifecycle`, `test-uart-checkpoint`, `test-uart-flow`, `test-uart-dma-peer`, `test-tx-serial`, `test-hotsync-line`, `test-host-serial`, `test-pty-link`, `test-usb-enumeration`, `test-usb-host-fixture`, `test-usb-bridge`, `test-usb-bridge-soc`, `test-irda-endpoint`, `test-irda-link`, `test-irda-results`, `test-keyboard`, `test-zodiac-usb-function`, `test-mediaq-usb` |
+| Dana USB, printing and Wi-Fi | `test-68k-dana`, `test-68k-vz-registers`, `test-print-text`, `test-net-wifi-router` (the shared Ethernet router). `desktop-print` in `make test-desktop` covers the USB port row |
 | Battery | `test-battery-power`, `test-pxa-battery-pins`, `test-68k-battery`, `test-zodiac-battery` |
-| Sync Manager | `test-sync-engine`, `test-sync-pim`, `test-sync-airsync`, `test-sync-pwi` |
+| Sync Manager | `test-sync-engine`, `test-sync-pim`, `test-sync-airsync`, `test-sync-pwi`, `test-sync-files`, `test-sync-jni` |
 | Link protocol | `test-link-protocol` |
 | Bluetooth | `test-bluetooth`, `test-bluetooth-link`, `test-bluetooth-results`, `test-csr-bcsp`, `test-csr-controller-lifecycle`, `test-csr-peer-services` |
 | Network | `test-network`, `test-network-reliability`, `test-host-network`, `test-wifi`, `test-modem`, `test-ir-peer`, `test-ir-printer`, `test-acx100`, `test-rndis-host` |
-| Debugger and tools | `test-gdbstub`, `test-pace-debug`, `test-pace-step`, `test-debugger-inspect`, `test-developer-run`, `test-compatibility`, `test-gameplay-metrics`, `test-build-tools`, `test-render-link`, `test-audio-metrics`, `test-audio-timing`, `test-tx-baseline`, `test-menu-response`, `test-wm9712-irq`, `test-pxa-ac97-irq`, `test-pace-patch` |
+| Debugger and tools | `test-gdbstub`, `test-pace-debug`, `test-pace-step`, `test-debugger-inspect`, `test-developer-run`, `test-compatibility`, `test-gameplay-metrics`, `test-build-tools`, `test-render-link`, `test-audio-metrics`, `test-audio-timing`, `test-tx-baseline`, `test-menu-response`, `test-wm9712-irq`, `test-pxa-ac97-irq`, `test-pace-patch`, `test-gdbstub-68k-stop`, `test-fuzz-regressions`, `test-guest-memory`, `test-jit-fastmem-arena` |
 
 Not in `make test`. The first group builds a program and runs it with a private session, the rest are firmware-free and can be run by name:
 
@@ -1268,6 +1334,12 @@ Not in `make test`. The first group builds a program and runs it with a private 
 | `test-arm-speed`, `test-frond-68k-speed` | Runtime speed control on the T\|X smoke session or IIIx ROM, respectively. |
 | `test-frond-68k-auto-off` | Idle auto-off on IIIx and m515 ROMs from `FROND_DEVICE_IMAGES`. |
 | `test-frond-arm-big-install` | Large database installs on ARM smoke sessions. |
+| `test-frond-arm-batch-install` | The T\|X smoke session (`FROND_ARM_SESSIONS`/`palm-tx`, else `build/smoke/machines/palm-tx`). Thirteen installs in a row over the socket, timed: twelve small and one 2 MB with 521 resources, then all listed. |
+| `test-tx-hotsync-top-bar` | The T\|X smoke machine (`build/smoke/machines/palm-tx`). The top bar's HotSync presses on the USB cable that is up, without replugging it. Skipped without the machine. |
+| `test-palm-sdio-wifi` | Nothing. The Palm SDIO Wi-Fi Card: enumeration, firmware load, saved state, reset, and a cut firmware stream not switching the card to its runtime registers. |
+| `test-palm-prism-frame` | Nothing. Ethernet frames to and from the Palm Wi-Fi Card's 802.11 receive and transmit frames, at sizes 14 to 1514. |
+| `test-jit-differential-arm64-qemu` | Docker (`frond-arm64-cross` image) and `qemu-aarch64`. `make test-jit-differential` built for arm64 in `build/out/arm64-qemu` and run under qemu, with `JIT_DIFF_ARGS`. Forwards `FROND_JIT_FASTMEM`, `FROND_JIT_FASTMEM_VERIFY`, `FROND_JIT_STATS` and `BUILD_ONLY` to the container, and with `FROND_ARM64_FASTMEM_CHECKS=1` the arena fault and FCSE checks too. |
+| `test-jit-fastmem-arm64-qemu` | The same with `FROND_ARM64_FASTMEM_CHECKS=1` and `--seeds 1:1`. |
 | `test-battery-control` | Battery option and control socket on ARM and 68k smoke sessions. |
 | `test-zodiac-guest-calls`, `test-zodiac-resume` | Real-ROM guest database calls and reset, or save and resume parity, in Exact and Fast. Takes `ZODIAC_ROM` and `ZODIAC_STATE`. |
 | `test-zodiac-bluetooth` | Real-ROM radio relink, address persistence, OPP and DUN against the virtual Bluetooth controller and peers. Takes `ZODIAC_ROM` and `ZODIAC_STATE`. |
@@ -1282,8 +1354,8 @@ Not in `make test`. The first group builds a program and runs it with a private 
 | `test-frond-68k-busy` | IIIx 3.1 ROM, `m68k-palmos-gcc` and the 3.5 SDK in `~/Projects/palm/palm-os-sdk`. Database commands while an app is busy for 45 s. |
 | `test-frond-68k-install` | IIIx 3.1 ROM, `m68k-palmos-gcc` and the 3.5 SDK in `~/Projects/palm/palm-os-sdk`. Installs at the launcher and with another app in front, and install and export while hidden. |
 | `test-68k-ms` | Memory Stick controller (MB86189) on the 68k core, and runtime card changes for it. |
-| `test-68k-ez-uart-spi` | EZ and VZ UART receive with the receiver off, and the SPIM interrupt following its control bits. |
-| `test-68k-host-transport` | `frond-68k` host link pacing: bytes reach the guest at the line's rate after an idle spell, a drain and refill, and an IrDA frame gap. |
+| `test-68k-ez-uart-spi` | EZ and VZ UART receive with the receiver off, and the SPIM interrupt following its control bits. In `make test`. |
+| `test-68k-host-transport` | `frond-68k` host link pacing: bytes reach the guest at the line's rate after an idle spell, a drain and refill, and an IrDA frame gap. In `make test`. |
 | `test-frond-arm-install` | T\|X, E2, Zire 72 and TG50 smoke sessions (`FROND_ARM_SESSIONS`, else `build/smoke/machines`), `m68k-palmos-gcc` and the 3.5 SDK. The same installs on each ARM device, and host calls while the Palm sleeps. |
 | `test-link-irda-cores` | T\|X smoke session (`FROND_ARM_SESSIONS`, else `build/smoke/machines`) and the IR probe (`FROND_IR_PROBE`, else pilrc and the SDK). Two T\|X cores beam to each other over two link hubs on loopback, also after one sleeps and wakes. |
 | `test-host-call-wake` | T\|X and Zire 72 smoke sessions as above. A GDB breakpoint on EvtWakeup: `guest-ready` wakes nothing, a host call wakes at most once. |
@@ -1298,6 +1370,13 @@ Not in `make test`. The first group builds a program and runs it with a private 
 | `test-host-microphone`, `test-host-microphone-state` | Nothing. Host microphone unit tests. |
 | `test-csr-bcsp-lifetime`, `test-bluetooth-opp-peer` | Nothing. Bluetooth unit tests. |
 | `test-bluetooth-dun` | `btvirt` (`BLUETOOTH_PROVIDER`, default `build/bluetooth-provider`). The Bluetooth phone end to end. |
+| `test-z72-voice-memo` | Zire 72 session in `Z72_SESSION`. Voice Memo records a fake 1 kHz microphone through the real ROM. Skipped without the session. |
+| `test-68k-card-provider`, `test-68k-sd`, `test-dana-card-inventory` | Nothing. Dana card image, SD and card inventory unit tests. |
+| `test-isp-frame`, `test-isp-host-atl`, `test-isp-host-irq`, `test-isp-host-pio`, `test-isp-host-root` | Nothing. Unit tests of the Dana's ISP1161 USB host (`EmRegsISPDana`): frames, ATL, interrupts, PIO and the root hub. |
+| `test-raw-print-file`, `test-raw-print-job`, `test-usb-raw-printer`, `test-usb-printer-runtime` | Nothing. Raw print file and job unit tests, and the Dana's USB raw printer and its runtime. |
+| `test-usb-prism2-adapter` | The Prism 2.5 adapter leaf. |
+| `test-usb-wifi-runtime` | The Dana's adapter on the ISP1161 port: enumeration, slirp ARP, supply, port reset, swap with the printer, reset, load, a load mid frame and a rejected load. |
+| `test-dana-wifi-module` | The Dana Wireless's built-in Wi-Fi module. |
 
 Dana core keyboard commands are `dana-down NAME`, `dana-up NAME` and
 `dana-text TEXT`, in the console and control socket. Names come from
