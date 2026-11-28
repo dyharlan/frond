@@ -239,7 +239,9 @@ struct WinSsp {
 // byte from the FIFO and raises the interrupt while 4 or fewer are left; COEOI clears it. ASSUMPTION
 // "Windermere codec FIFO": the interrupt at half full, the last byte sent again when the FIFO runs dry, a byte
 // written to a full FIFO dropped, the FIFO emptied and the sample clock started afresh when CONFG turns it on
-// or off, COLFG's other bits 0, and CODR reads as 0x55 (the Revo has no microphone).
+// or off (on also starts from 0x55, so a new sound doesn't begin with the last one's byte), an interrupt
+// already raised staying up after CONFG turns it off until COEOI, COLFG's other bits 0, and CODR reads as 0x55
+// (the Revo has no microphone).
 struct WinCodec {
     static constexpr unsigned depth = 8, ticksPerSample = 64;
     static constexpr uint8_t silence = 0x55;
@@ -271,6 +273,7 @@ struct WinCodec {
         const bool was = on();
         confg = v & 0xff;
         if (was != on()) clearFifo();
+        if (!was && on()) out = silence;
     }
     // 512 kHz ticks to the next sample, UINT64_MAX while off.
     uint64_t ticksToEvent() const { return on() ? ticksPerSample - phase : UINT64_MAX; }

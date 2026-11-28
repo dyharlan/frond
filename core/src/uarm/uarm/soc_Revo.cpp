@@ -94,6 +94,10 @@ void SocRevo::PushFrame(uint32_t frame) {
     capturePeak = std::max(capturePeak, peak);
 }
 
+SocRevo::~SocRevo() {
+    if (capture) std::fclose(capture);
+}
+
 bool SocRevo::SetPcmCapture(const std::string& path) {
     if (capture) std::fclose(capture);
     capture = path.empty() ? nullptr : std::fopen(path.c_str(), "wb");

@@ -89,6 +89,11 @@ class SocRevo : public SoC {
 
    private:
     SocRevo() = default;
+
+   public:
+    ~SocRevo();
+
+   private:
     void PumpInput();
     // After a load or reset: host keys and pen up, the frame drawn again.
     void StateChanged();

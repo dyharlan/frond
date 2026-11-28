@@ -22,6 +22,7 @@
 #pragma GCC diagnostic pop
 #include "SerialPrinter.h"
 #include "ir/Sir.h"
+#include "machine_state_archive.h"
 #include "revo_board.h"
 #include "revo_gauge.h"
 #include "revo_power.h"
@@ -443,6 +444,46 @@ void testCodecState() {
     std::vector<uint8_t> loaded;
     assert(m->saveState(loaded, why));
     assert(loaded == ranOn);
+    // A version 7 state (no CODC section, its own layout fingerprint) loads with the FIFO empty and runs on.
+    {
+        StateContainerReader file;
+        assert(file.open(saved.data(), saved.size()) == StateContainerError::ok);
+        std::vector<uint8_t> old;
+        StateContainerWriter writer(old, file.coreRevision,
+                                    stateLayoutMix(stateLayoutMix(0xcbf29ce484222325ull, 0x57494e44), 7), file.flags);
+        for (const char* name : {"WINI", "CPU ", "ICAC", "TLB ", "C710", "DRAM", "BLKS", "EEPR", "BQ18", "MACH"}) {
+            const char fourcc[5] = {name[0], name[1], name[2], name[3], 0};
+            const StateSection* s = file.find(stateFourcc(fourcc));
+            assert(s);
+            const bool machine = s->version == WindermereMachine::stateVersion;
+            StateWriter w = writer.begin(s->fourcc, machine ? 7 : s->version);
+            w.DoBuffer(const_cast<uint8_t*>(saved.data() + s->offset), size_t(s->size));
+            writer.end();
+        }
+        assert(file.find(stateFourcc("CODC")));
+        writer.finish();
+        auto v7 = make(program);
+        assert(v7->loadState(old.data(), old.size(), why));
+        assert(v7->soc.codec.on() && v7->soc.codec.count == 0 && v7->soc.codec.phase == 0 && v7->soc.codec.played == 0);
+        const uint64_t at = v7->nanoseconds();
+        for (unsigned n = 0; n < 50; ++n) assert(v7->run(1000) == WinStop::budget);
+        assert(v7->nanoseconds() > at && v7->soc.codec.played == 21 && v7->soc.codec.underruns == 21);
+        // A state with an unknown fingerprint is still refused.
+        std::vector<uint8_t> bad;
+        StateContainerWriter badWriter(bad, file.coreRevision, 12345, file.flags);
+        badWriter.finish();
+        assert(!v7->loadState(bad.data(), bad.size(), why));
+    }
+    // A restart sends 0x55 first, not the last sound's byte.
+    {
+        auto r = make(program);
+        wr(*r, 0xa04, 3, 1);
+        wr(*r, 0xa00, 0xaa, 1);
+        assert(r->run(3000) == WinStop::budget && r->soc.codec.out == 0xaa);
+        wr(*r, 0xa04, 0, 1);
+        wr(*r, 0xa04, 3, 1);
+        assert(r->soc.codec.out == 0x55);
+    }
     // Off, no events: a long run takes one step.
     wr(*m, 0xa04, 0, 1);
     const uint64_t played = m->soc.codec.played;
