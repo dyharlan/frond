@@ -709,6 +709,12 @@ class DesktopControl {
                 frondPlp::LaunchApp(remote, app, std::move(done));
             }, true);
         }
+        if (command == "psion-sync") {
+            if (!path.empty()) return {false, "argument", "This command takes no argument."};
+            return run([](Remote& remote, std::function<void(JobResult)> done) {
+                frondPlp::SyncPsionPim(remote, std::move(done));
+            }, true);
+        }
         if (command == "psion-backup" || command == "psion-restore") {
             if (!frondPosix::IsAbsolutePath(path)) return {false, "argument", "An absolute folder path is required."};
             if (command == "psion-backup")

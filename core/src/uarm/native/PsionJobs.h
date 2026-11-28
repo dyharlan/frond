@@ -18,6 +18,7 @@
 #undef errNone
 #include "plp/PlpServices.h"
 #include "sync/PsionBackup.h"
+#include "sync/PsionSync.h"
 #pragma pop_macro("errNone")
 #include "soc_Revo.h"
 

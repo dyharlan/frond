@@ -285,6 +285,14 @@ test-sync-pim: $(COMMON_LIB)
 		-o $(OBJ_ROOT)/test-sync-pim
 	timeout 120 $(OBJ_ROOT)/test-sync-pim $(OBJ_ROOT)/sync-pim-scratch
 
+.PHONY: test-epoc-pim
+test: test-epoc-pim
+test-epoc-pim: $(COMMON_LIB)
+	mkdir -p $(OBJ_ROOT)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -Icore/src/common/sync tests/epoc-pim.cpp $(COMMON_LIB) -lpthread \
+		-o $(OBJ_ROOT)/test-epoc-pim
+	timeout 120 $(OBJ_ROOT)/test-epoc-pim $(OBJ_ROOT)/epoc-pim-work
+
 .PHONY: test-sync-airsync
 test: test-sync-airsync
 test-sync-airsync: $(COMMON_LIB)
