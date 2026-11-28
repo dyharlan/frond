@@ -1428,6 +1428,7 @@ open class FrondActivity : SDLActivity() {
         val scope = barOwner?.lifecycleScope ?: return
         if (bar.syncStarting || bar.syncRunning || menuModel?.busy != null || leaving) return
         bar.syncStarting = true
+        var linkJob = false
         val networkHotSync = protocol == SyncProtocol.HOT_SYNC && (menuModel?.device ?: launchDevice()).supportsNetworkHotSync()
         scope.launch {
             try {
@@ -1442,15 +1443,24 @@ open class FrondActivity : SDLActivity() {
                     } else if (protocol == SyncProtocol.ACTIVE_SYNC) {
                         link.request(protocol.startCommand, PartnershipQuestion.START_ARGUMENT, timeoutSeconds = 10)
                     } else if (protocol == SyncProtocol.PSION) {
-                        // The reply comes when the sync is over.
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { bar.syncStatus = "Syncing Contacts" }
-                        link.request(protocol.startCommand, timeoutSeconds = 600)
+                        // The reply comes when the sync is over; Cancel in the busy dialog stops it.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            bar.syncStatus = "Syncing Contacts"
+                            linkJob = menuModel?.beginLinkJob("Syncing Contacts") { link.cancelFiles() } == true
+                        }
+                        link.request(protocol.startCommand, timeoutSeconds = 3600)
                     } else link.request(protocol.startCommand, timeoutSeconds = 10)
                 }
                 if (reply == null) bar.syncAssignment = true
                 else if (protocol == SyncProtocol.PSION) {
                     bar.syncStatus = null
-                    menuModel?.note = (if (reply.ok) "Sync complete. " else "Sync failed. ") + reply.message
+                    // No answer yet isn't a failure: the core may still finish, and its sync state says how it went.
+                    menuModel?.note = when {
+                        reply.ok -> "Sync complete. ${reply.message}"
+                        reply.code == "timeout" -> "The sync is still running. Its result shows when it ends."
+                        reply.code == "cancelled" -> "Sync cancelled. The Psion and the profile are as they were."
+                        else -> "Sync failed. ${reply.message}"
+                    }
                     bar.syncRefresh++
                 } else if (!reply.ok || reply.code == "network") menuModel?.note = reply.message
                 else if (bar.syncStatus == null) bar.syncStatus = "Starting ${protocol.label}"
@@ -1459,6 +1469,7 @@ open class FrondActivity : SDLActivity() {
             } catch (e: Exception) {
                 menuModel?.note = e.message ?: "Couldn't start ${protocol.label}."
             } finally {
+                if (linkJob) menuModel?.endLinkJob()
                 bar.syncStarting = false
             }
         }

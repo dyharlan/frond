@@ -193,6 +193,26 @@ class RunningModel(
         return waitingForGdb
     }
 
+    // A job on the link the core can cancel (psion-sync): Busy shows label, and its Cancel runs cancel.
+    @Volatile private var linkCancel: (() -> Unit)? = null
+
+    fun beginLinkJob(label: String, cancel: () -> Unit): Boolean {
+        if (busy != null) return false
+        busy = label
+        progress = null
+        canCancelFiles = true
+        cancellingFiles = false
+        linkCancel = cancel
+        return true
+    }
+
+    fun endLinkJob() {
+        linkCancel = null
+        busy = null
+        canCancelFiles = false
+        cancellingFiles = false
+    }
+
     fun job(label: String, failTitle: String, cancellable: Boolean = false, work: (SdCard) -> Unit) {
         val c = card ?: return
         if (busy != null || waiting()) return
@@ -270,6 +290,11 @@ class RunningModel(
 
     fun cancelFiles() {
         if (!canCancelFiles || cancellingFiles) return
+        linkCancel?.let {
+            cancellingFiles = true
+            activity.lifecycleScope.launch(Dispatchers.IO) { it() }
+            return
+        }
         cardCancel?.let {
             it.set(true)
             cancellingFiles = true
