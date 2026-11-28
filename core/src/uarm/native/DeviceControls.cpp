@@ -4863,7 +4863,8 @@ void paintRevoLid(Canvas& canvas, RevoVariant variant, const RevoArt& art, const
             canvas.paint(x0,y0,x1,y1,[](float,float) {return 1.f;},[&](float,float,Rgb) {
                 return down ? Rgb{96,100,96} : Rgb{226,220,128};
             });
-        const float cx=(x0+x1)*0.5f,cy=(y0+y1)*0.5f,s=k.bounds.h>40 ? 1.15f : 1.f;
+        const float cx=(x0+x1)*0.5f,cy=(y0+y1)*0.5f;
+        const float s=k.bounds.w>50 ? 1.15f : std::min(1.f,(k.bounds.h-1)/27.f);
         canvas.paint(cx-14*s,cy-13*s,cx+14*s,cy+13*s,[&](float x,float y) {
             return canvas.edge(revoIcon(k.mark,(x-cx)/s,(y-cy)/s)*s);
         },[&](float,float,Rgb) {return down ? revoGlow : Rgb{72,78,76};});
@@ -5220,9 +5221,9 @@ void drawDanaKeyCaps(SDL_Renderer* renderer,const SDL_Rect& dest,int width,int h
 const RevoArt& revoArt(RevoLegends legends) {
     // Rows, cap sizes and legends follow photos of the Revo; row and column are the Windermere
     // keyboard matrix (port A bit, KSCAN column) as MAME's psion5mx inputs give it. The matrix
-    // places left unused are the 5mx's dictaphone keys. Silkscreen icons are in digitiser units:
-    // five 33-high icons left of the LCD, then System under them and eight 60-wide icons under
-    // the LCD.
+    // places left unused are the 5mx's dictaphone keys. Silkscreen icons are in digitiser units at
+    // the areas EPOC answers to (a tap sweep of the 1.06(390) ROM, LCD at (45,5)): five icons left
+    // of the LCD, System under them and eight icons under the LCD.
     using M=RevoMark;
     const auto K=RevoPart::keyboard,S=RevoPart::silkscreen;
     const SDL_Rect none{0,0,0,0};
@@ -5268,20 +5269,20 @@ const RevoArt& revoArt(RevoLegends legends) {
         {"comma",K,{363,r5,u,h},none,",","/","Help",M::none,2,7},{"left",K,{407,r5,u,h},none,"","","Home",M::left,1,7},
         {"down",K,{451,r5,u,h},none,"","","PgDn",M::down,0,5},{"right",K,{495,r5,u,h},none,"","","End",M::right,0,7},
 
-        {"icon-menu",S,{0,0,45,33},none,"Menu","","",M::menu,-1,-1},
-        {"icon-clipboard",S,{0,33,45,33},none,"Clipboard","","",M::clipboard,-1,-1},
-        {"icon-infrared",S,{0,66,45,33},none,"Infrared","","",M::infrared,-1,-1},
-        {"icon-zoom-in",S,{0,99,45,33},none,"Zoom in","","",M::zoomIn,-1,-1},
-        {"icon-zoom-out",S,{0,132,45,33},none,"Zoom out","","",M::zoomOut,-1,-1},
-        {"icon-system",S,{0,165,45,43},none,"System","","",M::system,-1,-1},
-        {"icon-contacts",S,{45,165,60,43},none,"Contacts","","",M::contacts,-1,-1},
-        {"icon-agenda",S,{105,165,60,43},none,"Agenda","","",M::agenda,-1,-1},
-        {"icon-email",S,{165,165,60,43},none,"Email","","",M::email,-1,-1},
-        {"icon-phone",S,{225,165,60,43},none,"Phone","","",M::phone,-1,-1},
-        {"icon-time",S,{285,165,60,43},none,"Time","","",M::time,-1,-1},
-        {"icon-calc",S,{345,165,60,43},none,"Calc","","",M::calc,-1,-1},
-        {"icon-jotter",S,{405,165,60,43},none,"Jotter","","",M::jotter,-1,-1},
-        {"icon-extras",S,{465,165,60,43},none,"Extras","","",M::extras,-1,-1},
+        {"icon-menu",S,{0,0,41,39},none,"Menu","","",M::menu,-1,-1},
+        {"icon-clipboard",S,{0,39,41,36},none,"Clipboard","","",M::clipboard,-1,-1},
+        {"icon-infrared",S,{0,75,41,34},none,"Infrared","","",M::infrared,-1,-1},
+        {"icon-zoom-in",S,{0,109,41,35},none,"Zoom in","","",M::zoomIn,-1,-1},
+        {"icon-zoom-out",S,{0,144,41,21},none,"Zoom out","","",M::zoomOut,-1,-1},
+        {"icon-system",S,{0,170,66,38},none,"System","","",M::system,-1,-1},
+        {"icon-contacts",S,{66,170,58,38},none,"Contacts","","",M::contacts,-1,-1},
+        {"icon-agenda",S,{124,170,58,38},none,"Agenda","","",M::agenda,-1,-1},
+        {"icon-email",S,{182,170,58,38},none,"Email","","",M::email,-1,-1},
+        {"icon-phone",S,{240,170,58,38},none,"Phone","","",M::phone,-1,-1},
+        {"icon-time",S,{298,170,58,38},none,"Time","","",M::time,-1,-1},
+        {"icon-calc",S,{356,170,57,38},none,"Calc","","",M::calc,-1,-1},
+        {"icon-jotter",S,{413,170,57,38},none,"Jotter","","",M::jotter,-1,-1},
+        {"icon-extras",S,{470,170,57,38},none,"Extras","","",M::extras,-1,-1},
     };
     // US caps differ on 2, 3, 4 and the key right of L, as MAME's revo_us inputs give them.
     static const auto us=[] {

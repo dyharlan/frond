@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
         const auto& a=uk.keys[i];
         const bool keys=a.part==RevoPart::keyboard;
         const int w=keys ? revoBodyWidth : revoDigitiserWidth,h=keys ? revoKeyboardHeight : revoDigitiserHeight;
-        assert(inside(a.bounds,w,h) && a.bounds.w>=24 && a.bounds.h>=24);
+        assert(inside(a.bounds,w,h) && a.bounds.w>=24 && a.bounds.h>=(keys ? 24 : 20));
         if(a.lower.w>0)assert(keys && inside(a.lower,w,h) && a.lower.y==a.bounds.y+a.bounds.h);
         if(keys)assert(!SDL_HasIntersection(&a.bounds,&revoChargeLight));
         else {assert(!SDL_HasIntersection(&a.bounds,&lcd));iconArea+=a.bounds.w*a.bounds.h;}
@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
                 if(r->w>0 && s->w>0)assert(!SDL_HasIntersection(r,s));
         }
     }
-    assert(iconArea==45*165+45*43+8*60*43);
+    assert(iconArea==41*165+revoDigitiserWidth*38);
 
     // Layouts: centred, inside the view, filling one side, the LCD 3:1 in the panel, every key
     // and icon hit at its centre, the LCD hitting nothing, pen points in digitiser units.
