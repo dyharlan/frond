@@ -47,6 +47,13 @@ class HostUartPort {
         (void)dtr;
         return false;
     }
+    // How many times the guest's DTR at the cable has gone low and gone high since the port was made, so a
+    // host can see a change between two of its looks. False on a port that doesn't count them.
+    virtual bool DtrEdges(uint32_t& drops, uint32_t& rises) const {
+        (void)drops;
+        (void)rises;
+        return false;
+    }
 };
 
 // The infrared port of a board: the transceiver behind its UART, fed through SerialHostHooks.

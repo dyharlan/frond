@@ -1193,12 +1193,34 @@ class DesktopControl {
         }
         if (command == "serial-state") return {true, "serial", SerialState(ctx)};
         if (command == "serial-mode") {
+            // What holds the port now, put back if the new one won't start.
+            enum class Held { none, serial, modem, printer } held = Held::none;
+            HostSerial::Config heldConfig;
+            if (ctx.serialPrinter && ctx.serialPrinter->Active()) held = Held::printer;
+            else if (ctx.modem && ctx.modem->Active()) held = Held::modem;
+            else if (ctx.serial && ctx.serial->GetConfig().kind != HostSerial::Kind::off) {
+                held = Held::serial;
+                heldConfig = ctx.serial->GetConfig();
+            }
+            auto restore = [&](const std::string& why) -> Reply {
+                std::string ignored;
+                bool back = true;
+                if (held == Held::printer) back = ctx.serialPrinter->Start(ctx.serialPort, ignored);
+                else if (held == Held::modem) back = ctx.modem->Start(ctx.serialPort, ignored);
+                else if (held == Held::serial)
+                    back = ctx.serialPort ? ctx.serial->Start(ctx.serialPort, heldConfig, ignored)
+                                          : ctx.serial->Start(ctx.serialUart, heldConfig, ignored, ctx.serialRoute);
+                ctx.serialError = why;
+                if (held == Held::none || !back) return {false, "serial", why};
+                return {false, "serial", why + (!why.empty() && why.back() == '.' ? " " : ". ") + "The serial port is as it was."};
+            };
             if (path == "printer") {
                 if (!ctx.serialPrinter || !ctx.serial) return {false, "unsupported", "This serial port takes no printer."};
                 ctx.serial->Stop();
                 if (ctx.modem) ctx.modem->Stop();
                 ctx.serialError.clear();
-                if (!ctx.serialPrinter->Start(ctx.serialPort, ctx.serialError)) return {false, "serial", ctx.serialError};
+                std::string error;
+                if (!ctx.serialPrinter->Start(ctx.serialPort, error)) return restore(error);
                 return {true, "serial", SerialState(ctx)};
             }
             if (path == "modem") {
@@ -1207,23 +1229,23 @@ class DesktopControl {
                 ctx.serial->Stop();
                 if (ctx.serialPrinter) ctx.serialPrinter->Stop();
                 ctx.serialError.clear();
-                if (!ctx.modem->Start(ctx.serialPort, ctx.serialError)) return {false, "serial", ctx.serialError};
+                std::string error;
+                if (!ctx.modem->Start(ctx.serialPort, error)) return restore(error);
                 return {true, "serial", SerialState(ctx)};
             }
             HostSerial::Config config;
             if (!ctx.serial || !HostSerial::Parse(path, config))
                 return {false, "argument", ctx.serialPrinter && ctx.serialPort && caps.modem ? "Use off, pty, tcp:PORT, unix:PATH, sync, modem or printer." : caps.modem ? "Use off, pty, tcp:PORT, unix:PATH, sync or modem." : "Use off, pty, tcp:PORT, unix:PATH or sync."};
+            if (dynamic_cast<SocS3C2442*>(ctx.soc) && config.kind == HostSerial::Kind::syncManager)
+                return {false, "argument", "Use activesync-start serial."};
             if (ctx.modem) ctx.modem->Stop();
             if (ctx.serialPrinter) ctx.serialPrinter->Stop();
-            if (auto* device = dynamic_cast<SocS3C2442*>(ctx.soc)) {
-                if (config.kind == HostSerial::Kind::syncManager)
-                    return {false, "argument", "Use activesync-start serial."};
-                device->StopSerialActiveSync();
-            }
+            if (auto* device = dynamic_cast<SocS3C2442*>(ctx.soc)) device->StopSerialActiveSync();
             // A new endpoint detaches the old one first; queued bytes are dropped.
             ctx.serialError.clear();
-            if (!(ctx.serialPort ? ctx.serial->Start(ctx.serialPort, config, ctx.serialError)
-                                : ctx.serial->Start(ctx.serialUart, config, ctx.serialError, ctx.serialRoute))) return {false, "serial", ctx.serialError};
+            std::string error;
+            if (!(ctx.serialPort ? ctx.serial->Start(ctx.serialPort, config, error)
+                                : ctx.serial->Start(ctx.serialUart, config, error, ctx.serialRoute))) return restore(error);
             return {true, "serial", SerialState(ctx)};
         }
         if (command == "usb-state") return {true, "usb", UsbState(ctx)};

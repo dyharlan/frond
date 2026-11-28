@@ -372,6 +372,22 @@ void TestDecoderLimits() {
     EncodeFrame(withSyn, true, wire);
     for (uint8_t b : wire) frames += d.Feed(b);
     assert(frames == 3 && d.Frame() == withSyn);
+    // Escaped bytes count against the cap too: a frame of DLEs only, past the cap, is dropped.
+    wire.clear();
+    EncodeFrame(Bytes(FrameDecoder::maxFrame + 10, 0x10), true, wire);
+    uint64_t badBefore = d.BadFrames();
+    for (uint8_t b : wire) frames += d.Feed(b);
+    assert(frames == 3 && d.BadFrames() == badBefore + 1);
+    wire.clear();
+    EncodeFrame(Bytes(FrameDecoder::maxFrame + 10, 0x03), true, wire);
+    for (uint8_t b : wire) frames += d.Feed(b);
+    assert(frames == 3 && d.BadFrames() == badBefore + 2);
+    // A frame of exactly the cap in escaped bytes still gets through.
+    Bytes full(FrameDecoder::maxFrame, 0x10);
+    wire.clear();
+    EncodeFrame(full, true, wire);
+    for (uint8_t b : wire) frames += d.Feed(b);
+    assert(frames == 4 && d.Frame() == full);
 }
 
 // A reply carrying another request's operation id is dropped; the right one answers.
@@ -446,7 +462,7 @@ void TestLinkRestart() {
     link.Start(0);
     Feed(link, Hex("2400001234"), 1);
     for (int i = 0; i < 10; i++) link.Send({uint8_t(i)}, 2);
-    Drain(link);
+    // Frames still on the wire when EPOC restarts never reach the new link.
     Feed(link, Hex("21"), 3);
     auto f = Drain(link);
     assert(f.size() == 1 && f[0][0] == 0x24);
@@ -537,6 +553,9 @@ void TestClipboardFile() {
            "370000103b000010000000003bd5394714000000" "02" "33000010" "1d000000" "11000000");
     assert(f.size() == 0x21 + 0x11 + 1 && f[0x21 + 3] == 0xe9 && f[0x21 + 5] == '?' && f[0x21 + 7] == 6);
     assert(ClipboardText(f) == "Caf\xc3\xa9 ?1\nnext\tline");
+    // Bad UTF-8 is '?': a lone continuation byte, a cut short pair before ASCII, a cut short three at the end.
+    Bytes bad = ClipboardFile("a\x80" "b\xc3" "c\xe2\x82");
+    assert(std::string(bad.begin() + 0x21, bad.end() - 1) == "a?b?c?");
     // Text after the section table, as EPOC writes it, with a paragraph end and a nonbreaking space.
     Bytes e = Hex("370000103b000010000000003bd53947" "1d000000" "0500000061" "0f" "620600");
     e.insert(e.end(), {2, 0x33, 0, 0, 0x10, 0x14, 0, 0, 0});

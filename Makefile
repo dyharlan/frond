@@ -3501,6 +3501,11 @@ test-plp: prepare tests/plp-link.cpp $(PLP_SOURCES) $(PLP_HEADERS)
 test-revo-session: $(OBJ_ROOT)/revo-boot-probe
 	python3 tests/revo-session.py
 
+# Revo runner commands on the control socket (tests/revo-control.py), REVO_ROM as for test-revo-session.
+.PHONY: test-revo-control
+test-revo-control: out/frond
+	python3 tests/revo-control.py
+
 .PHONY: test-linked-card-lock test-linked-card-lock-wine
 test-linked-card-lock:
 	bash tests/linked-card-lock.sh $(if $(filter windows,$(HOST_OS)),windows,linux)

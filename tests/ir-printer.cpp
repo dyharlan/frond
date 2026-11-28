@@ -236,10 +236,14 @@ static void TestLptJob() {
     CHECK(printer.Save(Capture::Output, &capture) == RawPrintJob::State::rejected);
     CHECK(capture.outputs.size() == 1);
 
-    // A failed or uncertain save still empties it: the core never retries.
+    // A rejected save wrote nothing and keeps the held output; an uncertain one still empties it: the core
+    // never retries what may have been written.
     CHECK(LmConnect(p, p.lptPeer, IrPrinter::lptLsap, {}).empty());
     SendLpt(p, Text("x"));
     p.Exchange({uint8_t(0x80 | IrPrinter::lptLsap), p.lptPeer, 0x02, 0x01});
+    capture.answer = RawPrintJob::Publication::rejected;
+    CHECK(printer.Save(Capture::Output, &capture) == RawPrintJob::State::rejected);
+    CHECK(printer.HeldBytes() == 1 && printer.HeldJobs() == 1);
     capture.answer = RawPrintJob::Publication::uncertain;
     CHECK(printer.Save(Capture::Output, &capture) == RawPrintJob::State::uncertain);
     CHECK(printer.HeldBytes() == 0);

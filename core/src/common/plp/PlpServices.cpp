@@ -442,12 +442,20 @@ std::string ClipboardText(const Bytes& f) {
 Bytes ClipboardFile(const std::string& text) {
     std::string latin;
     for (size_t i = 0; i < text.size();) {
+        // UTF-8 in; a bad or cut short sequence is one '?' (cp 0xfffd), as is anything past Latin-1.
         const uint8_t c = uint8_t(text[i]);
         uint32_t cp = c;
+        size_t need = 0;
+        if (c >= 0xc2 && c < 0xe0) need = 1, cp = c & 0x1f;
+        else if (c >= 0xe0 && c < 0xf0) need = 2, cp = c & 0x0f;
+        else if (c >= 0xf0 && c < 0xf5) need = 3, cp = c & 0x07;
+        else if (c >= 0x80) cp = 0xfffd;
         size_t n = 1;
-        if (c >= 0xc0 && c < 0xe0 && i + 1 < text.size()) cp = (c & 0x1f) << 6 | (text[i + 1] & 0x3f), n = 2;
-        else if (c >= 0xe0 && c < 0xf0) cp = 0x10000, n = 3;
-        else if (c >= 0xf0) cp = 0x10000, n = 4;
+        while (n <= need && i + n < text.size() && (uint8_t(text[i + n]) & 0xc0) == 0x80) {
+            cp = cp << 6 | (uint8_t(text[i + n]) & 0x3f);
+            n++;
+        }
+        if (n <= need) cp = 0xfffd;
         i += n;
         if (cp == '\r') continue;
         if (cp == '\n') latin += char(6);

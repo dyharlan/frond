@@ -935,9 +935,11 @@ void testDockPrinter() {
     };
     send("Hello\r\n\f");
     assert(printer.Receiving() && printer.ReceivingBytes() == 8);
-    // DTR drops: the job ends.
+    // DTR drops: the job ends once the line has been quiet a few byte times (20 ms at least).
     wr(*m, 0xe08, 0x0a, 1);
     runFor(2000000);
+    assert(printer.Receiving());
+    runFor(30000000);
     assert(!printer.Receiving() && printer.HeldJobs() == 1 && printer.HeldBytes() == 8);
     // A second job ends after 5 s with nothing.
     wr(*m, 0xe08, 0x08, 1);
@@ -953,8 +955,35 @@ void testDockPrinter() {
         }
     };
     std::string out;
+    // A save that writes nothing keeps the held output.
+    struct Refuse {
+        static RawPrintJob::Publication Take(void*, const uint8_t*, size_t) { return RawPrintJob::Publication::rejected; }
+    };
+    assert(printer.Save(Refuse::Take, nullptr) == RawPrintJob::State::rejected && printer.HeldJobs() == 2 &&
+           printer.HeldBytes() == 11);
     assert(printer.Save(Out::Take, &out) == RawPrintJob::State::published && out == "Hello\r\n\ftwo");
     assert(printer.HeldBytes() == 0);
+    // DTR low all through a job spread over many slices: one job.
+    wr(*m, 0xe08, 0x0a, 1);
+    runFor(1000000);
+    send("low dtr");
+    runFor(100000000);
+    assert(printer.Receiving() && printer.ReceivingBytes() == 7);
+    runFor(5500000000ull);
+    assert(printer.HeldJobs() == 1 && printer.HeldBytes() == 7);
+    printer.Clear();
+    // A DTR blip between two slices' looks still splits the jobs; bytes still in the FIFO at a drop join
+    // the job it ends.
+    wr(*m, 0xe08, 0x08, 1);
+    send("AB");
+    wr(*m, 0xe08, 0x0a, 1);
+    wr(*m, 0xe08, 0x08, 1);
+    send("CD");
+    wr(*m, 0x700, uint8_t('E'));
+    wr(*m, 0xe08, 0x0a, 1);
+    runFor(30000000);
+    assert(!printer.Receiving() && printer.HeldJobs() == 2);
+    assert(printer.Save(Out::Take, &out) == RawPrintJob::State::published && out == "ABCDE");
     // A load throws away the job coming in.
     send("three");
     std::vector<uint8_t> saved;
@@ -964,6 +993,46 @@ void testDockPrinter() {
     assert((rd(*m, 0x710) & 7) == 2);
     printer.Stop();
     assert((rd(*m, 0x710) & 7) == 5);
+}
+
+// SerialPrinter on a bare port: a job past the limit is thrown away whole and the rest refused until the line
+// goes idle, then the next job comes in as usual.
+void testSerialPrinterLimit() {
+    struct Port final : HostUartPort {
+        Write write{};
+        void* context{};
+        uint64_t now = 0;
+        bool Attach(Read, Write w, Active, Detached, void* c) override {
+            write = w;
+            context = c;
+            return true;
+        }
+        void Detach() override { write = nullptr; }
+        bool SetInputs(uint8_t) override { return true; }
+        bool WantsInput() const override { return false; }
+        bool ReceiverEnabled() const override { return true; }
+        uint32_t DisableCount() const override { return 0; }
+        void Kick() override {}
+        HostUartMode Mode() const override { return {115200, 0, true, true}; }
+        bool ModemSide(uint64_t& t, bool& dtr) const override {
+            t = now;
+            dtr = true;
+            return true;
+        }
+    } port;
+    SerialPrinter printer;
+    std::string error;
+    assert(printer.Start(&port, error));
+    for (size_t i = 0; i <= SerialPrinter::limit + 100; i++) port.write('x', port.context);
+    assert(!printer.Receiving() && printer.Refusing() && printer.Overflows() == 1 && printer.Dropped() == 1);
+    assert(printer.Describe() == "printer refusing a job over 16 MB, 1 too big");
+    port.now += SerialPrinter::idleNs;
+    printer.Service();
+    assert(!printer.Refusing() && printer.HeldJobs() == 0);
+    port.write('y', port.context);
+    port.now += SerialPrinter::idleNs;
+    printer.Service();
+    assert(printer.HeldJobs() == 1 && printer.HeldBytes() == 1);
 }
 
 int main() {
@@ -985,6 +1054,7 @@ int main() {
     testDockSerial();
     testDockModem();
     testDockPrinter();
+    testSerialPrinterLimit();
     std::puts("windermere-machine: ok");
     return 0;
 }

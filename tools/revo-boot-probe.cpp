@@ -899,6 +899,15 @@ int main(int argc, char** argv) {
         if (irPhone) phone.Service();
         if (dockModem) modem.Service();
         if (printer.Active()) {
+            static uint32_t seenDrops = 0, seenRises = 0;
+            uint32_t drops = 0, rises = 0;
+            if (machine->serialPort()->DtrEdges(drops, rises) && (drops != seenDrops || rises != seenRises)) {
+                std::printf("%.6f s: printer: DTR %s (%u drops, %u rises)\n", machine->nanoseconds() / 1e9,
+                            drops != seenDrops && rises != seenRises ? "blip" : drops != seenDrops ? "down" : "up",
+                            drops, rises);
+                seenDrops = drops;
+                seenRises = rises;
+            }
             printer.Service();
             if (printer.HeldJobs() != printerJobs) {
                 printerJobs = printer.HeldJobs();

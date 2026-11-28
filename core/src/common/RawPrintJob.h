@@ -45,6 +45,19 @@ class RawPrintJob {
         bytes_.clear();
         return state_;
     }
+    // As finish, but a rejected output (nothing written) keeps the job collecting with its bytes, so it can
+    // be offered again. Published and uncertain end it as finish does.
+    State finishOrKeep(Output output, void* context) {
+        if (state_ != State::collecting || !output) return finish(output, context);
+        state_ = State::publishing;
+        Publication result = Publication::uncertain;
+        try { result = output(context, bytes_.data(), bytes_.size()); }
+        catch (...) {}
+        if (result == Publication::rejected) { state_ = State::collecting; return State::rejected; }
+        state_ = result == Publication::published ? State::published : State::uncertain;
+        bytes_.clear();
+        return state_;
+    }
  private:
     bool fail(State reason) { bytes_.clear(); state_ = reason; return false; }
     const size_t limit_;

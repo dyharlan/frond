@@ -925,7 +925,8 @@ namespace {
         }
         const int gdbPort = options.gdbPort ? static_cast<int>(*options.gdbPort) : -1;
 
-        if (options.desktopSocket && !spitz && !deviceProfileSupportsDesktop5(deviceType)) {
+        // FROND_TEST_DESKTOP_ANY lets tests drive a device's runner commands before the desktop app shows it.
+        if (options.desktopSocket && !spitz && !deviceProfileSupportsDesktop5(deviceType) && !getenv("FROND_TEST_DESKTOP_ANY")) {
             cerr << deviceProfile5(deviceType)->displayName << " doesn't run in the desktop app yet" << endl;
             return false;
         }
@@ -1530,8 +1531,10 @@ namespace {
                 cerr << "--serial modem: this device has no modem" << endl;
                 return false;
             }
-            if (!modem.Start(commandContext.serialPort, commandContext.serialError))
-                cerr << "serial: " << commandContext.serialError << endl;
+            if (!modem.Start(commandContext.serialPort, commandContext.serialError)) {
+                cerr << "--serial modem: " << commandContext.serialError << endl;
+                return false;
+            }
             cout << "serial: " << modem.Describe() << endl;
         }
         if (serialPrinter) {

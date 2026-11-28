@@ -361,6 +361,11 @@ struct WindermereMachine::SerialPort final : HostUartPort {
         dtr = m.serialPowered() && m.serialDtr();
         return true;
     }
+    bool DtrEdges(uint32_t& drops, uint32_t& rises) const override {
+        drops = m.dtrDrops;
+        rises = m.dtrRises;
+        return true;
+    }
 };
 
 HostUartPort* WindermereMachine::serialPort() {
@@ -699,6 +704,11 @@ void WindermereMachine::pins() {
     gauge.setRate(soc.cpuHz(), runHz());
     gauge.host(soc.gpio.output(WinGpio::d, 7) && !(soc.gpio.data[WinGpio::d] & 0x80), elapsedNs);
     infraredChanged();
+    const bool dtr = serialPowered() && serialDtr();
+    if (dtr != cableDtr) {
+        cableDtr = dtr;
+        ++(dtr ? dtrRises : dtrDrops);
+    }
 }
 
 void WindermereMachine::updateLines() {

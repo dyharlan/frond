@@ -240,6 +240,9 @@ class WindermereMachine {
     struct SerialPort;
     std::unique_ptr<SerialPort> dockPort;
     uint8_t serialInputs = 0;
+    // DTR at the dock cable as pins() last saw it and its edges, for the host's job boundaries. Not saved.
+    bool cableDtr = false;
+    uint32_t dtrDrops = 0, dtrRises = 0;
     void serialSend(uint8_t byte);
     void serialReplaced();
     bool irWasOn = false;

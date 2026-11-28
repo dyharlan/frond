@@ -63,8 +63,9 @@ class IrPrinter : private IrCommPort {
     bool NeedsGuest(uint64_t now) const {
         return Receiving() || lap.Connected() || (heard && now - lastHeard < guestQuietNs);
     }
-    // Publishes the held output through output, which must copy the bytes. The held output is
-    // empty after, whatever the result; nothing held is rejected.
+    // Publishes the held output through output, which must copy the bytes. A rejected output
+    // (nothing written) keeps it for another try; it's empty after any other result. Nothing
+    // held is rejected.
     RawPrintJob::State Save(RawPrintJob::Output output, void* context);
     void Clear();
     // Changes whenever a byte arrives or a job ends, for a host-side idle clock.

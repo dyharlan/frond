@@ -77,7 +77,10 @@ bool FrameDecoder::Feed(uint8_t b) {
             }
             return false;
         case State::bodyDle:
-            if (b == dle) {
+            if ((b == dle || b == eot) && frame.size() >= maxFrame) {
+                bad++;
+                state = State::hunt;
+            } else if (b == dle) {
                 frame.push_back(dle);
                 state = State::body;
             } else if (b == eot) {
@@ -200,8 +203,12 @@ void Link::Handle(const Bytes& frame, uint64_t now) {
                 }
             } else {
                 // EPOC asking to connect: answer with our own magic, it acks with 0. While up, EPOC has
-                // started its link again: what was waiting is lost and NCP goes down, then up on the ack.
-                if (state == State::up) Down();
+                // started its link again: what was waiting or still on the wire is lost and NCP goes down,
+                // then up on the ack.
+                if (state == State::up) {
+                    Down();
+                    wire.clear();
+                }
                 Bytes p;
                 PutHeader(p, typeConnect, 4);
                 p.insert(p.end(), {0x46, 0x52, 0x4f, 0x4e});
