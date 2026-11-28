@@ -42,7 +42,7 @@ inline Traits traitsFor(frondFirmware::Device device) {
     t.runs68k = frondFirmware::runs68k(device);
     t.holdPresent = profile.frontend.holdPresent;
     t.holdSupported = profile.frontend.holdSupported;
-    t.keyboard = caps.keyboard;
+    t.keyboard = frondFirmware::infraredKeyboard(device);
     t.microphone = caps.microphone;
     t.network = caps.network;
     t.sound = caps.sound;

@@ -14,11 +14,14 @@
 
 bool InputReplay::Load(const std::string& path, const SoC* soc, int width, int height, std::string& error) {
     int left, top, right, bottom;
-    if (soc && soc->PenPanel(left, top, right, bottom)) return Load(path, right + 1, bottom + 1, error, left, top);
+    // GetDeviceType only reads the board's type.
+    const bool revo = soc && const_cast<SoC*>(soc)->GetDeviceType() == deviceTypePsionRevo;
+    if (soc && soc->PenPanel(left, top, right, bottom)) return Load(path, right + 1, bottom + 1, error, left, top, revo);
     return Load(path, width, height, error);
 }
 
-bool InputReplay::Load(const std::string& path, int width, int height, std::string& error, int left, int top) {
+bool InputReplay::Load(const std::string& path, int width, int height, std::string& error, int left, int top,
+                       bool revoKeys) {
     static uint64_t loads = 0;
     id = ++loads;
     events.clear();
@@ -68,8 +71,10 @@ bool InputReplay::Load(const std::string& path, int width, int height, std::stri
             std::string key;
             if (!(tokens >> key)) return fail();
             const auto named = keys.find(key);
-            if (named != keys.end()) event.key = named->second;
-            else {
+            if (named != keys.end()) {
+                if (revoKeys && named->second != keyIdPower) return fail();
+                event.key = named->second;
+            } else {
                 if (key.empty() || !std::all_of(key.begin(), key.end(),
                     [](unsigned char c) { return std::isdigit(c); })) return fail();
                 uint64_t id{};

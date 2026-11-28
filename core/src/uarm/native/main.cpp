@@ -939,7 +939,7 @@ namespace {
         // The Revo's pen also reaches the panel around its LCD.
         if (options.inputReplay &&
             !(revo ? replay.Load(*options.inputReplay, SocRevo::penRight + 1, SocRevo::penBottom + 1, replayError,
-                                 SocRevo::penLeft, SocRevo::penTop)
+                                 SocRevo::penLeft, SocRevo::penTop, true)
                    : replay.Load(*options.inputReplay, displayConfiguration.width,
                                  displayConfiguration.height + displayConfiguration.graffitiHeight, replayError))) {
             cerr << replayError << endl;
@@ -2201,7 +2201,9 @@ namespace {
 
                 // The SDL thread resizes the window and sends the new layout back with the
                 // rotation; input uses the old rotation until then.
-                const Rotation wanted = Rotation((int(commandContext.rotation) + guestTurns) % 4);
+                // The Revo's window is the device, which doesn't turn.
+                if (revo) commandContext.rotation = Rotation::portrait_0;
+                const Rotation wanted = revo ? Rotation::portrait_0 : Rotation((int(commandContext.rotation) + guestTurns) % 4);
                 if (wanted != rotation) {
                     rotation = wanted;
                     link.RequestRotation(rotation);

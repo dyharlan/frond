@@ -33,7 +33,8 @@ SdlRenderer::SdlRenderer(SDL_Window* window, SoC* soc, float scale,
       quarterTurn(soc->FrameQuarterTurn()),
       // A fitted window draws in device pixels and lets the renderer scale and place them.
       scale(fit == WindowFit::none ? scale : 1.f),
-      rotation(rotation),
+      // The Revo's window is the device, which doesn't turn.
+      rotation(controlView.revo ? Rotation::portrait_0 : rotation),
       displayConfiguration(displayConfiguration),
       fit(fit),
       background(background),
@@ -432,6 +433,8 @@ void SdlRenderer::DrawRevo(DeviceKeyMask buttons, bool changed, bool chargeLight
         SDL_RenderGetScale(renderer, &sx, &sy);
         if (SDL_SetRenderTarget(renderer, controlsTexture) == 0) {
             SDL_RenderSetScale(renderer, 1, 1);
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+            SDL_RenderClear(renderer);
             paint(artworkScale);
             DrawOnDevice();
             SDL_RenderSetScale(renderer, sx, sy);

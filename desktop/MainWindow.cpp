@@ -1983,7 +1983,7 @@ void MainWindow::refresh() {
     cradleToggle->setChecked(cradleSetting == "attached");
     shown(frondFirmware::hasHotSyncButton(currentDevice()), {hotSyncButton});
     hotSyncButton->setEnabled(enabled && !(cradleSetting == "detached"));
-    shown(!m68k, {rotateButton});
+    shown(!m68k && !frondFirmware::isPsion(currentDevice()), {rotateButton});
     shown(frondFirmware::isZaurus(currentDevice()), {zaurusLidLabel, zaurusLid, zaurusBatteryDoor});
     zaurusLid->setEnabled(enabled && zaurusLid->currentIndex() >= 0);
     zaurusBatteryDoor->setEnabled(enabled && zaurusLid->currentIndex() >= 0);

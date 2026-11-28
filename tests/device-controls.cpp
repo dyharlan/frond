@@ -3325,6 +3325,30 @@ static void revoControls() {
     guest.pen(true,100,50);
     click(layout.screen.x+100,layout.screen.y+50,false);
     guest.pen(false);
+    // Palm host keys don't reach the matrix: F5 (Voice) would be revoKey(6,0), n.
+    for(const bool down:{true,false}) {
+        SDL_Event e{};e.type=down ? SDL_KEYDOWN : SDL_KEYUP;
+        e.key.keysym.sym=SDLK_F5;e.key.keysym.scancode=SDL_SCANCODE_F5;input.HandleEvent(e);
+    }
+    guest.expect({});
+    // The Revo doesn't turn: a rotation leaves the pen where it was.
+    input.SetRotation(Rotation::landscape_90);
+    click(layout.screen.x+100,layout.screen.y+50,true);
+    guest.pen(true,100,50);
+    click(layout.screen.x+100,layout.screen.y+50,false);
+    guest.pen(false);
+    // Replays on the Revo take power and numbered keys, not the other Palm key names.
+    {
+        const char* path="build/revo-keys.replay";
+        InputReplay replay;
+        std::string error;
+        { std::ofstream f(path); f << "0 key-down power\n1 key-up power\n2 key-down " << int(revoKey(4,4)) << "\n"; }
+        assert(replay.Load(path,&guest,480,160,error));
+        { std::ofstream f(path); f << "0 key-down voice\n"; }
+        assert(!replay.Load(path,&guest,480,160,error));
+        assert(replay.Load(path,480,160,error));
+        std::remove(path);
+    }
     // The host keyboard reaches the same matrix spots.
     for(const auto [scan,name]:{std::pair{SDL_SCANCODE_A,"a"},std::pair{SDL_SCANCODE_ESCAPE,"esc"},std::pair{SDL_SCANCODE_RETURN,"enter"},
                                 std::pair{SDL_SCANCODE_LSHIFT,"lshift"},std::pair{SDL_SCANCODE_UP,"up"}}) {

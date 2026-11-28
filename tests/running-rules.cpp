@@ -111,6 +111,13 @@ class RunningRulesTest : public QObject {
         QVERIFY(!*row(t, s, Id::Microphone).on);
         QCOMPARE(row(t, s, Id::Microphone).value, QString("Permission denied"));
     }
+    // The Revo's keyboard is its own: no Palm infrared keyboard on its infrared port.
+    void revoHasNoInfraredKeyboard() {
+        const auto t = traitsFor(Device(deviceTypePsionRevo));
+        QVERIFY(!t.keyboard);
+        State s; s.ready = true; s.beamOff = true;
+        QVERIFY(!row(t, s, Id::Keyboard).enabled);
+    }
     void onlyHardResetIsRedAndGroupsOnlyGrow() {
         for (auto* id : devices()) {
             const auto list = rows(traitsFor(named(id)), {});

@@ -146,6 +146,7 @@ class SdlEventHandler {
     const DeviceControlProfile* inputControls;
     bool followsDevice{false};
     // The Psion Revo: the host keyboard is its keyboard (revoHostKey), Ctrl shortcuts go to the guest.
+    KeyId RevoFallback(KeyId key) const;
     bool revo{false};
     DeviceControlView controlView;
     KeyId pointerKey{keyInvalid};

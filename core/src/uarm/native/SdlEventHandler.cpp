@@ -164,7 +164,8 @@ SdlEventHandler::SdlEventHandler(SoC* soc, float scale,
 
 SdlEventHandler::SdlEventHandler(SoC* soc, const DeviceControlProfile& controls, float scale,
                                  DisplayConfiguration& deviceDisplayConfiguration, Rotation rotation, DeviceControlView controlView)
-    : soc(soc), shownControls(&controls), inputControls(&controls), controlView(controlView), scale(scale), rotation(rotation) {
+    : soc(soc), shownControls(&controls), inputControls(&controls), controlView(controlView), scale(scale),
+      rotation(controlView.revo ? Rotation::portrait_0 : rotation) {
     if (const auto* profile = deviceProfile5(soc->GetDeviceType())) controllerMap = controllerDefaults(*profile);
     revo = soc->GetDeviceType() == deviceTypePsionRevo;
     padAttachedSeen = soc->GamepadAttached();
@@ -355,7 +356,7 @@ void SdlEventHandler::HandleEvent(const SDL_Event& polled) {
                     }
                     break;
                 }
-                const KeyId key = controlView.zaurus ? zaurusControllerKey(event.key.keysym) : hostKey(event.key.keysym.sym, *inputControls);
+                const KeyId key = controlView.zaurus ? zaurusControllerKey(event.key.keysym) : RevoFallback(hostKey(event.key.keysym.sym, *inputControls));
                 if (key >= keyIdFunction && !hasKey((*inputControls), key)) break;
                 if (stickKeyBit(key) && hasStick(*inputControls)) {
                     stickKeys |= stickKeyBit(key);
@@ -392,7 +393,7 @@ void SdlEventHandler::HandleEvent(const SDL_Event& polled) {
                     if (--codeHolds[code] == 0) soc->KeyboardKey(code, false);
                     break;
                 }
-                const KeyId key = controlView.zaurus ? zaurusControllerKey(event.key.keysym) : hostKey(event.key.keysym.sym, *inputControls);
+                const KeyId key = controlView.zaurus ? zaurusControllerKey(event.key.keysym) : RevoFallback(hostKey(event.key.keysym.sym, *inputControls));
                 if (stickKeyBit(key) && hasStick(*inputControls)) {
                     stickKeys &= uint8_t(~stickKeyBit(key));
                     UpdateStick();
@@ -501,7 +502,7 @@ bool SdlEventHandler::QuitRequested() const { return quitRequested; }
 void SdlEventHandler::ClearRedrawRequested() { redrawRequested = false; }
 
 void SdlEventHandler::SetRotation(Rotation rotation) {
-    ReleaseFingers(); ReleasePointer(); this->rotation = rotation; redrawRequested=true;
+    ReleaseFingers(); ReleasePointer(); this->rotation = controlView.revo ? Rotation::portrait_0 : rotation; redrawRequested=true;
 }
 void SdlEventHandler::SetView(DeviceControlView controlView, float scale) {
     ReleaseFingers(); ReleasePointer(); this->controlView = controlView; this->scale = scale; redrawRequested=true;
@@ -529,6 +530,9 @@ int SdlEventHandler::ScreenWidth() const {
 int SdlEventHandler::ScreenHeight() const {
     return rotation==Rotation::landscape_90 || rotation==Rotation::landscape_270 ? width : height;
 }
+// On the Revo the Palm host keys would land on keyboard matrix spots (keyIdVoice is revoKey(6,0), n):
+// only Power is kept, the rest come through revoHostKey.
+KeyId SdlEventHandler::RevoFallback(KeyId key) const { return revo && key != keyIdPower ? keyInvalid : key; }
 bool SdlEventHandler::OnScreen(int x,int y) const {
     // The Revo's touch panel runs past the LCD for the icon bar.
     if (controlView.revo && !controlView.bare) {

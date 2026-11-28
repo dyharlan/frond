@@ -1848,7 +1848,10 @@ class DesktopControl {
             ctx.soc->Reset();
         }
         else if (command == "hard-reset") ctx.soc->HardReset();
-        else if (command == "rotate") ctx.rotation = Rotation((int(ctx.rotation) + 1) % 4);
+        else if (command == "rotate") {
+            if (ctx.soc->GetDeviceType() == deviceTypePsionRevo) return {false, "unsupported", "The Revo's screen doesn't turn."};
+            ctx.rotation = Rotation((int(ctx.rotation) + 1) % 4);
+        }
         else if (command == "audio-on") { ctx.audioDriver.SetMuted(false); ctx.audioDriver.Start(); sound = true; }
         else if (command == "audio-off") { ctx.audioDriver.Pause(); sound = false; }
         else if (command == "quit") { if (ctx.microphone) ctx.microphone->Disarm(); if (ctx.camera) ctx.camera->Disarm(); quit = true; }
