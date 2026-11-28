@@ -86,7 +86,7 @@ fun <T> MachineChoiceRow(
     }
 }
 
-// Size, Smooth pixels, Contrast on 68k grey LCDs, Top bar, Show keyboard on the TG50, Jog controls on CLIEs with
+// Size, Smooth pixels, Contrast on 68k grey LCDs, Top bar, Show keyboard on the TG50 and the Revo, Jog controls on CLIEs with
 // them and Jog in landscape on CLIEs that take the game controller.
 @Composable
 fun MachineDisplayRows(device: Device, settings: MachineSettings, listStyle: Boolean, onChange: (MachineSettings) -> Unit) {
@@ -107,7 +107,7 @@ fun MachineDisplayRows(device: Device, settings: MachineSettings, listStyle: Boo
     if (!device.runs68k) MachineSwitchRow("Show speed", settings.showMips, listStyle) { onChange(settings.copy(showMips = it)) }
     if (device.lcdContrast) MachineContrastRow(settings, listStyle, onChange)
     MachineChoiceRow("Top bar", settings.barMode, BarMode.entries, { it.label }, listStyle) { onChange(settings.copy(barMode = it)) }
-    if (device.isTg50()) {
+    if (device.keyboardChoice) {
         MachineSwitchRow("Show keyboard", settings.showKeyboard, listStyle) { onChange(settings.copy(showKeyboard = it)) }
     }
     if (device.jogControls) {

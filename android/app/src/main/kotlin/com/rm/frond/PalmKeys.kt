@@ -6,7 +6,8 @@ import android.view.KeyEvent
 // keyboard (native/IrKeyboardMapping.h). Soft keyboards send text, so each character is typed
 // as its key with Shift where needed.
 object PalmKeys {
-    data class Key(val code: Int, val shift: Boolean = false)
+    // fn: held with the Revo's Fn key (Alt on the host).
+    data class Key(val code: Int, val shift: Boolean = false, val fn: Boolean = false)
 
     private val symbols: Map<Char, Key> = buildMap {
         fun pair(plain: Char, shifted: Char, code: Int) {

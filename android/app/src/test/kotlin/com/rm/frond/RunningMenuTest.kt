@@ -84,7 +84,7 @@ class RunningMenuTest {
     }
 
     @Test fun otherDevicesGreyOutWhatIsMissing() {
-        for (device in Device.entries.filter { !it.runs68k }) {
+        for (device in Device.entries.filter { !it.listsPresentOnly }) {
             val byId = rows(device, RunningMenu.State(keyboard = false, network = NetworkMode.DISABLED)).associateBy { it.id }
             assertEquals(device.id, device.keyboard, byId.getValue(RunningMenu.Id.KEYBOARD).enabled)
             assertEquals(device.id, device.microphone, byId.getValue(RunningMenu.Id.MICROPHONE).enabled)

@@ -93,7 +93,7 @@ data class MachineRows(val contrast: Boolean, val speed: Boolean, val engine: Bo
             contrast = device.lcdContrast,
             speed = true,
             engine = !device.runs68k,
-            audioPreview = !device.runs68k,
+            audioPreview = !device.listsPresentOnly,
         )
     }
 }

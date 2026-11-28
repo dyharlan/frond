@@ -177,6 +177,11 @@ object Firmware {
     }
 
     fun detect(nor: File): Device? {
+        when (try { epocRom(nor) } catch (e: IOException) { return null }) {
+            EpocRom.REVO -> return Device.entries.firstOrNull { it.epoc && it.norSize == nor.length() }
+            EpocRom.SIXTEEN -> return null
+            EpocRom.NONE -> {}
+        }
         val info = try { inspect(nor) } catch (e: IOException) { return null }
         info.device?.let { return it }
         val rom = try { inspectRom68k(nor) } catch (e: IOException) { return null }
@@ -184,6 +189,37 @@ object Firmware {
     }
 
     const val NOT_DETECTED = "Frond can't tell which device this firmware is for. Choose the device."
+
+    // A Psion Revo family ROM image, read like common/device_profile5.h's deviceProfileEpocRom5: the reset and
+    // undefined branches at 0, the ROM base 0x50000000 at 0x8c and the image size at 0x90. Frond runs the 8 MiB
+    // images; the 16 MiB ones (the 618c) not yet.
+    enum class EpocRom { NONE, REVO, SIXTEEN }
+
+    fun epocRom(rom: File): EpocRom = RandomAccessFile(rom, "r").use { file ->
+        epocRom(file.length()) { at, count ->
+            file.seek(at)
+            ByteArray(count).also { file.readFully(it) }
+        }
+    }
+
+    internal fun epocRom(size: Long, read: (Long, Int) -> ByteArray): EpocRom {
+        if (size != 8L shl 20 && size != 16L shl 20) return EpocRom.NONE
+        fun word(at: Long) = read(at, 4).let { b -> b.indices.fold(0L) { v, i -> v or ((b[i].toLong() and 0xff) shl (8 * i)) } }
+        if (word(0) != 0xea00003eL || word(4) != 0xea0003ccL || word(0x8c) != 0x50000000L || word(0x90) != size) return EpocRom.NONE
+        return if (size == 8L shl 20) EpocRom.REVO else EpocRom.SIXTEEN
+    }
+
+    private const val EPOC_SIXTEEN = "This is a 16 MiB Psion ROM, which Frond doesn't run yet."
+
+    private fun checkEpoc(device: Device, rom: File, nand: File?): String? {
+        if (!rom.canRead()) return "Couldn't read the ROM image."
+        return when (try { epocRom(rom) } catch (e: IOException) { return "Couldn't read the ROM image." }) {
+            EpocRom.NONE -> "This file isn't a ${device.label} ROM."
+            EpocRom.SIXTEEN -> EPOC_SIXTEEN
+            EpocRom.REVO -> if (rom.length() != device.norSize) "The ${device.label} ROM image must be ${mib(device.norSize)}."
+                else if (nand != null) "The ${device.label} has no NAND. Leave the NAND image empty." else null
+        }
+    }
     const val RX1950_SWAPPED = "That's the OS image. Choose CEBL.nbf as the NOR image for the HP iPAQ rx1950."
 
     // A 68k ROM's big-endian card header, read like common/device_profile5.h's deviceProfileInspect68kRom5:
@@ -390,6 +426,10 @@ object Firmware {
     // The same checks as desktop/FirmwareInput.h: the header names this device and the sizes fit.
     // Returns a message to show, or null when the files are fine. nand is null when none was chosen.
     fun check(device: Device, nor: File, nand: File?, anyFirmware: Boolean = false): String? {
+        if (device.epoc) return checkEpoc(device, nor, nand)
+        val epoc = try { epocRom(nor) } catch (e: IOException) { EpocRom.NONE }
+        if (epoc == EpocRom.SIXTEEN) return EPOC_SIXTEEN
+        if (epoc == EpocRom.REVO) Device.entries.firstOrNull { it.epoc }?.let { return "This is a ${it.label} ROM. Choose ${it.label}." }
         if (device.runs68k) return checkRom68k(device, nor, nand)
         if (!nor.canRead()) return "Couldn't read the NOR image."
         if (device.rx1950) return checkRx1950(nor, nand, anyFirmware = anyFirmware)

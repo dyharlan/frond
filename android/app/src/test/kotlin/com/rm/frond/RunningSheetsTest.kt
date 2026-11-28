@@ -208,8 +208,8 @@ class RunningSheetsTest {
         for (device in Device.entries) {
             val rows = RunningSheets.audioRows(device)
             assertEquals(AudioRow.SOUND, rows.first())
-            assertEquals(device.id, !device.runs68k || device.microphone, AudioRow.MICROPHONE in rows)
-            assertEquals(device.id, !device.runs68k, AudioRow.AUDIO_PREVIEW in rows)
+            assertEquals(device.id, !device.listsPresentOnly || device.microphone, AudioRow.MICROPHONE in rows)
+            assertEquals(device.id, !device.listsPresentOnly, AudioRow.AUDIO_PREVIEW in rows)
             assertEquals(device.id, device.id in vibrating, AudioRow.RUMBLE in rows)
         }
     }
@@ -221,9 +221,9 @@ class RunningSheetsTest {
             assertEquals(device.id, device.hotSyncButton, ConnRow.HOTSYNC in rows)
             assertEquals(device.id, device.zodiac, ConnRow.CRADLE in rows)
             assertEquals(device.id, !device.serialAbsent, ConnRow.SERIAL in rows)
-            assertEquals(device.id, !device.zaurus && (!device.runs68k || device.usb), ConnRow.USB in rows)
+            assertEquals(device.id, !device.zaurus && (!device.listsPresentOnly || device.usb), ConnRow.USB in rows)
             assertEquals(device.id, device.zaurus, ConnRow.ZAURUS_USB in rows)
-            assertEquals(device.id, !device.runs68k || device.bluetooth, ConnRow.BLUETOOTH in rows)
+            assertEquals(device.id, !device.listsPresentOnly || device.bluetooth, ConnRow.BLUETOOTH in rows)
             assertEquals(device.id, device.usbPrinter || device.usbWifi, ConnRow.USB_PORT in rows)
             assertEquals(device.id, device.builtInWifi, ConnRow.WIFI_MODULE in rows)
             assertFalse(ConnRow.DEBUGGER in rows)
@@ -250,7 +250,7 @@ class RunningSheetsTest {
     }
 
     @Test fun beamingNeedsTheKeyboardOff() {
-        val device = Device.entries.first { it.infrared }
+        val device = Device.entries.first { it.infrared && it.infraredKeyboard }
         assertTrue(RunningSheets.beamUsable(device, false))
         assertFalse(RunningSheets.beamUsable(device, true))
         assertFalse(RunningSheets.beamUsable(device, null))

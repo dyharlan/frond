@@ -2,7 +2,7 @@ package com.rm.frond
 
 import com.rm.frond.RunningSheets.ZaurusUsbMode
 
-// The rows of the running bar's menu for a device, and their states. A 68k device lists only the hardware it has, the others grey out what isn't done yet.
+// The rows of the running bar's menu for a device, and their states. A 68k device or a Psion lists only the hardware it has, the others grey out what isn't done yet.
 object RunningMenu {
     enum class Id { HOLD, KEYBOARD, GAMEPAD, MICROPHONE, NETWORK, SYNC_MANAGER, DISPLAY, CONNECTIONS, PC_LINK, SCREENSHOT, HIDE_BAR, SAVE_COPY, LOG, RESET, HARD_RESET }
 
@@ -31,13 +31,12 @@ object RunningMenu {
     )
 
     fun rows(device: Device, s: State): List<Row> {
-        val m68k = device.runs68k
-        fun has(present: Boolean) = !m68k || present
+        fun has(present: Boolean) = !device.listsPresentOnly || present
         fun onOff(on: Boolean?) = when (on) { true -> "On"; false -> "Off"; null -> null }
         val rows = mutableListOf<Row>()
         if (device.holdPresent) rows += Row(Id.HOLD, "Hold", onOff(s.hold), enabled = device.holdSupported && s.hold != null && !s.busy)
-        // The keyboard and beaming share the Palm's infrared port.
-        if (has(device.keyboard)) rows += Row(Id.KEYBOARD, "Infrared keyboard", onOff(s.keyboard), enabled = device.keyboard && s.keyboard != null && s.beamOff)
+        // The keyboard and beaming share the Palm's infrared port. The Revo's keyboard is built in.
+        if (!device.epoc && has(device.keyboard)) rows += Row(Id.KEYBOARD, "Infrared keyboard", onOff(s.keyboard), enabled = device.keyboard && s.keyboard != null && s.beamOff)
         if (device.clieGamepad) rows += gamepadRow(s)
         if (has(device.microphone)) rows += Row(Id.MICROPHONE, "Microphone", microphoneValue(s.microphone), enabled = device.microphone)
         if (has(device.networkSupported)) rows += Row(Id.NETWORK, "Network", s.network?.label, enabled = device.networkSupported && s.network != null)

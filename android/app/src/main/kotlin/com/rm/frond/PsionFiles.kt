@@ -14,7 +14,8 @@ import java.io.InputStream
 // Files… on a Psion: its C: drive over Frond's PLP link, through the core's psion-files, psion-get,
 // psion-put, psion-mkdir, psion-delete and psion-rename commands, like the desktop's. Each command takes the
 // dock port for its length. Files pass through private copies in the app cache, as the core only takes paths.
-// One job at a time, off the main thread; the folder is read again after each one.
+// One job at a time, off the main thread; the folder is read again after each one while the view is open.
+// Back up and Restore copy C: to and from a host folder through psion-backup and psion-restore.
 class PsionFiles(
     private val host: ModelHost,
     private val link: ControlLink,
@@ -24,7 +25,8 @@ class PsionFiles(
 
     override val title get() = "C:"
     override val canWrite get() = true
-    override var path by mutableStateOf<String?>("/")
+    // Null while the file view is closed; jobs started from the Storage sheet run without it.
+    override var path by mutableStateOf<String?>(null)
         private set
     override var entries by mutableStateOf(emptyList<FatImage.Entry>())
         private set
@@ -54,11 +56,14 @@ class PsionFiles(
 
     fun refresh() = work("Reading", "Couldn't read the folder") { null }
 
-    // Runs task off the main thread, then lists the folder again. task returns the note to show.
+    // Opens the file view at C:\.
+    fun show() = open("/")
+
+    // Runs task off the main thread, then lists the folder again while the view is open. task returns the note to show.
     private fun work(label: String, failTitle: String, task: () -> String?) {
         if (busy != null) return
         busy = label
-        val at = path ?: "/"
+        val at = path
         host.lifecycleScope.launch {
             var message: String? = null
             var listing: String? = null
@@ -69,7 +74,7 @@ class PsionFiles(
                 } catch (e: Exception) {
                     failure(e)
                 }
-                listing = try { run("psion-files", at).message } catch (e: Exception) { null }
+                if (at != null) listing = try { run("psion-files", at).message } catch (e: Exception) { null }
                 failed
             }
             busy = null
@@ -147,6 +152,40 @@ class PsionFiles(
         }
     }
 
+    // Backs C: up into a new folder made in tree, named folderName: backup.txt and the files under C/, as the
+    // desktop's Back up makes them.
+    fun backup(tree: Uri, folderName: String) {
+        work("Backing up", "Couldn't back up") {
+            val staged = File(host.cacheDir, "psion-backup")
+            staged.deleteRecursively()
+            try {
+                if (!staged.mkdirs()) throw Failed("Couldn't make a folder for the backup.")
+                run("psion-backup", staged.absolutePath)
+                val files = copyOut(staged, DocumentHost.root(host.contentResolver, tree).folder(folderName))
+                "Backed up $files files to $folderName"
+            } finally {
+                staged.deleteRecursively()
+            }
+        }
+    }
+
+    // Puts a backup folder (the one with backup.txt in it) back on C:.
+    fun restore(tree: Uri) {
+        work("Restoring", "Couldn't restore") {
+            val staged = File(host.cacheDir, "psion-restore")
+            staged.deleteRecursively()
+            try {
+                val root = FolderCard.Document.root(host.contentResolver, tree)
+                if (root.children().none { !it.isDirectory && it.name == BACKUP_LIST }) throw Failed(NOT_A_BACKUP)
+                if (!staged.mkdirs()) throw Failed("Couldn't make a folder for the backup.")
+                copyIn(root, staged)
+                run("psion-restore", staged.absolutePath).message.ifEmpty { "Restored" }
+            } finally {
+                staged.deleteRecursively()
+            }
+        }
+    }
+
     override fun makeFolder(name: String) =
         work("Making the folder", "Couldn't make the folder") { run("psion-mkdir", join(name)); null }
 
@@ -215,6 +254,37 @@ class PsionFiles(
     }
 
     companion object {
+        const val BACKUP_LIST = "backup.txt"
+        const val NOT_A_BACKUP = "That folder isn't a Frond Psion backup. Choose the folder with backup.txt in it."
+
+        // A host file or folder name from the backup: no path parts.
+        internal fun safeName(name: String) = name.isNotEmpty() && name != "." && name != ".." && name.none { it == '/' || it == '\u0000' }
+
+        // Copies a folder's files and subfolders into to. Returns the number of files.
+        internal fun copyOut(from: File, to: CardFiles.HostFolder): Int {
+            var files = 0
+            for (f in from.listFiles().orEmpty().sortedBy { it.name }) {
+                if (f.isDirectory) files += copyOut(f, to.folder(f.name))
+                else {
+                    to.file(f.name).use { o -> f.inputStream().use { it.copyTo(o, 1 shl 16) } }
+                    files++
+                }
+            }
+            return files
+        }
+
+        // Copies a picked folder's files and subfolders into to, refusing names that would leave it.
+        internal fun copyIn(from: FolderCard.Node, to: File) {
+            for (n in from.children()) {
+                if (!safeName(n.name)) throw Failed("The backup has a file named \"${n.name}\" that can't be copied.")
+                val target = File(to, n.name)
+                if (n.isDirectory) {
+                    if (!target.mkdir() && !target.isDirectory) throw Failed("Couldn't copy the backup.")
+                    copyIn(n, target)
+                } else n.open().use { i -> target.outputStream().use { i.copyTo(it, 1 shl 16) } }
+            }
+        }
+
         private fun failure(e: Exception) = when (e) {
             is Failed -> e.message ?: "Couldn't read or write the file."
             is IOException -> e.message ?: "Couldn't read or write the file."
