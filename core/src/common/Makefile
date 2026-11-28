@@ -44,6 +44,8 @@ SOURCE_CXX = 						\
 	plp/PlpLink.cpp			\
 	plp/PlpNcp.cpp			\
 	plp/PlpServices.cpp		\
+	plp/PlpSis.cpp			\
+	sync/PsionBackup.cpp		\
 	sync/PimRecord.cpp			\
 	sync/PimSync.cpp				\
 	sync/PalmDb.cpp				\

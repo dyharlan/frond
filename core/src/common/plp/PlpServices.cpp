@@ -262,6 +262,55 @@ void Rfsv32::MakeDir(const std::string& path, std::function<void(int32_t)> done)
     Request(mkDirAll, a, [done](int32_t s, const Bytes&) { done(s); });
 }
 
+void Rfsv32::RemoveDir(const std::string& path, std::function<void(int32_t)> done) {
+    std::string p = path;
+    if (p.empty() || p.back() != '\\') p += '\\';
+    Bytes a;
+    PutName(a, p);
+    Request(rmDir, a, [done](int32_t s, const Bytes&) { done(s); });
+}
+
+void Rfsv32::Rename(const std::string& from, const std::string& to, std::function<void(int32_t)> done) {
+    Bytes a;
+    PutName(a, from);
+    PutName(a, to);
+    Request(renameFile, a, [done](int32_t s, const Bytes&) { done(s); });
+}
+
+void Rfsv32::SetAttributes(const std::string& path, uint32_t set, uint32_t clear, std::function<void(int32_t)> done) {
+    Bytes a;
+    PutU32(a, set);
+    PutU32(a, clear);
+    PutName(a, path);
+    Request(setAtt, a, [done](int32_t s, const Bytes&) { done(s); });
+}
+
+void Rfsv32::SetModified(const std::string& path, uint64_t modified, std::function<void(int32_t)> done) {
+    Bytes a;
+    PutU32(a, uint32_t(modified));
+    PutU32(a, uint32_t(modified >> 32));
+    PutName(a, path);
+    Request(setModified, a, [done](int32_t s, const Bytes&) { done(s); });
+}
+
+void Rfsv32::GetDriveInfo(char drive, std::function<void(int32_t, DriveInfo)> done) {
+    Bytes a;
+    const char upper = drive >= 'a' && drive <= 'z' ? char(drive - 32) : drive;
+    PutU32(a, uint32_t(upper - 'A'));
+    Request(driveInfo, a, [done](int32_t s, const Bytes& d) {
+        DriveInfo info;
+        if (s == errNone && d.size() >= 40) {
+            info.mediaType = GetU32(d, 0);
+            info.size = uint64_t(GetU32(d, 20)) | uint64_t(GetU32(d, 24)) << 32;
+            info.free = uint64_t(GetU32(d, 28)) | uint64_t(GetU32(d, 32)) << 32;
+            for (size_t i = 40; i < d.size() && d[i]; i++) info.name.push_back(char(d[i]));
+        } else if (s == errNone) {
+            s = -1;
+        }
+        done(s, info);
+    });
+}
+
 void Rpcs::Request(uint8_t command, const Bytes& arguments, Reply reply) {
     Bytes b{command};
     b.insert(b.end(), arguments.begin(), arguments.end());
@@ -299,6 +348,63 @@ void Rpcs::GetMachineInfo(std::function<void(int32_t, MachineInfo)> done) {
         }
         done(status, mi);
     });
+}
+
+void Rpcs::Exec(const std::string& program, const std::string& arguments, std::function<void(int32_t)> done) {
+    // The program's name padded with zeros to 128 bytes, then the tail's length with its leading space, the
+    // space and the tail ended by a zero.
+    Bytes a(program.begin(), program.end());
+    a.resize(std::max<size_t>(a.size() + 1, 128), 0);
+    a.push_back(uint8_t(arguments.size() + 1));
+    a.push_back(' ');
+    a.insert(a.end(), arguments.begin(), arguments.end());
+    a.push_back(0);
+    Request(execProgram, a, [done](int32_t s, const Bytes&) { done(s); });
+}
+
+namespace {
+// A zero-ended string from at, moving at past it; false without the zero.
+bool TakeString(const Bytes& d, size_t& at, std::string& out) {
+    const auto end = std::find(d.begin() + std::min(at, d.size()), d.end(), uint8_t(0));
+    if (end == d.end()) return false;
+    out.assign(d.begin() + at, end);
+    at = size_t(end - d.begin()) + 1;
+    return true;
+}
+}  // namespace
+
+void Rpcs::QueryDrive(char drive, std::function<void(int32_t, std::vector<Process>)> done) {
+    Request(queryDrive, {uint8_t(drive)}, [done](int32_t status, const Bytes& d) {
+        // This reply has its status last: put the message back together and read that.
+        if (status == errDisconnected && d.empty()) return done(status, {});
+        Bytes m{uint8_t(status)};
+        m.insert(m.end(), d.begin(), d.end());
+        const int32_t last = int32_t(int8_t(m.back()));
+        m.pop_back();
+        std::vector<Process> list;
+        size_t at = 0;
+        Process p;
+        while (last == errNone && at < m.size() && TakeString(m, at, p.id) && TakeString(m, at, p.arguments))
+            list.push_back(p);
+        done(last, std::move(list));
+    });
+}
+
+void Rpcs::CommandLine(const std::string& id, std::function<void(int32_t, std::string)> done) {
+    Bytes a(id.begin(), id.end());
+    a.push_back(0);
+    Request(getCommandLine, a, [done](int32_t status, const Bytes& d) {
+        std::string line;
+        size_t at = 0;
+        if (status == errNone && !TakeString(d, at, line)) line.assign(d.begin(), d.end());
+        done(status, line);
+    });
+}
+
+void Rpcs::Stop(const std::string& id, std::function<void(int32_t)> done) {
+    Bytes a(id.begin(), id.end());
+    a.push_back(0);
+    Request(stopProgram, a, [done](int32_t status, const Bytes&) { done(status); });
 }
 
 void Rpcs::GetOwnerInfo(std::function<void(int32_t, std::vector<std::string>)> done) {

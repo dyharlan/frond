@@ -46,6 +46,9 @@
 // --plp-print opens SYS$WPRT (EPOC's Printer via PC) instead and saves each job's packets, as they come, to
 // OUT.N.
 // --plp-paste writes TEXT into the Psion's clipboard file first (and notifies the clipboard channel when open).
+// --plp-do ACTION (repeatable) runs Frond's Psion jobs in order instead of the listing, each inside a checkpoint:
+// install:SIS, launch:APP, backup:FOLDER, restore:FOLDER, put:HOST>EPOC, get:EPOC>HOST or list:EPOCFOLDER. A
+// failed one loads the state from before it (the rollback) and the rest are dropped.
 // --battery sets the battery as the runner's battery setting does (BatteryPower: "max", "level N" or
 // "host N", then "charging" or "battery"; the charger by default) from power on or the load, --battery-at
 // from guest time T. Without either the board's ADC levels stand, with no mains. The run's end prints the
@@ -82,6 +85,7 @@
 #include "HostInfrared.h"
 #include "ir/Sir.h"
 #include "plp/PlpServices.h"
+#include "sync/PsionBackup.h"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "SerialModem.h"
@@ -219,6 +223,7 @@ int main(int argc, char** argv) {
     std::string plpLogPath, plpReadPath, plpClipPath, plpPaste, plpPrintPath;
     int plpPrintJob = 0;
     std::function<void()> plpPrintNext;
+    std::deque<std::string> plpActions;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         // --peer-key, --peer-tap and --peer-shot parse as --key, --tap and --shot into the peer's lists.
@@ -326,6 +331,7 @@ int main(int argc, char** argv) {
         else if (a == "--plp-clip") plpClipPath = next();
         else if (a == "--plp-paste") plpPaste = next();
         else if (a == "--plp-print") plpPrintPath = next();
+        else if (a == "--plp-do") plpActions.push_back(next());
         else if (a == "--peer-load") peerLoadPath = next();
         else if (a == "--ir-log") irLogPath = next();
         else if (a == "--speed") {
@@ -579,6 +585,79 @@ int main(int argc, char** argv) {
             plpFind();
         });
     };
+    // --plp-do: one job at a time, each after a checkpoint; a failure loads it back and stops.
+    std::unique_ptr<frondPlp::HostRemote> plpRemote;
+    std::vector<uint8_t> plpCheckpoint;
+    bool plpRollback = false;
+    std::function<void()> plpNextAction = [&] {
+        if (plpActions.empty()) {
+            say("jobs done");
+            plpDone = true;
+            return;
+        }
+        const std::string action = plpActions.front();
+        plpActions.pop_front();
+        std::string why;
+        plpCheckpoint.clear();
+        if (!machine->saveState(plpCheckpoint, why)) say("checkpoint failed: " + why);
+        const auto colon = action.find(':');
+        const std::string kind = action.substr(0, colon), arg = colon == std::string::npos ? "" : action.substr(colon + 1);
+        say("job " + action);
+        auto finished = [&, action](frondPlp::JobResult r) {
+            say(std::string(r.ok() ? "job ok: " : "job FAILED: ") + action + ": " + r.message);
+            if (!r.ok()) {
+                plpActions.clear();
+                plpRollback = true;
+                return;
+            }
+            plpNextAction();
+        };
+        auto& remote = *plpRemote;
+        auto readHost = [](const std::string& path, frondPlp::Bytes& out) {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) return false;
+            out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            return true;
+        };
+        if (kind == "install") {
+            frondPlp::Bytes data;
+            if (!readHost(arg, data)) return finished({-1, "can't read " + arg});
+            const auto slash = arg.find_last_of('/');
+            frondPlp::InstallSis(remote, data, slash == std::string::npos ? arg : arg.substr(slash + 1), 'C', finished);
+        } else if (kind == "launch") {
+            frondPlp::LaunchApp(remote, arg, finished);
+        } else if (kind == "backup") {
+            frondPlp::BackupDrive(remote, 'C', arg, finished);
+        } else if (kind == "restore") {
+            frondPlp::RestoreDrive(remote, arg, finished);
+        } else if (kind == "put" || kind == "get") {
+            const auto arrow = arg.find('>');
+            const std::string from = arg.substr(0, arrow), to = arrow == std::string::npos ? "" : arg.substr(arrow + 1);
+            if (kind == "put") {
+                frondPlp::Bytes data;
+                if (!readHost(from, data)) return finished({-1, "can't read " + from});
+                remote.Write(frondPlp::Utf8ToLatin1(to), data, [finished, n = data.size()](int32_t st) {
+                    finished({st, st ? frondPlp::ErrorText(st) : std::to_string(n) + " bytes written"});
+                });
+            } else {
+                remote.Read(frondPlp::Utf8ToLatin1(from), [finished, to](int32_t st, frondPlp::Bytes d) {
+                    if (st) return finished({st, frondPlp::ErrorText(st)});
+                    std::ofstream(to, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), std::streamsize(d.size()));
+                    finished({0, std::to_string(d.size()) + " bytes read"});
+                });
+            }
+        } else if (kind == "list") {
+            remote.Dir(frondPlp::Utf8ToLatin1(arg), [finished](int32_t st, std::vector<frondPlp::DirEntry> entries) {
+                std::string text = std::to_string(entries.size()) + " entries";
+                for (const auto& e : entries)
+                    text += "\n  " + std::string(e.attributes & frondPlp::Rfsv32::directory ? "d " : "f ") +
+                            frondPlp::Latin1ToUtf8(e.name) + " " + std::to_string(e.size);
+                finished({st, text});
+            });
+        } else {
+            finished({-1, "unknown job"});
+        }
+    };
     auto plpStart = [&] {
         plpLog = std::fopen(plpLogPath.c_str(), "w");
         if (!plpLog) { std::fprintf(stderr, "%s: can't write it\n", plpLogPath.c_str()); return false; }
@@ -596,6 +675,11 @@ int main(int argc, char** argv) {
         };
         plp->ncp.ready = [&] {
             say("ncp ready, Psion NCP version " + std::to_string(plp->ncp.PsionVersion()));
+            if (!plpActions.empty()) {
+                plpRemote = std::make_unique<frondPlp::HostRemote>(*plp);
+                plpNextAction();
+                return;
+            }
             plp->rfsv.Open([&](bool ok) {
                 if (!ok) { say("SYS$RFSV didn't open"); plpDone = true; return; }
                 if (!plpPrintPath.empty()) {
@@ -895,6 +979,15 @@ int main(int argc, char** argv) {
         } else if (machine->run(clocksToNext(peer || irPhone || plp || dockModem || printer.Active() ? machine->runHz() / 4000 : slice)) != WinStop::budget) break;
         if (!plp && plpAt >= 0 && machine->nanoseconds() >= uint64_t(plpAt * 1e9) && !plpStart()) return 1;
         if (plp) plp->Service();
+        if (plpRollback) {
+            plpRollback = false;
+            std::string why;
+            if (plpCheckpoint.empty() || !machine->loadState(plpCheckpoint.data(), plpCheckpoint.size(), why))
+                say("rollback failed: " + why);
+            else
+                say("rolled back to the checkpoint");
+            plpDone = true;
+        }
         peerCatchUp();
         if (irPhone) phone.Service();
         if (dockModem) modem.Service();

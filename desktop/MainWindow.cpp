@@ -212,6 +212,10 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
             installFiles(QFileDialog::getOpenFileNames(this, tr("Queue IPK packages"), {}, tr("Qtopia packages (*.ipk)")));
             return;
         }
+        if (frondFirmware::isPsion(currentDevice())) {
+            installFiles(QFileDialog::getOpenFileNames(this, tr("Install application"), {}, tr("EPOC installers (*.sis);;All files (*)")));
+            return;
+        }
         const auto paths = frondFirmware::installsToCard(currentDevice())
             ? QFileDialog::getOpenFileNames(this, tr("Copy to the SD card"), {}, tr("Windows CE programs (*.cab);;All files (*)"))
             : QFileDialog::getOpenFileNames(this, tr("Install application"), {}, tr("Palm databases (*.prc *.pdb);;All files (*)"));

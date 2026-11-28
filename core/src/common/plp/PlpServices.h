@@ -20,7 +20,8 @@
 
 namespace frondPlp {
 
-constexpr int32_t errNone = 0, errNotFound = -1, errEof = -25, errDisconnected = -36;
+constexpr int32_t errNone = 0, errNotFound = -1, errAlreadyExists = -11, errPathNotFound = -12, errInUse = -14,
+                  errEof = -25, errDisconnected = -36;
 
 struct DirEntry {
     std::string name;
@@ -38,6 +39,8 @@ class Server {
     // Connects; done runs with the outcome.
     void Open(std::function<void(bool)> done);
     bool IsOpen() const { return channel && ncp.Open(channel); }
+    // Open was called and the Psion hasn't answered yet.
+    bool Connecting() const { return channel && !ncp.Open(channel); }
     void Close();
 
    protected:
@@ -80,7 +83,22 @@ class Rfsv32 final : public Server {
     // Makes or replaces the file with data.
     void WriteFile(const std::string& path, const Bytes& data, std::function<void(int32_t)> done);
     void Delete(const std::string& path, std::function<void(int32_t)> done);
+    // Makes the folder and any missing above it.
     void MakeDir(const std::string& path, std::function<void(int32_t)> done);
+    // An empty folder.
+    void RemoveDir(const std::string& path, std::function<void(int32_t)> done);
+    void Rename(const std::string& from, const std::string& to, std::function<void(int32_t)> done);
+    // Sets then clears Attribute bits.
+    void SetAttributes(const std::string& path, uint32_t set, uint32_t clear, std::function<void(int32_t)> done);
+    // EPOC time, microseconds since 0 AD.
+    void SetModified(const std::string& path, uint64_t modified, std::function<void(int32_t)> done);
+    struct DriveInfo {
+        uint32_t mediaType{0};
+        uint64_t size{0}, free{0};
+        std::string name;
+    };
+    // drive is a letter.
+    void GetDriveInfo(char drive, std::function<void(int32_t, DriveInfo)> done);
 
     static std::vector<DirEntry> ParseDir(const Bytes& data);
 
@@ -93,7 +111,8 @@ class Rpcs final : public Server {
    public:
     enum Command : uint8_t {
         queryNcp = 0x00, execProgram = 0x01, queryDrive = 0x02, stopProgram = 0x03, queryProgram = 0x04,
-        getUniqueId = 0x07, getOwnerInfo = 0x08, getMachineType = 0x09, getMachineInfo = 0x64, setTime = 0x6b
+        getUniqueId = 0x07, getOwnerInfo = 0x08, getMachineType = 0x09, getCommandLine = 0x0a, getMachineInfo = 0x64,
+        setTime = 0x6b
     };
     struct MachineInfo {
         uint32_t type{0};
@@ -106,6 +125,19 @@ class Rpcs final : public Server {
     explicit Rpcs(Ncp& ncp) : Server(ncp, "SYS$RPCS") {}
     void Request(uint8_t command, const Bytes& arguments, Reply reply);
     void GetMachineInfo(std::function<void(int32_t, MachineInfo)> done);
+    // Starts a program ("C:\System\Apps\X\X.app") or opens a document through EPOC's recognisers, with a
+    // command line tail.
+    void Exec(const std::string& program, const std::string& arguments, std::function<void(int32_t)> done);
+    struct Process {
+        std::string id;         // "Agenda.$11": the name and EPOC's process number
+        std::string arguments;  // its document, usually
+    };
+    // The programs with files open on drive.
+    void QueryDrive(char drive, std::function<void(int32_t, std::vector<Process>)> done);
+    // The program file a process runs ("Z:\System\Apps\Agenda\Agenda.app").
+    void CommandLine(const std::string& id, std::function<void(int32_t, std::string)> done);
+    // Asks the process to close, as the Psion's own close does.
+    void Stop(const std::string& id, std::function<void(int32_t)> done);
     // The owner's lines.
     void GetOwnerInfo(std::function<void(int32_t, std::vector<std::string>)> done);
 

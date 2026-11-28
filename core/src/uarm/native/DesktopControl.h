@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string_view>
@@ -28,6 +29,7 @@
 #pragma GCC diagnostic pop
 #include "RawPrintFile.h"
 #include "SerialPrinter.h"
+#include "PsionJobs.h"
 #include "HostInfrared.h"
 #include "UsbHostBridge.h"
 #include "../../common/sync/ActiveSync.h"
@@ -178,7 +180,7 @@ class DesktopControl {
                 break;
             case DesktopChannel::Poll::request: {
                 const auto& command = request.command;
-                const bool work = command == "guest-ready" || command == "save" || (command == "install" || command == "install-copy") || (command == "export" || command == "export-db") || command == "db-list" || command == "reset" || command == "hard-reset" || command == "launch-app" || (command == "sync-start" && request.argument == "network") || command == "delete-db" || command == "input-replay" || command == "zaurus-install" ||
+                const bool work = command == "guest-ready" || command == "save" || (command == "install" || command == "install-copy") || (command == "export" || command == "export-db") || command == "db-list" || command == "reset" || command == "hard-reset" || command == "launch-app" || (command == "sync-start" && request.argument == "network") || command == "delete-db" || command == "input-replay" || command == "zaurus-install" || command.rfind("psion-", 0) == 0 ||
                                   (command.rfind("cf-", 0) == 0 && command != "cf-state" &&
                                    command != "cf-identity" && command != "cf-protection") || (command.rfind("sd-", 0) == 0 && command != "sd-state") || (command.rfind("sd2-", 0) == 0 && command != "sd2-state") || (command.rfind("ms-",0)==0&&command!="ms-state"&&command!="ms-type"&&command!="ms-protection");
                 // Installs sent one after another finish together once they stop coming; any other
@@ -658,6 +660,145 @@ class DesktopControl {
         return {false, "not-ready", "Wait for Palm OS to reach a supported application boundary."};
     }
 
+    // The Revo's install, launch, files, backup and restore over Frond's PLP link on the dock port
+    // (PsionJobs.h). Files paths are as for ms-files: "/Documents/Notes" on C:, two hexadecimal ones for get,
+    // put and rename.
+    Reply dispatchPsion(commands::Context& ctx, SocRevo& revo, const std::string& command, const std::string& path,
+                        const std::string& job) {
+        using frondPlp::JobResult;
+        using frondPlp::Remote;
+        const std::string state = SerialState(ctx);
+        if (state != "off" && state.rfind("off ", 0) != 0)
+            return {false, "busy", "The dock port is in use (" + state + "). Turn it off with serial-mode off first."};
+        // A closed channel counts as cancelled here, so the job lets go of the port before the throw.
+        const auto cancelled = [this, job] {
+            try {
+                return cancelFiles(job);
+            } catch (const GuestFiles::Cancelled&) {
+                return true;
+            }
+        };
+        auto run = [&](frondNative::PsionJob work, bool checkpoint) {
+            auto r = frondNative::runPsionJob(revo, work, checkpoint, cancelled);
+            revo.SetFramebufferDirty();
+            return Reply{r.ok, r.code, r.message};
+        };
+        auto readHost = [](const std::string& file, std::vector<uint8_t>& out, size_t most) {
+            std::ifstream input(file, std::ios::binary | std::ios::ate);
+            const auto size = input ? input.tellg() : std::streampos(-1);
+            if (size < 0 || uint64_t(size) > most) return false;
+            out.resize(size_t(size));
+            input.seekg(0);
+            return out.empty() || bool(input.read(reinterpret_cast<char*>(out.data()), std::streamsize(out.size())));
+        };
+        auto status = [](int32_t s, const std::string& okText) {
+            return JobResult{s, s ? frondPlp::ErrorText(s) : okText};
+        };
+        if (command == "install") {
+            if (!frondPosix::IsAbsolutePath(path)) return {false, "argument", "An absolute file path is required."};
+            std::vector<uint8_t> sis;
+            if (!readHost(path, sis, 16u << 20)) return {false, "read", "Choose a readable .sis file up to 16 MB."};
+            const std::string name = std::filesystem::u8path(path).filename().u8string();
+            return run([sis, name](Remote& remote, std::function<void(JobResult)> done) {
+                frondPlp::InstallSis(remote, sis, frondPlp::Utf8ToLatin1(name), 'C', std::move(done));
+            }, true);
+        }
+        if (command == "launch-app") {
+            if (path.empty() || path.size() > 255) return {false, "argument", "Enter an EPOC program name or path."};
+            return run([app = frondPlp::Utf8ToLatin1(path)](Remote& remote, std::function<void(JobResult)> done) {
+                frondPlp::LaunchApp(remote, app, std::move(done));
+            }, true);
+        }
+        if (command == "psion-backup" || command == "psion-restore") {
+            if (!frondPosix::IsAbsolutePath(path)) return {false, "argument", "An absolute folder path is required."};
+            if (command == "psion-backup")
+                return run([path](Remote& remote, std::function<void(JobResult)> done) {
+                    frondPlp::BackupDrive(remote, 'C', path, std::move(done));
+                }, true);
+            return run([path](Remote& remote, std::function<void(JobResult)> done) {
+                frondPlp::RestoreDrive(remote, path, std::move(done));
+            }, true);
+        }
+        std::string psionPath = path, other;
+        if (command == "psion-get" || command == "psion-put" || command == "psion-rename") {
+            const auto split = path.find('\n');
+            if (split == std::string::npos || path.find('\n', split + 1) != std::string::npos)
+                return {false, "argument", "Two hexadecimal paths are required."};
+            psionPath.clear();
+            if (!decode(path.substr(0, split), other) || !decode(path.substr(split + 1), psionPath))
+                return {false, "argument", "Invalid file paths."};
+            if (command == "psion-rename") std::swap(psionPath, other);
+        }
+        std::string epoc;
+        if (!frondNative::psionPath(psionPath, 'C', epoc, command == "psion-files"))
+            return {false, "argument", "Use an absolute C: path like /Documents/Notes, without \\ : * ? \" < > |."};
+        if (command == "psion-files") {
+            if (epoc.back() != '\\') epoc += '\\';
+            std::string text;
+            Reply r = run([&text, epoc](Remote& remote, std::function<void(JobResult)> done) {
+                remote.DriveInfo('C', [&remote, &text, epoc, done](int32_t s, frondPlp::Rfsv32::DriveInfo info) {
+                    if (s) return done({s, frondPlp::ErrorText(s)});
+                    text = "space\t" + std::to_string(info.size - std::min(info.size, info.free)) + "\t" +
+                           std::to_string(info.size) + "\n";
+                    remote.Dir(epoc, [&text, done](int32_t s2, std::vector<frondPlp::DirEntry> entries) {
+                        if (s2) return done({s2, frondPlp::ErrorText(s2)});
+                        for (const auto& e : entries)
+                            text += std::string(e.attributes & frondPlp::Rfsv32::directory ? "d\t" : "f\t") +
+                                    std::to_string(e.size) + "\t" + encode(frondPlp::Latin1ToUtf8(e.name)) + "\n";
+                        done({});
+                    });
+                });
+            }, false);
+            if (!r.ok) return r;
+            return {true, "files", text};
+        }
+        if (command == "psion-get") {
+            if (!frondPosix::IsAbsolutePath(other)) return {false, "argument", "An absolute host file path is required."};
+            auto data = std::make_shared<frondPlp::Bytes>();
+            Reply r = run([data, epoc](Remote& remote, std::function<void(JobResult)> done) {
+                remote.Read(epoc, [data, done](int32_t s, frondPlp::Bytes d) {
+                    *data = std::move(d);
+                    done({s, s ? frondPlp::ErrorText(s) : ""});
+                });
+            }, false);
+            if (!r.ok) return r;
+            writeAtomic(other, data->data(), data->size(), cancelled);
+            return {true, "exported", "Psion file exported."};
+        }
+        Reply r;
+        if (command == "psion-put") {
+            if (!frondPosix::IsAbsolutePath(other)) return {false, "argument", "An absolute host file path is required."};
+            std::vector<uint8_t> contents;
+            if (!readHost(other, contents, 16u << 20)) return {false, "size", "Choose a readable host file up to 16 MB."};
+            r = run([contents, epoc, status](Remote& remote, std::function<void(JobResult)> done) {
+                remote.Write(epoc, contents, [done, status](int32_t s) { done(status(s, "")); });
+            }, true);
+        } else if (command == "psion-mkdir") {
+            r = run([epoc, status](Remote& remote, std::function<void(JobResult)> done) {
+                remote.MakeDir(epoc + "\\", [done, status](int32_t s) { done(status(s, "")); });
+            }, true);
+        } else if (command == "psion-delete") {
+            // A file, else an empty folder.
+            r = run([epoc, status](Remote& remote, std::function<void(JobResult)> done) {
+                remote.Delete(epoc, [&remote, epoc, done, status](int32_t s) {
+                    if (s == 0) return done({});
+                    remote.RemoveDir(epoc, [done, status, s](int32_t s2) { done(status(s2 == 0 ? 0 : s, "")); });
+                });
+            }, true);
+        } else if (command == "psion-rename") {
+            std::string name;
+            if (!frondNative::psionPath("/" + other, 'C', name, false) || other.find('/') != std::string::npos)
+                return {false, "argument", "Use a name without / \\ : * ? \" < > |."};
+            const std::string to = epoc.substr(0, epoc.rfind('\\') + 1) + name.substr(3);
+            r = run([epoc, to, status](Remote& remote, std::function<void(JobResult)> done) {
+                remote.Rename(epoc, to, [done, status](int32_t s) { done(status(s, "")); });
+            }, true);
+        } else {
+            return {false, "unknown", "Unknown Psion command."};
+        }
+        if (!r.ok) return r;
+        return {true, "changed", "Psion C: updated."};
+    }
     Reply dispatch(commands::Context& ctx, const std::string& command, const std::string& path, const std::string& job) {
         if (command.rfind("zaurus-pc-link-", 0) == 0) {
             if (ctx.soc->GetDeviceType() != deviceTypeSpitz || !ctx.usb)
@@ -694,6 +835,9 @@ class DesktopControl {
                 return {false, "save", "Could not finish saving the package queue."};
             return {true, result.code, result.message};
         }
+        if (auto* revo = dynamic_cast<SocRevo*>(ctx.soc);
+            revo && (command == "install" || command == "launch-app" || command.rfind("psion-", 0) == 0))
+            return dispatchPsion(ctx, *revo, command, path, job);
         if (command == "zaurus-usb-host") {
             if (ctx.soc->GetDeviceType() != deviceTypeSpitz)
                 return {false, "unsupported", "This command requires a Zaurus SL-C3000."};

@@ -98,6 +98,10 @@ inline bool palmOs(Device device) {
 inline bool installsToCard(Device device) {
     return device != Device::automatic && profile(device).board == DeviceBoard5::s3c2442Rx1950;
 }
+// A Psion (EPOC): installs .sis files and reaches its C: drive over the PLP link.
+inline bool isPsion(Device device) {
+    return device != Device::automatic && profile(device).board == DeviceBoard5::windermereRevo;
+}
 // Windows CE hard reset: a clean boot with the user store wiped (the rx1950 only so far).
 inline bool ceHardReset(Device device) { return installsToCard(device); }
 // The device's USB is a network link (RNDIS) with no host endpoint: on or off.

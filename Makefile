@@ -3488,12 +3488,22 @@ $(OBJ_ROOT)/test-windermere-machine: out/frond tests/windermere-machine.cpp core
 # the RFSV32 and RPCS clients, against exchanges recorded from the Revo's ROM.
 PLP_SOURCES = core/src/common/plp/PlpLink.cpp core/src/common/plp/PlpNcp.cpp core/src/common/plp/PlpServices.cpp
 PLP_HEADERS = core/src/common/plp/PlpLink.h core/src/common/plp/PlpNcp.h core/src/common/plp/PlpServices.h
+PLP_JOB_SOURCES = $(PLP_SOURCES) core/src/common/plp/PlpSis.cpp core/src/common/sync/PsionBackup.cpp
+PLP_JOB_HEADERS = $(PLP_HEADERS) core/src/common/plp/PlpSis.h core/src/common/sync/PsionBackup.h
 .PHONY: test-plp
 test: test-plp
 test-plp: prepare tests/plp-link.cpp $(PLP_SOURCES) $(PLP_HEADERS)
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/common/plp \
 		tests/plp-link.cpp $(PLP_SOURCES) -o $(OBJ_ROOT)/test-plp
 	$(OBJ_ROOT)/test-plp
+
+# The Psion jobs (install, launch, backup and restore) against a Psion kept in memory (tests/plp-jobs.cpp).
+.PHONY: test-plp-jobs
+test: test-plp-jobs
+test-plp-jobs: prepare tests/plp-jobs.cpp $(PLP_JOB_SOURCES) $(PLP_JOB_HEADERS)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/common -Icore/src/common/plp \
+		tests/plp-jobs.cpp $(PLP_JOB_SOURCES) -o $(OBJ_ROOT)/test-plp-jobs
+	$(OBJ_ROOT)/test-plp-jobs $(OBJ_ROOT)/plp-jobs-work
 
 # The saved state on the real Revo ROM (REVO_ROM, skipped without it): a Jotter note kept through a save and a
 # load in a fresh process, with the same digest as the run that went on.
@@ -3503,8 +3513,8 @@ test-revo-session: $(OBJ_ROOT)/revo-boot-probe
 
 # Revo runner commands on the control socket (tests/revo-control.py), REVO_ROM as for test-revo-session.
 .PHONY: test-revo-control
-test-revo-control: out/frond
-	python3 tests/revo-control.py
+test-revo-control: out/frond test-plp-jobs
+	PLP_JOBS=$(OBJ_ROOT)/test-plp-jobs python3 tests/revo-control.py
 
 .PHONY: test-linked-card-lock test-linked-card-lock-wine
 test-linked-card-lock:
