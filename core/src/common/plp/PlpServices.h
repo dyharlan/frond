@@ -141,6 +141,26 @@ class Rclip {
     std::function<void(bool)> opening, notifying;
 };
 
+// The Psion's print server, SYS$WPRT, behind EPOC's "Printer via PC". The PC sends init (version 2.0) and then
+// asks for data with get, which EPOC answers once it prints: a packet starting [0x2a] for more of the job or
+// [0xff] for its last, the rest being EPOC's page format: a type byte, the length as a dword, the page size in
+// twips and the drawing commands (fonts, lines, text). A job EPOC cancels comes as plptools' 15-byte cancelled
+// packet. Replies carry no status byte.
+class Wprt final : public Server {
+   public:
+    enum Command : uint8_t { init = 0x00, get = 0xf0, cancel = 0xf1, stop = 0xff };
+    static constexpr uint8_t morePacket = 0x2a, lastPacket = 0xff;
+    explicit Wprt(Ncp& ncp) : Server(ncp, "SYS$WPRT") {}
+    void Init(std::function<void(bool)> done);
+    // The next packet, whole; it waits until EPOC prints.
+    void Get(Reply done);
+    void Cancel(Reply done);
+    static bool Cancelled(const Bytes& packet);
+
+   private:
+    void Answer(const Bytes& message) override;
+};
+
 // The plain text in a Clpboard.cbd (its text sections, EPOC's paragraph, line and page breaks as \n and \f,
 // its tab as \t), as UTF-8 from EPOC's Latin-1. Empty for a file that isn't a clipboard store.
 std::string ClipboardText(const Bytes& file);
@@ -156,6 +176,7 @@ class Host {
     Rfsv32 rfsv;
     Rpcs rpcs;
     Rclip rclip;
+    Wprt wprt;
 
     void Start() { link.Start(clock()); }
     void Service() { link.Service(clock()); }

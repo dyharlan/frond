@@ -471,8 +471,32 @@ Bytes ClipboardFile(const std::string& text) {
     return f;
 }
 
+void Wprt::Init(std::function<void(bool)> done) {
+    Queue({init, 2, 0}, [done](int32_t s, const Bytes& m) {
+        if (done) done(s == errNone && m.size() == 3 && m[0] == 0 && m[1] == 2 && m[2] == 0);
+    });
+}
+
+void Wprt::Get(Reply done) { Queue({get}, std::move(done)); }
+
+void Wprt::Cancel(Reply done) { Queue({cancel}, std::move(done)); }
+
+bool Wprt::Cancelled(const Bytes& p) {
+    static const uint8_t mark[15] = {0x2a, 0x2a, 0x09, 0, 0, 0, 0x82, 0x2e, 0, 0, 0xc6, 0x41, 0, 0, 0};
+    return p.size() == 15 && std::equal(p.begin(), p.end(), mark);
+}
+
+void Wprt::Answer(const Bytes& m) {
+    if (!busy || pending.empty()) return;
+    Pending p = std::move(pending.front());
+    pending.pop_front();
+    busy = false;
+    if (p.reply) p.reply(errNone, m);
+    Next();
+}
+
 Host::Host(std::function<uint64_t()> clock, const Link::Options& options)
-    : link(options), ncp(link), rfsv(ncp), rpcs(ncp), rclip(ncp), clock(std::move(clock)) {}
+    : link(options), ncp(link), rfsv(ncp), rpcs(ncp), rclip(ncp), wprt(ncp), clock(std::move(clock)) {}
 
 uint_fast16_t Host::ReadByte(void* p) {
     auto* h = static_cast<Host*>(p);

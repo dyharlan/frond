@@ -545,6 +545,52 @@ void TestClipboardFile() {
     assert(ClipboardText(e).empty());
 }
 
+
+// The print server, as the Revo's ROM answers it: registered as SYS$WPRT*, init answered with the version, and
+// a get answered with a packet, without a status byte.
+void TestPrint() {
+    uint64_t now = 0;
+    Host host([&] { return now; });
+    BringUp(host, now);
+    auto sent = [&] {
+        std::vector<Bytes> out;
+        for (auto& x : Drain(host.link))
+            if ((x[0] & 0xf0) == 0x30) out.push_back(x);
+        return out;
+    };
+    int opened = -1, ready = -1;
+    Bytes packet;
+    host.wprt.Open([&](bool ok) {
+        opened = ok;
+        host.wprt.Init([&](bool ok2) { ready = ok2; });
+    });
+    auto f = sent();
+    assert(f.size() == 1 && ToHex(f[0]) == "35010101" "003412" "535953245750525400");
+    Feed(host.link, Hex("05"), ++now);
+    Feed(host.link, Data(5, "010101" "0134120000010053595324575052542a00"), ++now);
+    f = sent();
+    assert(f.size() == 1 && ToHex(f[0]) == "36000303" "53595324575052542a00");
+    Feed(host.link, Hex("06"), ++now);
+    Feed(host.link, Data(6, "00fb040300"), ++now);
+    assert(opened == 1);
+    f = sent();
+    assert(f.size() == 1 && ToHex(f[0]) == "37fb0301" "000200");
+    Feed(host.link, Hex("07"), ++now);
+    Feed(host.link, Data(7, "03fb01" "000200"), ++now);
+    assert(ready == 1);
+    host.wprt.Get([&](int32_t s, const Bytes& d) {
+        assert(s == errNone);
+        packet = d;
+    });
+    f = sent();
+    assert(f.size() == 1 && ToHex(f[0]) == "3801fb0301" "f0");
+    Feed(host.link, Hex("0801"), ++now);
+    Feed(host.link, Hex("3801" "03fb01" "2a2a09000000822e0000c641000000"), ++now);
+    assert(Wprt::Cancelled(packet));
+    packet[7] = 0x2f;
+    assert(!Wprt::Cancelled(packet));
+}
+
 }  // namespace
 
 int main() {
@@ -557,6 +603,7 @@ int main() {
     TestClipboard();
     TestClipboardMissing();
     TestClipboardFile();
+    TestPrint();
     TestLinkRestart();
     TestRevoSession();
     std::printf("plp: ok\n");

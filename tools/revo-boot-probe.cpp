@@ -6,7 +6,7 @@
 //                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
 //                   [--save STATE] [--load STATE] [--forward S] [--reset T,soft|hard]...
 //                   [--rtc SECONDS] [--guest-clock] [--repeat FROM,PERIOD,COUNT] [--stretch S[,FROM]]
-//                   [--battery SPEC] [--battery-at T,SPEC]... [--plp T,LOG [--plp-read PATH] [--plp-clip OUT] [--plp-paste TEXT]] [--modem] [--serial-printer OUT]
+//                   [--battery SPEC] [--battery-at T,SPEC]... [--plp T,LOG [--plp-read PATH] [--plp-clip OUT] [--plp-paste TEXT] [--plp-print OUT]] [--modem] [--serial-printer OUT]
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
@@ -43,6 +43,8 @@
 // LOG with its guest time and direction. --plp-clip opens the clipboard channel instead of listing and, each
 // time the Psion's clipboard changes, reads C:\System\Data\Clpboard.cbd into OUT.N (1, 2, ...), with its
 // text. The channel needs PsiWin's ClipSvr.rsy on the Psion; without it the file is read once.
+// --plp-print opens SYS$WPRT (EPOC's Printer via PC) instead and saves each job's packets, as they come, to
+// OUT.N.
 // --plp-paste writes TEXT into the Psion's clipboard file first (and notifies the clipboard channel when open).
 // --battery sets the battery as the runner's battery setting does (BatteryPower: "max", "level N" or
 // "host N", then "charging" or "battery"; the charger by default) from power on or the load, --battery-at
@@ -214,7 +216,9 @@ int main(int argc, char** argv) {
     std::vector<Input> peerInputs;
     std::vector<Shot> peerShots;
     double plpAt = -1;
-    std::string plpLogPath, plpReadPath, plpClipPath, plpPaste;
+    std::string plpLogPath, plpReadPath, plpClipPath, plpPaste, plpPrintPath;
+    int plpPrintJob = 0;
+    std::function<void()> plpPrintNext;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         // --peer-key, --peer-tap and --peer-shot parse as --key, --tap and --shot into the peer's lists.
@@ -321,6 +325,7 @@ int main(int argc, char** argv) {
         } else if (a == "--plp-read") plpReadPath = next();
         else if (a == "--plp-clip") plpClipPath = next();
         else if (a == "--plp-paste") plpPaste = next();
+        else if (a == "--plp-print") plpPrintPath = next();
         else if (a == "--peer-load") peerLoadPath = next();
         else if (a == "--ir-log") irLogPath = next();
         else if (a == "--speed") {
@@ -593,6 +598,34 @@ int main(int argc, char** argv) {
             say("ncp ready, Psion NCP version " + std::to_string(plp->ncp.PsionVersion()));
             plp->rfsv.Open([&](bool ok) {
                 if (!ok) { say("SYS$RFSV didn't open"); plpDone = true; return; }
+                if (!plpPrintPath.empty()) {
+                    plpPrintNext = [&] {
+                        plp->wprt.Get([&](int32_t s, const frondPlp::Bytes& d) {
+                            if (s != frondPlp::errNone) { say("print get " + std::to_string(s)); return; }
+                            const bool cancelled = frondPlp::Wprt::Cancelled(d);
+                            const bool last = !d.empty() && d[0] == frondPlp::Wprt::lastPacket;
+                            if (!cancelled) {
+                                const std::string out = plpPrintPath + "." + std::to_string(plpPrintJob + 1);
+                                if (FILE* f = std::fopen(out.c_str(), "ab")) {
+                                    std::fwrite(d.data(), 1, d.size(), f);
+                                    std::fclose(f);
+                                }
+                            }
+                            say("print packet " + std::to_string(d.size()) + " bytes, " + hex(d, 24) +
+                                (cancelled ? " (cancelled)" : last ? " (job's last)" : ""));
+                            if (last) ++plpPrintJob;
+                            plpPrintNext();
+                        });
+                    };
+                    plp->wprt.Open([&](bool ok2) {
+                        if (!ok2) { say("SYS$WPRT didn't open"); return; }
+                        plp->wprt.Init([&](bool ok3) {
+                            say(ok3 ? "print server ready" : "print init failed");
+                            if (ok3) plpPrintNext();
+                        });
+                    });
+                    return;
+                }
                 if (!plpClipPath.empty()) {
                     plp->rclip.changed = [&] {
                         say("clipboard changed");
