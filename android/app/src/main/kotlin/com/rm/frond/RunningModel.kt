@@ -193,7 +193,8 @@ class RunningModel(
         return waitingForGdb
     }
 
-    // A job on the link the core can cancel (psion-sync): Busy shows label, and its Cancel runs cancel.
+    // A job on the link the core can cancel (psion-sync, a Psion backup, restore or copy): Busy shows label, and its
+    // Cancel runs cancel.
     @Volatile private var linkCancel: (() -> Unit)? = null
 
     fun beginLinkJob(label: String, cancel: () -> Unit): Boolean {
@@ -1657,7 +1658,11 @@ class RunningModel(
         private set
 
     // A Psion's C: drive over the dock's PLP link: Files…, Install, Back up and Restore.
-    val psion: PsionFiles? = if (device.epoc && link != null) PsionFiles(activity, link) {} else null
+    val psion: PsionFiles? = if (device.epoc && link != null) PsionFiles(activity, link, object : PsionFiles.Jobs {
+        override fun beginLinkJob(label: String, cancel: () -> Unit) = this@RunningModel.beginLinkJob(label, cancel)
+        override fun relabelLinkJob(label: String) { if (linkCancel != null) busy = label }
+        override fun endLinkJob() = this@RunningModel.endLinkJob()
+    }) {} else null
 
     fun openPsion() {
         val p = psion ?: return

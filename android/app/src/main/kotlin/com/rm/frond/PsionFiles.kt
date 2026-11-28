@@ -16,12 +16,22 @@ import java.io.InputStream
 // dock port for its length. Files pass through private copies in the app cache, as the core only takes paths.
 // One job at a time, off the main thread; the folder is read again after each one while the view is open.
 // Back up and Restore copy C: to and from a host folder through psion-backup and psion-restore.
+// Back up, Restore and copies run as link jobs, as psion-sync does: the busy dialog with Cancel, which sends
+// cancel-files, and the core's own job limit instead of a fixed wait here.
 class PsionFiles(
     private val host: ModelHost,
     private val link: ControlLink,
+    private val jobs: Jobs? = null,
     private val closed: () -> Unit,
 ) : FilesModel {
-    class Failed(message: String) : Exception(message)
+    class Failed(message: String, val code: String = "failed") : Exception(message)
+
+    // The running bar's busy dialog for a job the core can cancel (RunningModel.beginLinkJob). Main thread.
+    interface Jobs {
+        fun beginLinkJob(label: String, cancel: () -> Unit): Boolean
+        fun relabelLinkJob(label: String)
+        fun endLinkJob()
+    }
 
     override val title get() = "C:"
     override val canWrite get() = true
@@ -45,10 +55,20 @@ class PsionFiles(
 
     private val folder = File(host.cacheDir, "psion")
 
+    // Set by Cancel; the job's remaining commands aren't sent.
+    @Volatile private var stopped = false
+
     private fun run(command: String, argument: String): ControlLink.Reply {
-        val reply = link.request(command, argument, timeoutSeconds = 600)
-        if (!reply.ok) throw Failed(reply.message)
+        if (stopped && command != "psion-files") throw Failed("Cancelled.", "cancelled")
+        val long = command in ControlLink.FILE_COMMANDS
+        val reply = link.request(command, argument, timeoutSeconds = if (long) 3600 else 600, cancelRequested = { stopped })
+        if (!reply.ok) throw Failed(reply.message, reply.code)
         return reply
+    }
+
+    private fun relabel(label: String) = host.runOnUiThread {
+        busy = label
+        jobs?.relabelLinkJob(label)
     }
 
     private fun two(a: String, b: String) = ControlLink.encode(a) + "\n" + ControlLink.encode(b)
@@ -60,8 +80,12 @@ class PsionFiles(
     fun show() = open("/")
 
     // Runs task off the main thread, then lists the folder again while the view is open. task returns the note to show.
-    private fun work(label: String, failTitle: String, task: () -> String?) {
+    // A cancellable one runs as a link job.
+    private fun work(label: String, failTitle: String, cancellable: Boolean = false, task: () -> String?) {
         if (busy != null) return
+        stopped = false
+        val linkJob = cancellable && jobs != null
+        if (linkJob && !jobs.beginLinkJob(label) { stopped = true; link.cancelFiles() }) return
         busy = label
         val at = path
         host.lifecycleScope.launch {
@@ -72,12 +96,16 @@ class PsionFiles(
                     message = task()
                     null
                 } catch (e: Exception) {
-                    failure(e)
+                    if (stopped || (e as? Failed)?.code == "cancelled") {
+                        message = "Cancelled"
+                        null
+                    } else failure(e)
                 }
                 if (at != null) listing = try { run("psion-files", at).message } catch (e: Exception) { null }
                 failed
             }
             busy = null
+            if (linkJob) jobs.endLinkJob()
             listing?.let { text ->
                 val (shown, used, size) = parse(text)
                 entries = shown
@@ -126,10 +154,11 @@ class PsionFiles(
 
     private fun put(sources: List<Source>) {
         if (sources.isEmpty()) return
-        work("Copying", "Couldn't copy to the Psion") {
+        work("Copying", "Couldn't copy to the Psion", cancellable = true) {
             val result = InstallBatch.run(sources, { it.name }, { n, all ->
-                if (all > 1) host.runOnUiThread { busy = "Copying $n of $all" }
-            }) { s -> through(s.open) { copy -> run("psion-put", two(copy.path, join(s.name))) } }
+                if (all > 1 && !stopped) relabel("Copying $n of $all")
+            }) { s -> if (!stopped) through(s.open) { copy -> run("psion-put", two(copy.path, join(s.name))) } }
+            if (stopped) return@work "Cancelled"
             result.summary()?.let { throw Failed(it) }
             if (sources.size == 1) "${sources.first().name} copied" else "${sources.size} copied"
         }
@@ -155,7 +184,7 @@ class PsionFiles(
     // Backs C: up into a new folder made in tree, named folderName: backup.txt and the files under C/, as the
     // desktop's Back up makes them.
     fun backup(tree: Uri, folderName: String) {
-        work("Backing up", "Couldn't back up") {
+        work("Backing up", "Couldn't back up", cancellable = true) {
             val staged = File(host.cacheDir, "psion-backup")
             staged.deleteRecursively()
             try {
@@ -171,7 +200,7 @@ class PsionFiles(
 
     // Puts a backup folder (the one with backup.txt in it) back on C:.
     fun restore(tree: Uri) {
-        work("Restoring", "Couldn't restore") {
+        work("Restoring", "Couldn't restore", cancellable = true) {
             val staged = File(host.cacheDir, "psion-restore")
             staged.deleteRecursively()
             try {
@@ -208,7 +237,7 @@ class PsionFiles(
 
     override fun exportFile(entry: FatImage.Entry, to: Uri) {
         if (entry.directory) return
-        work("Copying", "Couldn't export the file") {
+        work("Copying", "Couldn't export the file", cancellable = true) {
             fetch(entry.name) { copy ->
                 val out = host.contentResolver.openOutputStream(to, "wt") ?: throw IOException("Couldn't write there.")
                 out.use { o -> copy.inputStream().use { it.copyTo(o, 1 shl 16) } }
@@ -221,9 +250,10 @@ class PsionFiles(
     override fun exportEntries(entries: List<FatImage.Entry>, tree: Uri) {
         val files = entries.filter { !it.directory }
         if (files.isEmpty()) return
-        work("Copying", "Couldn't copy to the folder") {
+        work("Copying", "Couldn't copy to the folder", cancellable = true) {
             val target = DocumentHost.root(host.contentResolver, tree)
-            for (e in files) fetch(e.name) { copy -> target.file(e.name).use { o -> copy.inputStream().use { it.copyTo(o, 1 shl 16) } } }
+            for (e in files) if (!stopped) fetch(e.name) { copy -> target.file(e.name).use { o -> copy.inputStream().use { it.copyTo(o, 1 shl 16) } } }
+            if (stopped) return@work "Cancelled"
             if (files.size == 1) "1 file copied" else "${files.size} files copied"
         }
     }
