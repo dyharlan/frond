@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "SoC.h"
+#include "revo_sound.h"
 #include "windermere_machine.h"
 
 // The Psion Revo in the normal runtime: the Windermere machine (windermere_machine.h) with the Revo board
@@ -62,6 +63,10 @@ class SocRevo : public SoC {
     // The dock's red charge light while charging.
     Attention GuestAttention() override;
     void ForwardClock(uint64_t seconds) override;
+    // The codec and buzzer to the audio queue (revo_sound.h); pcm-capture writes every frame made.
+    bool SetPcmCapture(const std::string& path) override;
+    std::string PcmCaptureSummary() const override;
+    void SetAudioOutputFenced(bool fenced) override { audioFenced = fenced; }
     bool PenPanel(int& left, int& top, int& right, int& bottom) const override;
 
     // Run stops after about 12 ms of host time, or when host input is waiting, even short of the time asked
@@ -106,6 +111,14 @@ class SocRevo : public SoC {
     bool pending{false}, redraw{true};
     // Guest ns Run still owes the main loop, as cycles.
     uint64_t creditRemainder{0};
+    // The speaker's frames. They're made whether PCM output is on or not; only the push to the queue is
+    // skipped, so the stream is the same either way.
+    RevoSpeaker speaker;
+    bool audioFenced{false};
+    void PushFrame(uint32_t frame);
+    FILE* capture{nullptr};
+    uint64_t captureFrames{0}, captureLoud{0};
+    unsigned capturePeak{0};
 };
 
 #endif

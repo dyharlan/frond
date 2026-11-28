@@ -2974,7 +2974,7 @@
       "os": "epoc",
       "cpu_hz": 36864000,
       "original_hz": 36864000,
-      "sound": false,
+      "sound": true,
       "storage_slot": "none",
       "storage_slots": [],
       "device_type": 29,

@@ -741,6 +741,7 @@ void WindermereMachine::advance(uint64_t clocks) {
     const uint64_t t512k = mulDiv(clocks, hz512k, hz, rest512k);
     const uint64_t t2k = mulDiv(clocks, hz2k, hz, rest2k);
     const uint64_t t32k = mulDiv(clocks, hz32k, hz, rest32k);
+    soc.timeNs = elapsedNs;
     soc.advance(t512k, t2k, t32k);
     eeprom.advance(ns);
     revoEepromSample(soc, eeprom);
@@ -765,6 +766,8 @@ uint64_t WindermereMachine::cyclesToEvent() const {
         else consider(t.ticksToEvent(), hz2k, rest2k);
     }
     consider(soc.rtc.ticksToEvent(), hz32k, rest32k);
+    // The codec's next sample, which may raise its interrupt.
+    consider(soc.codec.ticksToEvent(), hz512k, rest512k);
     // Host work, on the first clock that reaches hostNextNs (advance's nanoseconds and their remainder).
     if (hostNextNs != UINT64_MAX && hostService) consider(hostNextNs > elapsedNs ? hostNextNs - elapsedNs : 0, 1000000000, nsRest);
     // The gauge's next level change on PD7, so a poll on the pin sees it at its time.
@@ -1055,16 +1058,19 @@ void WindermereMachine::pollPass(unsigned loop, uint64_t target) {
 
 // Machine state in machine_state_archive.h's container. Sections: identity, the CPU as cpuArm920CaptureState
 // keeps it (registers, CP15 and TLB, the instruction continuation after an MMU switch), the ARM710T cost
-// model, DRAM, the Windermere blocks, the EEPROM, the gauge and the machine's own inputs, counts and clock
-// remainders.
+// model, DRAM, the Windermere blocks, the EEPROM, the gauge, the machine's own inputs, counts and clock
+// remainders, and the codec's FIFO. A version 7 state (before the codec section) loads with the FIFO empty.
 namespace {
     constexpr uint32_t winStateRevision = 1;
     constexpr uint32_t secIdentity = stateFourcc("WINI"), secCpu = stateFourcc("CPU "), secIcache = stateFourcc("ICAC"),
                        secTlb = stateFourcc("TLB "), secCost = stateFourcc("C710"), secDram = stateFourcc("DRAM"),
                        secBlocks = stateFourcc("BLKS"), secEeprom = stateFourcc("EEPR"), secMachine = stateFourcc("MACH"),
-                       secGauge = stateFourcc("BQ18");
-    constexpr uint64_t winLayout =
-        stateLayoutMix(stateLayoutMix(0xcbf29ce484222325ull, 0x57494e44), WindermereMachine::stateVersion);
+                       secGauge = stateFourcc("BQ18"), secCodec = stateFourcc("CODC");
+    constexpr uint64_t layoutFor(uint32_t version) {
+        return stateLayoutMix(stateLayoutMix(0xcbf29ce484222325ull, 0x57494e44), version);
+    }
+    constexpr uint32_t oldestVersion = 7;
+    constexpr uint64_t winLayout = layoutFor(WindermereMachine::stateVersion);
 
     struct MachineFields {
         uint64_t counts[10]{};
@@ -1115,6 +1121,7 @@ bool WindermereMachine::saveState(std::vector<uint8_t>& out, std::string& why) {
         file.end();
     }
     { auto a = file.begin(secGauge, stateVersion); gauge.state(a); file.end(); }
+    { auto a = file.begin(secCodec, stateVersion); soc.codec.stateFifo(a); file.end(); }
     {
         auto a = file.begin(secMachine, stateVersion);
         MachineFields f{{cycleCount, idleCount, elapsedNs, batchAdvanced, nsRest, rest512k, rest2k, rest32k,
@@ -1137,7 +1144,10 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
         why = "not a saved Windermere machine, or a damaged one";
         return false;
     }
-    if (file.coreRevision != winStateRevision || file.layoutFingerprint != winLayout) {
+    uint32_t version = 0;
+    for (uint32_t v = oldestVersion; v <= stateVersion; ++v)
+        if (file.layoutFingerprint == layoutFor(v)) version = v;
+    if (file.coreRevision != winStateRevision || !version) {
         why = "saved by another version of Frond's Windermere machine";
         return false;
     }
@@ -1153,7 +1163,7 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
         return false;
     };
     StateReader a(nullptr, 0);
-    if (!open(secIdentity, stateVersion, a)) { why = "not a saved Windermere machine"; return false; }
+    if (!open(secIdentity, version, a)) { why = "not a saved Windermere machine"; return false; }
     uint32_t ram = options.ramBytes, chip = options.romChipBytes, rom = romCrc;
     a.Fixed32(ram).Fixed32(chip).Fixed32(rom);
     if (!done(a, "machine")) return false;
@@ -1182,28 +1192,35 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     costState.state(a);
     if (!done(a, "cost model")) return false;
 
-    if (!open(secDram, stateVersion, a)) { why = "no saved DRAM"; return false; }
+    if (!open(secDram, version, a)) { why = "no saved DRAM"; return false; }
     std::vector<uint8_t> dram(options.ramBytes);
     a.DoBuffer(dram.data(), dram.size());
     if (!done(a, "DRAM")) return false;
 
     Windermere blocks;
-    if (!open(secBlocks, stateVersion, a)) { why = "no saved blocks"; return false; }
+    if (!open(secBlocks, version, a)) { why = "no saved blocks"; return false; }
     blocks.state(a);
     if (!done(a, "blocks")) return false;
 
     Microwire64x16::State chipState{};
-    if (!open(secEeprom, stateVersion, a)) { why = "no saved EEPROM"; return false; }
+    if (!open(secEeprom, version, a)) { why = "no saved EEPROM"; return false; }
     RevoEeprom::state(a, chipState);
     if (!done(a, "EEPROM")) return false;
 
     RevoGauge gaugeState;
-    if (!open(secGauge, stateVersion, a)) { why = "no saved gauge"; return false; }
+    if (!open(secGauge, version, a)) { why = "no saved gauge"; return false; }
     gaugeState.state(a);
     if (!done(a, "gauge")) return false;
 
+    WinCodec codecState;
+    if (version >= 8) {
+        if (!open(secCodec, version, a)) { why = "no saved codec"; return false; }
+        codecState.stateFifo(a);
+        if (!done(a, "codec")) return false;
+    }
+
     MachineFields f;
-    if (!open(secMachine, stateVersion, a)) { why = "no saved machine counts"; return false; }
+    if (!open(secMachine, version, a)) { why = "no saved machine counts"; return false; }
     f.state(a);
     if (!done(a, "machine counts")) return false;
     if (f.counts[9] >= fastClocksDen) { why = "the saved machine counts don't fit"; return false; }
@@ -1221,6 +1238,14 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
         blocks.state(w);
         StateReader r(bytes.data(), bytes.size());
         soc.state(r);
+    }
+    {
+        // A version 7 state has none: an empty FIFO with the sample clock from the start.
+        std::vector<uint8_t> bytes;
+        StateWriter w(bytes);
+        codecState.stateFifo(w);
+        StateReader r(bytes.data(), bytes.size());
+        soc.codec.stateFifo(r);
     }
     eeprom.restore(chipState);
     gauge = gaugeState;

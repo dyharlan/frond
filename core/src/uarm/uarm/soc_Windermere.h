@@ -230,14 +230,84 @@ struct WinSsp {
     }
 };
 
-// The codec (CODR, CONFG, COLFG, COEOI): kept as written, no sound yet (M10). ASSUMPTION "Windermere COLFG
-// idle": reads 0 while no samples move.
+// The codec interface to the MSM7717: 8-bit A-law samples at 8 kHz through an 8-byte transmit FIFO. From
+// Esdrv.pdd (0x50098020) and EKern's accessors (0x5000d8a0-0x5000d8e8): CONFG 3 starts it and 0 stops it,
+// the interrupt handler (0x500983d4) writes CODR until COLFG bit 1 says the FIFO is full and ends with COEOI,
+// and INTENS bit 4 is the codec's interrupt. A-law: Esdrv pads with 0x55 (A-law's zero) and the ROM's alarm
+// sounds (Record files in Z:\System\Alarms) end in runs of 0x55.
+// Every 64 ticks of the 512 kHz clock (8 kHz) while CONFG bits 0-1 aren't both clear, the codec takes the next
+// byte from the FIFO and raises the interrupt while 4 or fewer are left; COEOI clears it. ASSUMPTION
+// "Windermere codec FIFO": the interrupt at half full, the last byte sent again when the FIFO runs dry, a byte
+// written to a full FIFO dropped, the FIFO emptied and the sample clock started afresh when CONFG turns it on
+// or off, COLFG's other bits 0, and CODR reads as 0x55 (the Revo has no microphone).
 struct WinCodec {
+    static constexpr unsigned depth = 8, ticksPerSample = 64;
+    static constexpr uint8_t silence = 0x55;
     uint32_t confg = 0, lastSample = 0;
     uint64_t samples = 0;
-    void reset() { confg = lastSample = 0; }
+    // The transmit FIFO, 512 kHz ticks into the current sample, the byte being sent and counts.
+    uint8_t fifo[depth]{};
+    uint32_t head = 0, count = 0, phase = 0;
+    uint8_t out = silence;
+    uint64_t played = 0, underruns = 0, overruns = 0;
+    void reset() {
+        confg = lastSample = 0;
+        samples = 0;
+        clearFifo();
+        out = silence;
+        played = underruns = overruns = 0;
+    }
+    void clearFifo() { head = count = phase = 0; }
+    bool on() const { return confg & 3; }
+    uint32_t flags() const { return count >= depth ? 2u : 0u; }
+    void write(uint8_t byte) {
+        lastSample = byte;
+        ++samples;
+        if (count >= depth) { ++overruns; return; }
+        fifo[(head + count) % depth] = byte;
+        ++count;
+    }
+    void setConfig(uint32_t v) {
+        const bool was = on();
+        confg = v & 0xff;
+        if (was != on()) clearFifo();
+    }
+    // 512 kHz ticks to the next sample, UINT64_MAX while off.
+    uint64_t ticksToEvent() const { return on() ? ticksPerSample - phase : UINT64_MAX; }
+    // Moves on by ticks; each sample sent calls sent(byte, ticks from it to the end of the step).
+    template <class F> void advance(uint64_t ticks, WinIntc& intc, F&& sent) {
+        if (!on()) return;
+        while (ticks >= ticksPerSample - phase) {
+            ticks -= ticksPerSample - phase;
+            phase = 0;
+            if (count) {
+                out = fifo[head];
+                head = (head + 1) % depth;
+                --count;
+            } else {
+                ++underruns;
+            }
+            ++played;
+            if (count <= depth / 2) intc.raise(winIrq::codec);
+            sent(out, ticks);
+        }
+        phase += uint32_t(ticks);
+    }
+    // In the blocks section, as before state version 8.
     template <class A> void state(A& a) { a.Do32(confg).Do32(lastSample).Do64(samples); }
+    // The FIFO and the sample clock, a section of their own from state version 8.
+    template <class A> void stateFifo(A& a) {
+        a.DoBuffer(fifo, depth).Do32(head).Do32(count).Do32(phase).Do8(out).Do64(played).Do64(underruns).Do64(overruns);
+        a.Require(head < depth && count <= depth && phase < ticksPerSample, "codec fifo");
+    }
 };
+
+// BZCONT: bit 0 the buzzer's level; with bit 1 set each TC1 underflow toggles the buzzer instead (MAME's
+// layout). EKern's tone (0x5000c8e4) sets bit 1 with TC1 periodic at 512 kHz and LOAD 256000 / f - 1, a tone
+// of f Hz; its click (0x5000ca78) clears bit 1 and holds bit 0 high for 6 or 13 writes. Nothing reads it back.
+namespace winBuzzer {
+constexpr uint32_t level = 1, timerToggle = 2;
+}
 
 // The LCD controller's registers. LCDCTL bit 0 turns the panel on, DBAR1 is the frame's physical address,
 // LCDT0 bits 4-9 give the width (+16) and LCDT1 bits 0-9 the height (+1). 0x214 and 0x21C are unknown
@@ -353,6 +423,10 @@ class Windermere {
     std::function<void()> pinsChanged;
     // Port A's inputs while KSCAN drives the columns (the board's key matrix); null reads no keys down.
     std::function<uint8_t(uint8_t kscan)> keyboardRows;
+    // Each codec sample as it's sent, with its guest time in ns.
+    std::function<void(uint8_t, uint64_t)> codecSent;
+    // After a write to BZCONT or to TC1's LOAD or CTRL, at timeNs, for the sound to follow the buzzer.
+    std::function<void()> buzzerChanged;
 
    private:
     WinAccess gpioAccess(uint32_t word, bool write, uint32_t& value);

@@ -3454,7 +3454,7 @@ WINDERMERE_SOURCES = core/src/uarm/uarm/soc_Windermere.cpp core/src/uarm/uarm/wi
 WINDERMERE_HEADERS = core/src/uarm/uarm/soc_Windermere.h core/src/uarm/uarm/windermere_machine.h \
 	core/src/uarm/uarm/revo_board.h core/src/uarm/uarm/revo_eeprom.h core/src/uarm/uarm/Microwire64x16.h \
 	core/src/uarm/uarm/revo_gauge.h core/src/uarm/uarm/revo_power.h core/src/uarm/uarm/SerialModem.h \
-	core/src/uarm/uarm/SerialPrinter.h
+	core/src/uarm/uarm/SerialPrinter.h core/src/uarm/uarm/revo_sound.h
 .PHONY: revo-boot-probe test-windermere-blocks test-windermere-machine
 revo-boot-probe: $(OBJ_ROOT)/revo-boot-probe
 $(OBJ_ROOT)/revo-boot-probe: out/frond tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp \
@@ -3465,7 +3465,8 @@ $(OBJ_ROOT)/revo-boot-probe: out/frond tools/revo-boot-probe.cpp core/src/uarm/u
 		@$(OBJ_ROOT)/revo-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -lz -o $@
 
 # Each block's registers, timer underflows, the tick and its watchdog, the RTC, GPIO DDR sense, the ADC
-# replies and the EEPROM read through the pins.
+# replies, the EEPROM read through the pins, the codec FIFO and its interrupt, and the speaker's frames from the
+# codec and the buzzer.
 test: test-windermere-blocks
 test-windermere-blocks: prepare tests/windermere-blocks.cpp $(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm \

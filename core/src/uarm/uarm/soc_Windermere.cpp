@@ -25,6 +25,12 @@ void Windermere::advance(uint64_t ticks512k, uint64_t ticks2k, uint64_t ticks32k
         if (t.advance(t.fastClock() ? ticks512k : ticks2k)) intc.raise(n ? winIrq::tc2 : winIrq::tc1);
     }
     if (ticks32k) rtc.advance(ticks32k, intc);
+    // A sample's time: timeNs, the end of this step, less the ticks after it (1953.125 ns each).
+    codec.advance(ticks512k, intc, [&](uint8_t byte, uint64_t after) {
+        if (!codecSent) return;
+        const uint64_t back = after * 15625 / 8;
+        codecSent(byte, timeNs > back ? timeNs - back : 0);
+    });
 }
 
 WinAccess Windermere::access(uint32_t offset, unsigned size, bool write, uint32_t& value) {
@@ -64,9 +70,14 @@ WinAccess Windermere::access(uint32_t offset, unsigned size, bool write, uint32_
             case 0x0:
                 if (write) { t.load = v & 0xffff; t.value = t.load; }
                 else v = t.load;
+                if (write && word == 0xc00 && buzzerChanged) buzzerChanged();
                 break;
             case 0x4: readOnly(t.value); break;
-            case 0x8: rw(t.ctrl); t.ctrl &= 0xff; break;
+            case 0x8:
+                rw(t.ctrl);
+                t.ctrl &= 0xff;
+                if (write && word == 0xc08 && buzzerChanged) buzzerChanged();
+                break;
             case 0xc: writeOnly([&] { intc.clear(word >= 0xc20 ? winIrq::tc2 : winIrq::tc1); }); break;
         }
     } else {
@@ -109,10 +120,14 @@ WinAccess Windermere::access(uint32_t offset, unsigned size, bool write, uint32_
             case 0x628: rw(uarts[0].extra); break;
             case 0x900: rw(pumpcon); break;
             case 0xa00:
-                writeOnly([&] { codec.lastSample = v; ++codec.samples; });
+                if (write) codec.write(uint8_t(v));
+                else v = WinCodec::silence;
                 break;
-            case 0xa04: rw(codec.confg); break;
-            case 0xa08: readOnly(0); break;
+            case 0xa04:
+                if (write) codec.setConfig(v);
+                else v = codec.confg;
+                break;
+            case 0xa08: readOnly(codec.flags()); break;
             case 0xa0c: writeOnly([&] { intc.clear(winIrq::codec); }); break;
             case 0xb00: rw(ssp.sscr0); break;
             case 0xb04: rw(ssp.sscr1); break;
@@ -124,7 +139,10 @@ WinAccess Windermere::access(uint32_t offset, unsigned size, bool write, uint32_
                 if (write) ssp.sssr = v;
                 else v = ssp.status();
                 break;
-            case 0xc40: rw(bzcont); break;
+            case 0xc40:
+                rw(bzcont);
+                if (write && buzzerChanged) buzzerChanged();
+                break;
             case 0xd00:
                 if (write) rtc.setHalf(false, v);
                 else v = rtc.seconds & 0xffff;

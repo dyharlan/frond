@@ -7,6 +7,7 @@
 //                   [--save STATE] [--load STATE] [--forward S] [--reset T,soft|hard]...
 //                   [--rtc SECONDS] [--guest-clock] [--repeat FROM,PERIOD,COUNT] [--stretch S[,FROM]]
 //                   [--battery SPEC] [--battery-at T,SPEC]... [--plp T,LOG [--plp-read PATH] [--plp-clip OUT] [--plp-paste TEXT] [--plp-print OUT]] [--modem] [--serial-printer OUT]
+//                   [--pcm FILE]
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
@@ -62,6 +63,8 @@
 // modem on the cable; the run's end prints its state and PPP's.
 // --serial-printer puts Frond Printer (SerialPrinter) on the dock serial port and saves its held output to OUT
 // at the end, with each job's end logged.
+// --pcm FILE writes the speaker's frames (revo_sound.h: the codec and the buzzer, 44100 Hz stereo signed 16-bit,
+// raw) as they're made; the run's end gives their count and peak. The codec's counts are printed either way.
 
 #include <algorithm>
 #include <chrono>
@@ -92,6 +95,7 @@
 #pragma GCC diagnostic pop
 #include "SerialPrinter.h"
 #include "revo_board.h"
+#include "revo_sound.h"
 #include "windermere_machine.h"
 
 namespace {
@@ -215,7 +219,7 @@ int main(int argc, char** argv) {
     std::vector<Battery> batteries;
     bool irPhone = false;
     bool dockModem = false;
-    std::string printerPath;
+    std::string printerPath, pcmPath;
     std::string peerLoadPath, irLogPath;
     std::vector<Input> peerInputs;
     std::vector<Shot> peerShots;
@@ -332,6 +336,7 @@ int main(int argc, char** argv) {
         else if (a == "--plp-paste") plpPaste = next();
         else if (a == "--plp-print") plpPrintPath = next();
         else if (a == "--plp-do") plpActions.push_back(next());
+        else if (a == "--pcm") pcmPath = next();
         else if (a == "--peer-load") peerLoadPath = next();
         else if (a == "--ir-log") irLogPath = next();
         else if (a == "--speed") {
@@ -401,6 +406,23 @@ int main(int argc, char** argv) {
         }
         std::printf("%.6f s: state loaded from %s\n", machine->nanoseconds() / 1e9, loadPath.c_str());
         if (forwardSeconds) machine->forwardClock(forwardSeconds);
+    }
+    // --pcm: the speaker's frames to a raw file, with the count and peak for the end.
+    RevoSpeaker speaker;
+    FILE* pcm = nullptr;
+    uint64_t pcmFrames = 0, pcmLoud = 0;
+    unsigned pcmPeak = 0;
+    if (!pcmPath.empty()) {
+        if (!(pcm = std::fopen(pcmPath.c_str(), "wb"))) { std::fprintf(stderr, "%s: can't write it\n", pcmPath.c_str()); return 1; }
+        speaker.out = [&](uint32_t frame) {
+            std::fwrite(&frame, 4, 1, pcm);
+            ++pcmFrames;
+            const unsigned peak = unsigned(std::abs(int(int16_t(frame))));
+            if (peak) ++pcmLoud;
+            pcmPeak = std::max(pcmPeak, peak);
+        };
+        speaker.attach(machine->soc);
+        speaker.restart(machine->soc);
     }
     // The second Revo for --peer-load, and the air between the two UART1s.
     std::unique_ptr<WindermereMachine> peer;
@@ -878,6 +900,7 @@ int main(int argc, char** argv) {
             const bool hard = resets[nextReset++].hard;
             if (hard) machine->hardReset(machine->soc.rtc.seconds);
             else machine->softReset();
+            if (pcm) speaker.restart(machine->soc);
             std::printf("%.6f s: %s reset\n", machine->nanoseconds() / 1e9, hard ? "hard" : "soft");
         }
     };
@@ -977,6 +1000,7 @@ int main(int argc, char** argv) {
             }
             if (stop != WinStop::budget) break;
         } else if (machine->run(clocksToNext(peer || irPhone || plp || dockModem || printer.Active() ? machine->runHz() / 4000 : slice)) != WinStop::budget) break;
+        if (pcm) speaker.advanceTo(machine->nanoseconds());
         if (!plp && plpAt >= 0 && machine->nanoseconds() >= uint64_t(plpAt * 1e9) && !plpStart()) return 1;
         if (plp) plp->Service();
         if (plpRollback) {
@@ -986,6 +1010,7 @@ int main(int argc, char** argv) {
                 say("rollback failed: " + why);
             else
                 say("rolled back to the checkpoint");
+            if (pcm) speaker.restart(machine->soc);
             plpDone = true;
         }
         peerCatchUp();
@@ -1134,6 +1159,17 @@ int main(int argc, char** argv) {
         plp.reset();
     }
     if (plpLog) std::fclose(plpLog);
+    {
+        const WinCodec& c = machine->soc.codec;
+        std::printf("codec: CONFG %02x, %" PRIu64 " bytes written, %" PRIu64 " sent, %" PRIu64 " underruns, %" PRIu64
+                    " overruns; BZCONT %02x\n", c.confg, c.samples, c.played, c.underruns, c.overruns, machine->soc.bzcont);
+    }
+    if (pcm) {
+        speaker.advanceTo(machine->nanoseconds());
+        std::fclose(pcm);
+        std::printf("pcm: %" PRIu64 " frames, %" PRIu64 " not silent, peak %u, to %s\n", pcmFrames, pcmLoud, pcmPeak,
+                    pcmPath.c_str());
+    }
     for (const uint32_t va : peeks) {
         uint32_t word = 0;
         if (cpuInspectRead(machine->cpu(), va, &word, 4)) std::printf("peek %08x: %08x\n", va, word);

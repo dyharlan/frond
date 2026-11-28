@@ -1,13 +1,18 @@
 // The Windermere blocks on their own: register access and unknown offsets, interrupt enables and FIQ/IRQ,
 // TC1/TC2 underflows, the 64 Hz tick, its watchdog and the RTC, PWRSR and PWRCNT, GPIO DDR sense, UART
-// idle flags, the ADC replies as EKern reads them, and the Revo EEPROM read through the GPIO pins.
+// idle flags, the ADC replies as EKern reads them, the Revo EEPROM read through the GPIO pins, the codec's
+// FIFO, COLFG and interrupt on the 512 kHz clock, the buzzer's callbacks, and the speaker's frames
+// (revo_sound.h): A-law, the amplifier and volume pins, a click, a TC1 tone and the quiet gaps.
 
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "revo_eeprom.h"
+#include "revo_sound.h"
 #include "soc_Windermere.h"
 
 namespace {
@@ -265,6 +270,205 @@ void testReset() {
     assert(!w.power.halts && !w.power.standbys && !w.power.flags && !w.lcd.reg[2]);
 }
 
+// Esdrv's start, as its handler does it: CONFG 3, then each interrupt fills CODR while COLFG bit 1 is clear
+// and writes COEOI.
+void testCodec() {
+    Windermere w;
+    w.reset(0);
+    std::vector<std::pair<uint8_t, uint64_t>> sent;
+    w.codecSent = [&](uint8_t b, uint64_t ns) { sent.push_back({b, ns}); };
+    // Off: no samples, no interrupt, no event.
+    assert(rd(w, 0xa08) == 0 && w.codec.ticksToEvent() == UINT64_MAX);
+    w.timeNs = 1000000;
+    w.advance(640, 0, 0);
+    assert(sent.empty() && !(w.intc.raw & (1u << winIrq::codec)));
+    // CODR reads as A-law silence; writes before the start are dropped by the FIFO clear at CONFG.
+    assert(rd(w, 0xa00) == 0x55);
+    wr(w, 0xa00, 0x12, 1);
+    wr(w, 0xa04, 3, 1);
+    assert(w.codec.count == 0 && rd(w, 0xa04) == 3 && w.codec.ticksToEvent() == 64);
+    // The first sample time: an empty FIFO sends the last byte again and asks for more.
+    w.timeNs = 2000000;
+    w.advance(64, 0, 0);
+    assert(sent.size() == 1 && sent[0].first == 0x55 && sent[0].second == 2000000 && w.codec.underruns == 1);
+    assert(w.intc.raw & (1u << winIrq::codec));
+    unsigned filled = 0;
+    while (!(rd(w, 0xa08, 1) & 2)) wr(w, 0xa00, 0x80 + filled++, 1);
+    assert(filled == 8 && rd(w, 0xa08) == 2);
+    wr(w, 0xa00, 0x99, 1);
+    assert(w.codec.overruns == 1 && w.codec.count == 8);
+    wr(w, 0xa0c, 0);
+    assert(!(w.intc.raw & (1u << winIrq::codec)));
+    // Three samples go with no interrupt (7, 6, 5 left); the fourth leaves 4 and raises it. A step ending
+    // mid-sample gives each sample's own time.
+    w.timeNs = 3000000;
+    w.advance(3 * 64 + 10, 0, 0);
+    assert(sent.size() == 4 && !(w.intc.raw & (1u << winIrq::codec)) && rd(w, 0xa08) == 0);
+    assert(sent[1].first == 0x80 && sent[3].first == 0x82);
+    assert(sent[3].second == 3000000 - 10 * 15625 / 8 && sent[1].second == 3000000 - (2 * 64 + 10) * 15625 / 8);
+    assert(w.codec.ticksToEvent() == 54);
+    w.advance(54, 0, 0);
+    assert(sent.size() == 5 && sent[4].first == 0x83 && (w.intc.raw & (1u << winIrq::codec)));
+    // Off again: the FIFO empties and samples stop.
+    wr(w, 0xa04, 0, 1);
+    assert(w.codec.count == 0 && w.codec.ticksToEvent() == UINT64_MAX);
+    w.advance(1000, 0, 0);
+    assert(sent.size() == 5);
+    // A reset clears it all.
+    wr(w, 0xa04, 3, 1);
+    wr(w, 0xa00, 1, 1);
+    w.reset(0);
+    assert(!w.codec.on() && !w.codec.count && !w.codec.played && !w.codec.samples);
+}
+
+// The buzzer callback follows BZCONT and TC1's LOAD and CTRL writes, not TC2's or other registers.
+void testBuzzerWrites() {
+    Windermere w;
+    w.reset(0);
+    unsigned calls = 0;
+    w.buzzerChanged = [&] { ++calls; };
+    wr(w, 0xc40, 1, 1);
+    assert(calls == 1 && rd(w, 0xc40) == 1);
+    wr(w, 0xc00, 0x100);
+    wr(w, 0xc08, 0xc8, 1);
+    assert(calls == 3);
+    wr(w, 0xc20, 0x100);
+    wr(w, 0xc28, 0xc8, 1);
+    wr(w, 0xc0c, 0);
+    (void)rd(w, 0xc04);
+    assert(calls == 3);
+}
+
+// Mean of |frame| over a stretch and the left/right match.
+double meanLevel(const std::vector<uint32_t>& f, size_t from, size_t to) {
+    double sum = 0;
+    for (size_t i = from; i < to; ++i) {
+        assert(uint16_t(f[i]) == uint16_t(f[i] >> 16));
+        sum += std::abs(int(int16_t(f[i])));
+    }
+    return to > from ? sum / double(to - from) : 0;
+}
+
+void testSpeaker() {
+    // G.711 A-law: 0x55 and 0xd5 the two smallest levels, 0x2a and 0xaa the largest.
+    assert(revoSound::alaw(0x55) == -8 && revoSound::alaw(0xd5) == 8);
+    assert(revoSound::alaw(0x2a) == -32256 && revoSound::alaw(0xaa) == 32256);
+    assert(revoSound::alaw(0x54) == -24 && revoSound::alaw(0x45) == -264);
+
+    Windermere w;
+    w.reset(0);
+    // PD0 and PD1 are driven where the DDR bit is clear: both high is unity; PE0-1 take 6 dB each.
+    assert(revoSound::codecGain(w.gpio) == 0);
+    w.gpio.data[WinGpio::d] = 1;
+    assert(revoSound::codecGain(w.gpio) == 0);
+    w.gpio.data[WinGpio::d] = 3;
+    assert(revoSound::codecGain(w.gpio) == 65536);
+    w.gpio.ddr[WinGpio::d] = 2;
+    assert(revoSound::codecGain(w.gpio) == 0);
+    w.gpio.ddr[WinGpio::d] = 0;
+    w.gpio.ddr[WinGpio::e] = 3;
+    w.gpio.data[WinGpio::e] = 3;
+    assert(revoSound::codecGain(w.gpio) == 8192);
+    w.gpio.data[WinGpio::e] = 1;
+    assert(revoSound::codecGain(w.gpio) == 32768);
+    w.gpio.data[WinGpio::e] = 0;
+
+    std::vector<uint32_t> frames;
+    RevoSpeaker speaker;
+    speaker.out = [&](uint32_t f) { frames.push_back(f); };
+    speaker.attach(w);
+    w.timeNs = 0;
+    speaker.restart(w);
+    // Nothing sounding: no frames at all.
+    speaker.advanceTo(1000000000);
+    assert(frames.empty());
+
+    // A click: BZCONT bit 0 high for 10 us, as EKern's key click holds it. One frame carries it, then the
+    // DC blocker takes the level back and the frames stop after the tail.
+    w.timeNs = 1000000000;
+    wr(w, 0xc40, 1, 1);
+    w.timeNs += 10000;
+    wr(w, 0xc40, 0, 1);
+    speaker.advanceTo(1200000000);
+    const size_t tail = frames.size();
+    assert(tail >= 44100 / 20 && tail < 44100 / 20 + 50);
+    int peak = 0;
+    for (uint32_t f : frames) peak = std::max(peak, std::abs(int(int16_t(f))));
+    assert(peak > 3000 && peak < RevoSound::buzzerLevel);
+    assert(int16_t(frames.back()) == 0 || std::abs(int(int16_t(frames.back()))) < 2);
+
+    // A tone: TC1 periodic at 512 kHz with LOAD 255 (256000 / 1000 - 1), BZCONT bit 1, as EKern's tone does
+    // for 1 kHz. Count the sign changes over half a second.
+    frames.clear();
+    w.timeNs = 2000000000;
+    wr(w, 0xc40, 2, 1);
+    wr(w, 0xc08, 0x48, 1);
+    wr(w, 0xc00, 255);
+    wr(w, 0xc08, 0xc8, 1);
+    speaker.advanceTo(2500000000);
+    assert(frames.size() >= 22049 && frames.size() <= 22051);
+    unsigned crossings = 0;
+    for (size_t i = 1; i < frames.size(); ++i)
+        if ((int16_t(frames[i - 1]) < 0) != (int16_t(frames[i]) < 0)) ++crossings;
+    assert(crossings >= 995 && crossings <= 1005);
+    assert(meanLevel(frames, 4410, frames.size()) > 4000);
+    // Tone off as EKern does it: BZCONT 0 and TC1 stopped. The tail follows, then nothing.
+    w.timeNs = 2500000000;
+    wr(w, 0xc40, 0, 1);
+    wr(w, 0xc08, 0x48, 1);
+    speaker.advanceTo(3000000000);
+    const size_t afterTone = frames.size();
+    assert(afterTone - 22050 < 44100 / 10);
+    speaker.advanceTo(4000000000);
+    assert(frames.size() == afterTone);
+
+    // The codec through the amplifier: a full-scale A-law square at 1 kHz (4 samples each way), then the
+    // same with PD1 low, which is silent.
+    w.gpio.data[WinGpio::d] = 3;
+    frames.clear();
+    w.timeNs = 5000000000;
+    wr(w, 0xa04, 3, 1);
+    for (unsigned n = 0; n < 4000; ++n) {
+        while (!(rd(w, 0xa08) & 2)) {
+            static unsigned written = 0;
+            wr(w, 0xa00, (written++ / 4) & 1 ? 0xaa : 0x2a, 1);
+        }
+        w.timeNs += 125000;
+        w.advance(64, 0, 0);
+        speaker.advanceTo(w.timeNs);
+    }
+    assert(w.codec.played == 4000 && w.codec.underruns == 0);
+    assert(frames.size() >= 22000 && frames.size() <= 22100);
+    assert(meanLevel(frames, 4410, frames.size()) > 25000);
+    w.gpio.data[WinGpio::d] = 1;
+    const size_t loud = frames.size();
+    for (unsigned n = 0; n < 4000; ++n) {
+        while (!(rd(w, 0xa08) & 2)) wr(w, 0xa00, 0xaa, 1);
+        w.timeNs += 125000;
+        w.advance(64, 0, 0);
+        speaker.advanceTo(w.timeNs);
+    }
+    assert(meanLevel(frames, loud + 4410, frames.size()) < 2);
+
+    // The same events give the same frames.
+    auto run = [] {
+        Windermere m;
+        m.reset(0);
+        std::vector<uint32_t> out;
+        RevoSpeaker s;
+        s.out = [&](uint32_t f) { out.push_back(f); };
+        s.attach(m);
+        s.restart(m);
+        m.timeNs = 123456789;
+        wr(m, 0xc40, 2, 1);
+        wr(m, 0xc00, 99);
+        wr(m, 0xc08, 0xc8, 1);
+        s.advanceTo(323456789);
+        return out;
+    };
+    assert(run() == run());
+}
+
 void testEeprom() {
     const RevoEepromContents c = revoEeprom::make(8u << 20, "FROND0000000001", 2);
     assert(revoEeprom::valid(c) && c.bytes[3] == 0 && c.bytes[0x3a] == 0xf2 && c.bytes[0x28] == 15);
@@ -313,6 +517,9 @@ int main() {
     testUartAndSsp();
     testReset();
     testEeprom();
+    testCodec();
+    testBuzzerWrites();
+    testSpeaker();
     std::printf("windermere-blocks: ok\n");
     return 0;
 }

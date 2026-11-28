@@ -412,6 +412,43 @@ void testState() {
     assert(other->saveState(refusedAfter, why) && refusedAfter == refusedBefore);
 }
 
+// The codec on guest time: a sample every 125 us whatever the run's slices, the interrupt at half full, and
+// the FIFO and sample clock carried through a save and load.
+void testCodecState() {
+    const std::vector<uint32_t> program = {0xeafffffe};
+    std::vector<uint8_t> saved, ranOn;
+    std::string why;
+    uint64_t sent = 0;
+    {
+        auto m = make(program);
+        m->soc.codecSent = [&](uint8_t, uint64_t) { ++sent; };
+        wr(*m, 0xa04, 3, 1);
+        for (uint8_t b = 0; b < 8; ++b) wr(*m, 0xa00, 0x80 + b, 1);
+        assert(rd(*m, 0xa08) == 2);
+        // 18.432 MHz: 2304 clocks a sample. Three go in 7000 clocks, the interrupt not yet up.
+        assert(m->run(7000) == WinStop::budget);
+        assert(m->soc.codec.played == 3 && m->soc.codec.count == 5 && !(m->soc.intc.raw & (1u << winIrq::codec)));
+        assert(m->saveState(saved, why));
+        for (unsigned n = 0; n < 50; ++n) assert(m->run(1000) == WinStop::budget);
+        assert(m->soc.codec.played == 24 && m->soc.codec.count == 0 && m->soc.codec.underruns == 16);
+        assert(m->soc.intc.raw & (1u << winIrq::codec));
+        assert(m->saveState(ranOn, why));
+        assert(sent == 24);
+    }
+    // The same runs after the load come to the same state.
+    auto m = make(program);
+    assert(m->loadState(saved.data(), saved.size(), why));
+    assert(m->soc.codec.played == 3 && m->soc.codec.count == 5 && m->soc.codec.on());
+    for (unsigned n = 0; n < 50; ++n) assert(m->run(1000) == WinStop::budget);
+    std::vector<uint8_t> loaded;
+    assert(m->saveState(loaded, why));
+    assert(loaded == ranOn);
+    // Off, no events: a long run takes one step.
+    wr(*m, 0xa04, 0, 1);
+    const uint64_t played = m->soc.codec.played;
+    assert(m->run(10000000) == WinStop::budget && m->soc.codec.played == played);
+}
+
 // The clock multiplier (Faster and Uncapped): the CPU gets num / den times the clocks a guest second, so the
 // same clocks take less guest time and the timers count less of them; 1 / 1 is PWRCNT's clock.
 void testClockMultiplier() {
@@ -1046,6 +1083,7 @@ int main() {
     testReset();
     testColdStartClock();
     testState();
+    testCodecState();
     testClockMultiplier();
     testPower();
     testGauge();

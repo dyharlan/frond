@@ -2,7 +2,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <iostream>
+
+#include "audio_queue.h"
 
 #include "device_configuration.h"
 #include "revo_board.h"
@@ -30,6 +34,8 @@ SocRevo* SocRevo::Create(const uint8_t* data, size_t size, uint32_t rtcStart, bo
     soc->displayConfiguration = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
     soc->ramSize = soc->machine->dramBytes();
     soc->machine->setPower(revoPower::inputs(soc->battery));
+    soc->speaker.out = [s = soc.get()](uint32_t frame) { s->PushFrame(frame); };
+    soc->speaker.attach(soc->machine->soc);
     soc->StateChanged();
     // The owner keeps it for the life of the process, like the machine inside.
     return soc.release();
@@ -73,6 +79,32 @@ void SocRevo::StateChanged() {
     for (auto& column : keyDownAt) std::fill(std::begin(column), std::end(column), 0);
     redraw = true;
     pending = false;
+    // The sound starts again from the new state.
+    speaker.restart(machine->soc);
+    if (audioQueue) audioQueueClear(audioQueue);
+}
+
+void SocRevo::PushFrame(uint32_t frame) {
+    if (audioQueue && pcmEnabled && !pcmSuspended && !audioFenced) audioQueuePush(audioQueue, frame);
+    if (!capture) return;
+    std::fwrite(&frame, 4, 1, capture);
+    ++captureFrames;
+    const unsigned peak = unsigned(std::abs(int(int16_t(frame))));
+    if (peak) ++captureLoud;
+    capturePeak = std::max(capturePeak, peak);
+}
+
+bool SocRevo::SetPcmCapture(const std::string& path) {
+    if (capture) std::fclose(capture);
+    capture = path.empty() ? nullptr : std::fopen(path.c_str(), "wb");
+    captureFrames = captureLoud = 0;
+    capturePeak = 0;
+    return path.empty() || capture;
+}
+
+std::string SocRevo::PcmCaptureSummary() const {
+    return std::to_string(captureFrames) + " frames, " + std::to_string(captureLoud) + " not silent, peak " +
+           std::to_string(capturePeak);
 }
 
 void SocRevo::Reset() {
@@ -196,6 +228,7 @@ uint64_t SocRevo::Run(uint64_t maxCycles, uint64_t cyclesPerSecond) {
         const uint64_t left = before + wanted - std::min(before + wanted, machine->nanoseconds());
         const uint64_t ns = std::min(sliceNs, std::max<uint64_t>(left, 1));
         const WinStop stop = machine->run(std::max<uint64_t>(1, uint64_t(__uint128_t(ns) * hz / 1000000000)));
+        speaker.advanceTo(machine->nanoseconds());
         if (stop != WinStop::budget) {
             halted = true;
             std::cerr << "Psion Revo: the machine stopped: " << machine->stopText() << std::endl;
