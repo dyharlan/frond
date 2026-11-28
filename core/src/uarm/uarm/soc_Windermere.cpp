@@ -220,8 +220,8 @@ WinAccess Windermere::uartAccess(unsigned n, uint32_t reg, bool write, uint32_t&
             }
             return WinAccess::ok;
         case 0x10: if (write) return WinAccess::unknown; value = u.flags(); return WinAccess::ok;
-        // INT reads the raw interrupts; a write clears the latched (modem status) ones, none here.
-        case 0x14: if (!write) value = u.raw(); return WinAccess::ok;
+        // INT reads the raw interrupts; a write clears the latched modem status one.
+        case 0x14: if (write) u.modemChanged = false; else value = u.raw(); return WinAccess::ok;
         case 0x18: if (write) u.intm = value & 0xff; else value = u.intm; return WinAccess::ok;
         case 0x1c: if (write) return WinAccess::unknown; value = u.masked(); return WinAccess::ok;
     }
@@ -256,43 +256,53 @@ void WinUart::write(uint8_t byte, uint64_t now) {
     if (enabled() && !shifting) startNext(now);
 }
 
-uint8_t WinUart::read() {
+uint32_t WinUart::read() {
     if (!rxCount) return 0;
-    const uint8_t b = rx[rxHead];
+    const uint32_t b = rx[rxHead];
     rxHead = (rxHead + 1) % depth;
     --rxCount;
     return b;
 }
 
-void WinUart::advanceTo(uint64_t now) {
-    while (shifting && txDoneNs <= now) {
-        shifting = false;
-        ++sent;
-        if (sink) sink(shifter);
-        if (enabled() && txCount) startNext(txDoneNs);
+// One receive slot at its time: a byte the far end has waiting comes in.
+void WinUart::receiveSlot(uint64_t at) {
+    uint8_t b;
+    if (!pending(at) || !take(b, at)) return;
+    ++received;
+    if (rxCount < fifoDepth()) {
+        rx[(rxHead + rxCount) % depth] = b;
+        ++rxCount;
+    } else {
+        ++overruns;
+        rx[(rxHead + rxCount - 1) % depth] |= overrunError;
     }
-    if (enabled() && !shifting && txCount) startNext(now);
-    if (!enabled() || !pending || !take) return;
-    // rxNextNs is set afresh when the UART is enabled and when a far end is attached, and the machine runs to
-    // each poll (nextEvent), so this catches up a byte or two at most.
+}
+
+void WinUart::advanceTo(uint64_t now) {
     const uint64_t step = byteNs();
-    while (rxNextNs <= now) {
-        uint8_t b;
-        if (pending() && take(b)) {
-            ++received;
-            if (rxCount < fifoDepth()) {
-                rx[(rxHead + rxCount) % depth] = b;
-                ++rxCount;
-            } else {
-                ++overruns;
-            }
+    // With no byte able to come in, the slots move on past now at once.
+    if (enabled() && rxNextNs <= now && !receiving()) rxNextNs += ((now - rxNextNs) / step + 1) * step;
+    // A catch-up longer than a FIFO (only after a load or a live change mid-run) keeps its last slots.
+    if (enabled() && rxNextNs + 2 * depth * step <= now) rxNextNs += ((now - rxNextNs) / step - 2 * depth) * step;
+    for (;;) {
+        const bool tx = shifting && txDoneNs <= now;
+        const bool rxSlot = enabled() && rxNextNs <= now;
+        if (!tx && !rxSlot) break;
+        if (tx && (!rxSlot || txDoneNs <= rxNextNs)) {
+            shifting = false;
+            ++sent;
+            if (sink) sink(shifter, txDoneNs);
+            if (enabled() && txCount) startNext(txDoneNs);
+            continue;
         }
+        if (receiving()) receiveSlot(rxNextNs);
         rxNextNs += step;
     }
+    if (enabled() && !shifting && txCount) startNext(now);
 }
 
 uint64_t WinUart::nextEvent() const {
     uint64_t at = shifting ? txDoneNs : UINT64_MAX;
-    if (enabled() && pending && take) at = std::min(at, rxNextNs);
+    if (receiving()) at = std::min(at, rxNextNs);
     return at;
 }

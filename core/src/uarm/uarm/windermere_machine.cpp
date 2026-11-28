@@ -192,7 +192,8 @@ uint64_t WindermereMachine::runHz() const {
 
 WindermereMachine::WindermereMachine(const WindermereOptions& options) : options(options) {
     for (unsigned n = 0; n < 2; ++n)
-        soc.uarts[n].sink = [this, n](uint8_t byte) {
+        soc.uarts[n].sink = [this, n](uint8_t byte, uint64_t at) {
+            PeerTime t(*this, at);
             if (n == 0) infraredSend(byte);
             if (uartSink) uartSink(n, byte);
         };
@@ -216,7 +217,7 @@ void WindermereMachine::setPower(const revoPower::Inputs& in) {
 }
 
 // The inputs on the blocks; with rise, a battery low line that is up raises its FIQ. The line is a level: it
-// stays up while the setting is 0 off mains, so a reset or a state load (rise set) latches it again.
+// stays up while the setting is 0 off mains, so a reset (rise set) latches it again.
 void WindermereMachine::applyPower(bool rise) {
     soc.ssp.channel[revoPower::batteryChannel] = powerIn.battery;
     soc.ssp.channel[revoPower::referenceChannel] = powerIn.reference;
@@ -234,25 +235,30 @@ struct WindermereMachine::InfraredPort final : HostInfraredPort {
     WindermereMachine& m;
     SerialHostHooks hooks{};
 
-    uint64_t Time() override { return m.elapsedNs; }
+    // A byte slot's own time while the UART is at one, else the machine's.
+    uint64_t Time() override { return m.peerTimeSet ? m.peerTimeNs : m.elapsedNs; }
     bool SetHooks(const SerialHostHooks* next) override {
         WinUart& u = m.soc.uarts[0];
         if (!next) {
             hooks = {};
+            u.live = nullptr;
             u.pending = nullptr;
             u.take = nullptr;
             return true;
         }
         hooks = *next;
-        u.pending = [this] { return m.infraredOn() && hooks.pending && hooks.pending(hooks.context); };
-        u.take = [this](uint8_t& byte) {
-            if (!hooks.read) return false;
+        u.live = [this] { return m.infraredOn() && hooks.pending && hooks.read; };
+        u.pending = [this](uint64_t at) {
+            PeerTime t(m, at);
+            return hooks.pending(hooks.context);
+        };
+        u.take = [this](uint8_t& byte, uint64_t at) {
+            PeerTime t(m, at);
             const auto value = hooks.read(hooks.context);
             if (value & ~0xffu) return false;
             byte = uint8_t(value);
             return true;
         };
-        u.rxNextNs = m.elapsedNs;
         return true;
     }
     // The transceiver's power is PC5; EPOC turns the UART off and on around a speed change.
@@ -922,7 +928,7 @@ namespace {
 
     struct MachineFields {
         uint64_t counts[10]{};
-        bool flags[5]{};
+        bool flags[6]{};
         uint8_t matrix[8]{};
         uint16_t touch[2]{};
         uint32_t contrast = 0;
@@ -973,7 +979,7 @@ bool WindermereMachine::saveState(std::vector<uint8_t>& out, std::string& why) {
         auto a = file.begin(secMachine, stateVersion);
         MachineFields f{{cycleCount, idleCount, elapsedNs, batchAdvanced, nsRest, rest512k, rest2k, rest32k,
                          emptyBankAccesses, fastRest},
-                        {irqLine, fiqLine, halt, standby, pen}};
+                        {irqLine, fiqLine, halt, standby, pen, powerIn.batteryLow}};
         std::memcpy(f.matrix, matrix, sizeof matrix);
         f.touch[0] = touchRaw[0];
         f.touch[1] = touchRaw[1];
@@ -1086,7 +1092,10 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     halt = f.flags[2];
     standby = f.flags[3];
     pen = f.flags[4];
-    applyPower(true);
+    // The battery low latch is in INTSR as saved; the line takes its saved level, so only a setting that
+    // differs from it (setPower after the load) or a reset raises it again.
+    powerIn.batteryLow = f.flags[5];
+    applyPower(false);
     std::memcpy(matrix, f.matrix, sizeof matrix);
     touchRaw[0] = f.touch[0];
     touchRaw[1] = f.touch[1];

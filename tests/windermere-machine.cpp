@@ -491,13 +491,26 @@ void testPower() {
         std::vector<uint8_t> low;
         std::string why;
         assert(m->saveState(low, why));
+        // A load restores the latch as saved (cleared here), whatever this machine had.
         auto other = make();
         other->setPower(revoPower::inputs(b));
         assert(other->loadState(low.data(), low.size(), why));
-        assert(other->soc.intc.raw & (1u << winIrq::batteryLow));
+        assert(!(other->soc.intc.raw & (1u << winIrq::batteryLow)));
+        other->setPower(revoPower::inputs(b));
+        assert(!(other->soc.intc.raw & (1u << winIrq::batteryLow)));
         auto full = make();
         assert(full->loadState(low.data(), low.size(), why));
         assert(!(full->soc.intc.raw & (1u << winIrq::batteryLow)));
+        // A state saved with the line down, loaded where the setting has it up: the setting raises it.
+        auto fine = make();
+        std::vector<uint8_t> high;
+        assert(fine->saveState(high, why));
+        auto lowSet = make();
+        lowSet->setPower(revoPower::inputs(b));
+        assert(lowSet->loadState(high.data(), high.size(), why));
+        assert(!(lowSet->soc.intc.raw & (1u << winIrq::batteryLow)));
+        lowSet->setPower(revoPower::inputs(b));
+        assert(lowSet->soc.intc.raw & (1u << winIrq::batteryLow));
     }
     m->setPower(revoPower::inputs(BatteryPower{}));
     wr(*m, 0x41c, 0);
@@ -702,6 +715,64 @@ void testInfraredPhone() {
     ir.Stop();
 }
 
+// UART1's receive slots run whether a peer is there or not: two machines with IR on for 10 s, one with the
+// phone attached, save the same state; one saved without a peer and loaded with the phone attached takes no
+// burst of bytes or overruns, and the phone answers discovery after it.
+void testInfraredLoad() {
+    auto setUp = [](WindermereMachine& m) {
+        wr(m, 0x404, 4);
+        wr(m, 0x604, 0x70);
+        wr(m, 0x608, 47);
+        wr(m, 0x60c, 5, 1);
+        wr(m, 0xe08, 0x20, 1);
+    };
+    auto runFor = [](WindermereMachine& m, uint64_t ns) {
+        const uint64_t end = m.nanoseconds() + ns;
+        while (m.nanoseconds() < end) assert(m.run(m.runHz() / 1000) == WinStop::budget);
+    };
+    auto bare = make(), attached = make();
+    setUp(*bare);
+    setUp(*attached);
+    HostInfrared ir;
+    std::string error, why;
+    assert(ir.StartPhone(attached->infraredPort(), error));
+    runFor(*bare, 10000000000ull);
+    runFor(*attached, 10000000000ull);
+    assert(bare->soc.uarts[0].rxNextNs == attached->soc.uarts[0].rxNextNs);
+    assert(bare->soc.uarts[0].rxNextNs > bare->nanoseconds() && bare->soc.uarts[0].rxNextNs <= bare->nanoseconds() + bare->soc.uarts[0].byteNs());
+    std::vector<uint8_t> a, b;
+    assert(bare->saveState(a, why) && attached->saveState(b, why) && a == b);
+    ir.Stop();
+    auto loaded = make();
+    HostInfrared phone;
+    assert(phone.StartPhone(loaded->infraredPort(), error));
+    assert(loaded->loadState(a.data(), a.size(), why));
+    runFor(*loaded, 50000000);
+    assert(loaded->soc.uarts[0].received == 0 && loaded->soc.uarts[0].overruns == 0);
+    frondIr::SirUnwrapper unwrap;
+    bool answered = false;
+    frondIr::Bytes f{0xff, 0x3f, 0x01, 0x52, 0x65, 0x76, 0x6f, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00};
+    for (uint8_t slot = 0; slot < 6 && !answered; ++slot) {
+        f[12] = slot;
+        std::vector<uint8_t> wire;
+        frondIr::SirWrap(f, 10, wire);
+        for (uint8_t c : wire) {
+            while (rd(*loaded, 0x610, 1) & 0x20) runFor(*loaded, 1000000);
+            wr(*loaded, 0x600, c);
+        }
+        for (unsigned ms = 0; ms < 60; ++ms) {
+            runFor(*loaded, 1000000);
+            while (!(rd(*loaded, 0x610, 1) & 0x10))
+                if (unwrap.Feed(uint8_t(rd(*loaded, 0x600)))) {
+                    const auto& got = unwrap.Frame();
+                    answered |= got.size() >= 11 && got[1] == 0xbf;
+                }
+        }
+    }
+    assert(answered && loaded->soc.uarts[0].overruns == 0);
+    phone.Stop();
+}
+
 int main() {
     testFrame();
     testContrast();
@@ -717,6 +788,7 @@ int main() {
     testPower();
     testGauge();
     testInfraredPhone();
+    testInfraredLoad();
     std::puts("windermere-machine: ok");
     return 0;
 }

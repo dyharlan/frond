@@ -169,7 +169,7 @@ void testUartAndSsp() {
     Windermere w;
     w.reset(0);
     std::string out;
-    w.uarts[1].sink = [&](uint8_t b) { out += char(b); };
+    w.uarts[1].sink = [&](uint8_t b, uint64_t) { out += char(b); };
     assert(rd(w, 0x710, 1) == 0x90 && rd(w, 0x610) == 0x90 && rd(w, 0x700) == 0 && rd(w, 0x61c) == 0);
     // Disabled, bytes wait in the FIFO (1 deep with FIFOs off); enabled at 115200 each takes 10 bit times.
     wr(w, 0x700, 'h');
@@ -199,8 +199,11 @@ void testUartAndSsp() {
     wr(w, 0x718, 0, 1);
     // Receive: the far end's bytes come in a byte time apart; one into a full FIFO is lost.
     std::string far = "abcdefghijklmnopqr";
-    w.uarts[0].pending = [&] { return !far.empty(); };
-    w.uarts[0].take = [&](uint8_t& b) { b = uint8_t(far[0]); far.erase(0, 1); return true; };
+    // Each byte is asked for at its own slot's time, even when several are caught up at once.
+    std::vector<uint64_t> asked;
+    w.uarts[0].live = [] { return true; };
+    w.uarts[0].pending = [&](uint64_t) { return !far.empty(); };
+    w.uarts[0].take = [&](uint8_t& b, uint64_t at) { asked.push_back(at); b = uint8_t(far[0]); far.erase(0, 1); return true; };
     wr(w, 0x604, 0x70);
     wr(w, 0x608, 47);
     const uint64_t t0 = w.timeNs;
@@ -212,9 +215,27 @@ void testUartAndSsp() {
     assert(rd(w, 0x61c, 1) == 0 && !(w.intc.raw & (1u << winIrq::uart1)));
     w.advanceUarts(t0 + 18 * 1041666);
     assert(rd(w, 0x610, 1) & 0x40);
+    for (size_t i = 0; i < asked.size(); ++i) assert(asked[i] == t0 + (i + 1) * 1041666);
+    // The overrun shows on the last byte the FIFO kept (DR bit 10), as EPOC's Euart reads it.
     std::string got;
-    while (!(rd(w, 0x610, 1) & 0x10)) got += char(rd(w, 0x600));
-    assert(got == "bcdefghijklmnopq" && w.uarts[0].overruns == 1 && far.empty());
+    uint32_t last = 0;
+    while (!(rd(w, 0x610, 1) & 0x10)) {
+        last = rd(w, 0x600);
+        got += char(last);
+    }
+    assert(got == "bcdefghijklmnopq" && w.uarts[0].overruns == 1 && far.empty() && last == (0x400u | 'q'));
+    // With no far end able to send, no receive slot is an event and the slots move on all the same.
+    w.uarts[0].live = [] { return false; };
+    assert(w.uarts[0].nextEvent() == UINT64_MAX);
+    w.advanceUarts(t0 + 1000 * 1041666 + 5);
+    assert(w.uarts[0].rxNextNs == t0 + 1001 * 1041666);
+    // The modem inputs on FLG bits 0-2; a change latches INT bit 2 until INT is written.
+    w.uarts[1].setModemInputs(5);
+    assert((rd(w, 0x710, 1) & 7) == 5 && (rd(w, 0x714, 1) & 4));
+    wr(w, 0x714, 0);
+    assert(!(rd(w, 0x714, 1) & 4));
+    w.uarts[1].live = nullptr;
+    w.uarts[0].live = nullptr;
     w.uarts[0].pending = nullptr;
     w.uarts[0].take = nullptr;
     // EKern's ADC read: frames cmd, 0, 0, cmd, 0, 0 out, six reads back, the 5th and 6th give the result.

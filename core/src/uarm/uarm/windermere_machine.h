@@ -66,7 +66,7 @@ class WindermereMachine {
     // The whole machine between two run calls: CPU, its cost model, DRAM, the blocks, the EEPROM, the inputs
     // and the clocks. loadState checks all of it before taking any, so a refused state leaves this machine
     // as it was. The ROM and options aren't in it; a state only loads into a machine made with the same ones.
-    static constexpr uint32_t stateVersion = 6;
+    static constexpr uint32_t stateVersion = 7;
     bool saveState(std::vector<uint8_t>& out, std::string& why);
     bool loadState(const uint8_t* data, size_t size, std::string& why);
     // Moves the RTC on by seconds, as for a machine closed that long.
@@ -107,9 +107,10 @@ class WindermereMachine {
     void setPen(bool down, int x = 0, int y = 0);
     bool penDown() const { return pen; }
     // The battery and mains inputs (revo_power.h): the battery and reference channels, PWRSR's mains bit, PB7
-    // (charger running), the battery low FIQ on the line's rise and again after a reset or state load while
-    // it's up, and the gauge's charge. They stay through resets; a state load keeps the ones set here, so the
-    // caller sets them again after one to move the gauge.
+    // (charger running), the battery low FIQ on the line's rise and again after a reset while it's up, and the
+    // gauge's charge. They stay through resets; a state load keeps the ones set here but takes the battery low
+    // line's saved level, so the caller sets them again after one to move the gauge and raise battery low if
+    // the setting has it up and the saved machine didn't.
     void setPower(const revoPower::Inputs& in);
     const revoPower::Inputs& power() const { return powerIn; }
     // Screen contrast, 0 to 31: the guest's setting plus the user's offset, clamped.
@@ -226,6 +227,19 @@ class WindermereMachine {
     struct InfraredPort;
     std::unique_ptr<InfraredPort> irPort;
     bool irWasOn = false;
+    // Guest time for a UART peer while a byte slot or a byte going out is handled (InfraredPort::Time).
+    bool peerTimeSet = false;
+    uint64_t peerTimeNs = 0;
+    struct PeerTime {
+        WindermereMachine& m;
+        bool was;
+        uint64_t before;
+        PeerTime(WindermereMachine& m, uint64_t at) : m(m), was(m.peerTimeSet), before(m.peerTimeNs) {
+            m.peerTimeSet = true;
+            m.peerTimeNs = at;
+        }
+        ~PeerTime() { m.peerTimeSet = was; m.peerTimeNs = before; }
+    };
     void infraredReplaced();
     void infraredSend(uint8_t byte);
     void infraredChanged();

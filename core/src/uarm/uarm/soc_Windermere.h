@@ -110,35 +110,50 @@ struct WinGpio {
 };
 
 // A UART (0x600 UART1, the IrDA one; 0x700 UART2, the RS-232 dock and ECust's debug port). Layout from
-// EKern's accessors and Euart1.pdd's use of them:
-//   DR 0x00: write queues a byte, read takes one (bits 8-10 error flags, never set here).
+// EKern's accessors and Euart1.pdd's and Euart2.pdd's use of them:
+//   DR 0x00: write queues a byte, read takes one with its error flags in bits 8-10 (8 framing, 9 parity,
+//   10 overrun; Euart2's receive loop 0x50083ed8 turns them into EPOC's frame, parity and overrun errors).
 //   FCR 0x04: bit 0 break, bits 1-2 parity, bit 3 two stop bits, bit 4 FIFOs on, bits 5-6 word length.
 //   BR 0x08: divisor; bits a second = 460800 / (BR + 1) (Euart1's table: 9600 is 47, 115200 is 3).
 //   CON 0x0c: bit 0 enable, bit 2 SIR (IrDA) on UART1.
-//   FLG 0x10: bit 3 busy, 4 receive empty, 5 transmit full, 6 receive full, 7 transmit empty.
-//   INT 0x14 raw interrupts (a write clears the latched ones, of which none are modelled), INTM 0x18 the
-//   mask, INTR 0x1c the masked ones Euart1's handler reads: bit 0 receive, bit 1 transmit.
+//   FLG 0x10: bits 0-2 the modem inputs (below), 3 busy, 4 receive empty, 5 transmit full, 6 receive full,
+//   7 transmit empty.
+//   INT 0x14 raw interrupts (a write clears the latched modem status one), INTM 0x18 the mask, INTR 0x1c the
+//   masked ones Euart2's handler reads: bit 0 receive, bit 1 transmit, bit 2 modem status.
+// Euart2's signals (0x50083c08) read FLG bit 0 clear as CTS, bit 1 set as DSR and bit 2 clear as DCD; the
+// board sets modemInputs in those senses. A change of them latches INT bit 2 until a write to INT.
 // Bytes take 10 bit times to go out and come in. ASSUMPTION "Windermere UART interrupts": receive while the
 // receive FIFO holds a byte, transmit while the transmit FIFO is at most half full (empty with FIFOs off),
 // as on the PrimeCell UART but without its receive threshold and timeout. FIFOs hold 16 bytes (1 when off);
-// a byte that comes in to a full one is lost (an overrun).
+// a byte that comes in to a full one is lost (an overrun) and the last byte in the FIFO gets bit 10, as the
+// EP7211's UARTDR does.
+// Receive runs on byte slots rxNextNs apart from the enable, whether a far end is there or not, so the
+// state is the same with or without one.
 struct WinUart {
     static constexpr unsigned depth = 16;
+    static constexpr uint32_t overrunError = 0x400;
     uint32_t fcr = 0, br = 0, con = 0, intm = 0;
     // UART1's 0x628, unknown (EKern ord90 writes 2): kept as written.
     uint32_t extra = 0;
     uint64_t sent = 0, received = 0, overruns = 0;
-    uint8_t tx[depth]{}, rx[depth]{};
+    uint8_t tx[depth]{};
+    // Each received byte with its error bits (8-10).
+    uint16_t rx[depth]{};
     uint32_t txHead = 0, txCount = 0, rxHead = 0, rxCount = 0;
     // The byte in the shifter goes out at txDoneNs; the next byte can come in at rxNextNs.
     bool shifting = false;
     uint8_t shifter = 0;
     uint64_t txDoneNs = 0, rxNextNs = 0;
+    // FLG bits 0-2 as the board's lines give them, and INT bit 2 latched by a change of them.
+    uint8_t modemInputs = 0;
+    bool modemChanged = false;
     // Each byte sent, at the time its last bit goes out.
-    std::function<void(uint8_t)> sink;
-    // The line's far end: a byte is waiting (pending) and take gets it. Null for none.
-    std::function<bool()> pending;
-    std::function<bool(uint8_t&)> take;
+    std::function<void(uint8_t, uint64_t)> sink;
+    // The line's far end, each called with the byte slot's time: live says a byte can come in at all (a peer
+    // there and the line open), pending that one is waiting and take gets it. Null live is no far end.
+    std::function<bool()> live;
+    std::function<bool(uint64_t)> pending;
+    std::function<bool(uint8_t&, uint64_t)> take;
     // CON, FCR or BR written.
     std::function<void()> changed;
 
@@ -147,36 +162,46 @@ struct WinUart {
         txHead = txCount = rxHead = rxCount = 0;
         shifting = false;
         shifter = 0;
+        modemChanged = false;
     }
     bool enabled() const { return con & 1; }
     bool sir() const { return con & 4; }
     unsigned fifoDepth() const { return fcr & 0x10 ? depth : 1; }
     uint32_t baud() const { return 460800 / ((br & 0xfff) + 1); }
     uint64_t byteNs() const { return 10ull * 1000000000 / baud(); }
+    bool receiving() const { return enabled() && live && pending && take && live(); }
     uint32_t flags() const {
-        return (shifting || txCount ? 0x08 : 0) | (rxCount ? 0 : 0x10) | (txCount >= fifoDepth() ? 0x20 : 0) |
-               (rxCount >= fifoDepth() ? 0x40 : 0) | (txCount ? 0 : 0x80);
+        return (modemInputs & 7) | (shifting || txCount ? 0x08 : 0) | (rxCount ? 0 : 0x10) |
+               (txCount >= fifoDepth() ? 0x20 : 0) | (rxCount >= fifoDepth() ? 0x40 : 0) | (txCount ? 0 : 0x80);
     }
     uint32_t raw() const {
-        if (!enabled()) return 0;
-        return (rxCount ? 1u : 0u) | (txCount <= (fifoDepth() == 1 ? 0 : depth / 2) ? 2u : 0u);
+        if (!enabled()) return modemChanged ? 4u : 0u;
+        return (rxCount ? 1u : 0u) | (txCount <= (fifoDepth() == 1 ? 0 : depth / 2) ? 2u : 0u) | (modemChanged ? 4u : 0u);
     }
     uint32_t masked() const { return raw() & intm; }
+    // The board's modem inputs (FLG bits 0-2); a change latches the modem status interrupt.
+    void setModemInputs(uint8_t bits) {
+        bits &= 7;
+        if (bits != modemInputs) modemChanged = true;
+        modemInputs = bits;
+    }
     void write(uint8_t byte, uint64_t now);
-    uint8_t read();
-    // Time moves to now: bytes finish going out and come in from the far end.
+    uint32_t read();
+    // Time moves to now: bytes finish going out and come in from the far end, in time order.
     void advanceTo(uint64_t now);
-    // The next time advanceTo has work, UINT64_MAX with none.
+    // The next time advanceTo has work, UINT64_MAX with none: a byte going out, or the next receive slot
+    // while a byte can come in.
     uint64_t nextEvent() const;
     template <class A> void state(A& a) {
         a.Do32(fcr).Do32(br).Do32(con).Do32(intm).Do32(extra).Do64(sent).Do64(received).Do64(overruns);
-        a.DoBuffer(tx, depth).DoBuffer(rx, depth).Do32(txHead).Do32(txCount).Do32(rxHead).Do32(rxCount);
-        a.DoBool(shifting).Do8(shifter).Do64(txDoneNs).Do64(rxNextNs);
-        a.Require(txHead < depth && txCount <= depth && rxHead < depth && rxCount <= depth, "uart fifo");
+        a.DoBuffer(tx, depth).DoBuffer16(rx, depth).Do32(txHead).Do32(txCount).Do32(rxHead).Do32(rxCount);
+        a.DoBool(shifting).Do8(shifter).Do64(txDoneNs).Do64(rxNextNs).Do8(modemInputs).DoBool(modemChanged);
+        a.Require(txHead < depth && txCount <= depth && rxHead < depth && rxCount <= depth && modemInputs < 8, "uart fifo");
     }
 
    private:
     void startNext(uint64_t at);
+    void receiveSlot(uint64_t at);
 };
 
 // The SSP to the ADS7843-type ADC. SSCR0 bits 0-3 are the frame size less one, bit 7 the enable; SSSR bit 2

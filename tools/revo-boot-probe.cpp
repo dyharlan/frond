@@ -410,8 +410,8 @@ int main(int argc, char** argv) {
         ends[1] = {machine.get(), nullptr, machine->nanoseconds(), "phone>Revo", {}, {}, irLog, 0};
         // Log what the Revo takes from the phone too.
         auto take = machine->soc.uarts[0].take;
-        machine->soc.uarts[0].take = [take, &ends](uint8_t& byte) {
-            if (!take(byte)) return false;
+        machine->soc.uarts[0].take = [take, &ends](uint8_t& byte, uint64_t at) {
+            if (!take(byte, at)) return false;
             logIr(ends[1], byte);
             return true;
         };
