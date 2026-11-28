@@ -18,6 +18,8 @@
 #include "memory_buffer.h"
 #include "revo_board.h"
 #include "revo_eeprom.h"
+#include "revo_gauge.h"
+#include "revo_power.h"
 #include "soc_Windermere.h"
 
 struct ArmCpu;
@@ -63,7 +65,7 @@ class WindermereMachine {
     // The whole machine between two run calls: CPU, its cost model, DRAM, the blocks, the EEPROM, the inputs
     // and the clocks. loadState checks all of it before taking any, so a refused state leaves this machine
     // as it was. The ROM and options aren't in it; a state only loads into a machine made with the same ones.
-    static constexpr uint32_t stateVersion = 4;
+    static constexpr uint32_t stateVersion = 5;
     bool saveState(std::vector<uint8_t>& out, std::string& why);
     bool loadState(const uint8_t* data, size_t size, std::string& why);
     // Moves the RTC on by seconds, as for a machine closed that long.
@@ -103,6 +105,11 @@ class WindermereMachine {
     // and the touch channels read the point (revoBoard::touchReading).
     void setPen(bool down, int x = 0, int y = 0);
     bool penDown() const { return pen; }
+    // The battery and mains inputs (revo_power.h): the battery and reference channels, PWRSR's mains bit, PB7
+    // (charger running), the battery low FIQ on the line's rise, and the gauge's charge. They stay through
+    // resets; a state load keeps the ones set here, so the caller sets them again after one to move the gauge.
+    void setPower(const revoPower::Inputs& in);
+    const revoPower::Inputs& power() const { return powerIn; }
     // Screen contrast, 0 to 31: the guest's setting plus the user's offset, clamped.
     unsigned contrast() const;
     int userContrast = 0;
@@ -148,6 +155,8 @@ class WindermereMachine {
 
     Windermere soc;
     RevoEeprom eeprom;
+    // The BQ2018 on PD7, on the battery: resets leave it alone; it's saved with the machine.
+    RevoGauge gauge;
 
    private:
     explicit WindermereMachine(const WindermereOptions& options);
@@ -178,6 +187,8 @@ class WindermereMachine {
     uint8_t* ramBuffer = nullptr;
     MemoryBuffer ramMemory{};
     bool irqLine = false, fiqLine = false, halt = false, standby = false, pen = false;
+    revoPower::Inputs powerIn;
+    void applyPower(bool edges);
     uint8_t matrix[8]{};
     // The touch panel's X and Y readings for the pen's last point; a reset puts them back on the ADC while
     // the pen is down, the --adc levels otherwise.

@@ -6,6 +6,7 @@
 //                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
 //                   [--save STATE] [--load STATE] [--forward S] [--reset T,soft|hard]...
 //                   [--rtc SECONDS] [--guest-clock] [--repeat FROM,PERIOD,COUNT] [--stretch S[,FROM]]
+//                   [--battery SPEC] [--battery-at T,SPEC]...
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
@@ -36,6 +37,10 @@
 // guest seconds from FROM (0 by default, to leave the warm-up out): a line each with the host's wall and
 // process CPU milliseconds, guest seconds per host second, the busy fraction and busy clocks, the guest MIPS
 // (Fast's count, or busy clocks / 3.5 in Exact) and, at the end, the totals and the slowest stretch.
+// --battery sets the battery as the runner's battery setting does (BatteryPower: "max", "level N" or
+// "host N", then "charging" or "battery"; the charger by default) from power on or the load, --battery-at
+// from guest time T. Without either the board's ADC levels stand, with no mains. The run's end prints the
+// gauge's counts and the RAM bytes EPOC keeps there.
 
 #include <algorithm>
 #include <chrono>
@@ -150,6 +155,8 @@ int main(int argc, char** argv) {
     std::vector<Shot> shots;
     struct Reset { double at; bool hard; };
     std::vector<Reset> resets;
+    struct Battery { double at; BatteryPower spec; };
+    std::vector<Battery> batteries;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> const char* {
@@ -224,6 +231,19 @@ int main(int argc, char** argv) {
             const std::string kind = comma == std::string::npos ? "" : v.substr(comma + 1);
             if (kind != "soft" && kind != "hard") { std::fprintf(stderr, "--reset T,soft|hard\n"); return 2; }
             resets.push_back({std::strtod(v.c_str(), nullptr), kind == "hard"});
+        }
+        else if (a == "--battery" || a == "--battery-at") {
+            std::string v = next();
+            double at = -1;
+            if (a == "--battery-at") {
+                const size_t comma = v.find(',');
+                if (comma == std::string::npos) { std::fprintf(stderr, "--battery-at T,SPEC\n"); return 2; }
+                at = std::strtod(v.c_str(), nullptr);
+                v = v.substr(comma + 1);
+            }
+            BatteryPower b;
+            if (!BatteryPower::Parse(v, b)) { std::fprintf(stderr, "%s: max, level N or host N, then charging or battery\n", a.c_str()); return 2; }
+            batteries.push_back({at, b});
         }
         else if (a == "--no-skip") noSkip = true;
         else if (a == "--speed") {
@@ -380,6 +400,17 @@ int main(int argc, char** argv) {
     };
     std::sort(resets.begin(), resets.end(), [](const Reset& x, const Reset& y) { return x.at < y.at; });
     size_t nextReset = 0;
+    std::stable_sort(batteries.begin(), batteries.end(), [](const Battery& x, const Battery& y) { return x.at < y.at; });
+    size_t nextBattery = 0;
+    auto batteriesDue = [&] {
+        while (nextBattery < batteries.size() && machine->nanoseconds() >= uint64_t(std::max(0.0, batteries[nextBattery].at) * 1e9)) {
+            const BatteryPower& b = batteries[nextBattery++].spec;
+            machine->setPower(revoPower::inputs(b));
+            std::printf("%.6f s: battery %s, channel 2 %u\n", machine->nanoseconds() / 1e9, b.Describe().c_str(),
+                        unsigned(machine->power().battery));
+        }
+    };
+    batteriesDue();
     auto resetsDue = [&] {
         while (nextReset < resets.size() && machine->nanoseconds() >= uint64_t(resets[nextReset].at * 1e9)) {
             const bool hard = resets[nextReset++].hard;
@@ -394,6 +425,7 @@ int main(int argc, char** argv) {
         if (nextInput < inputs.size()) next = uint64_t(inputs[nextInput].at * 1e9);
         if (nextShot < shots.size()) next = std::min(next, uint64_t(shots[nextShot].at * 1e9));
         if (nextReset < resets.size()) next = std::min(next, uint64_t(resets[nextReset].at * 1e9));
+        if (nextBattery < batteries.size()) next = std::min(next, uint64_t(std::max(0.0, batteries[nextBattery].at) * 1e9));
         if (next == UINT64_MAX) return most;
         const uint64_t now = machine->nanoseconds();
         if (next <= now) return uint64_t(1);
@@ -471,6 +503,7 @@ int main(int argc, char** argv) {
         historyCheck();
         profileCheck();
         resetsDue();
+        batteriesDue();
         inputsDue();
         if (historyOn && breakSet) {
             // One instruction at a time to the break.
@@ -565,6 +598,11 @@ int main(int argc, char** argv) {
         std::printf("adc conversions by channel:");
         for (unsigned c = 0; c < 8; ++c) std::printf(" %" PRIu64, s.ssp.channelConversions[c]);
         std::printf("\n");
+    }
+    {
+        const RevoGauge& g = machine->gauge;
+        std::printf("gauge: discharge %u charge %u self %u, ram 6c %02x%02x%02x%02x 70 %02x%02x 72 %02x\n", g.dcr, g.ccr, g.scr,
+                    g.ram[0x6f], g.ram[0x6e], g.ram[0x6d], g.ram[0x6c], g.ram[0x71], g.ram[0x70], g.ram[0x72]);
     }
     for (const uint32_t va : peeks) {
         uint32_t word = 0;

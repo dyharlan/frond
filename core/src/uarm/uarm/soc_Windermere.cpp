@@ -71,7 +71,7 @@ WinAccess Windermere::access(uint32_t offset, unsigned size, bool write, uint32_
             case 0x004: rw(memcfg2); break;
             case 0x100: rw(dramcfg); break;
             // PWRSR: bits 0-5 the 64 Hz divider (EKern ord337 takes (PWRSR - 0x20) & 0x3f).
-            case 0x400: readOnly(power.flags | (power.wakeLevel ? wudr : 0) | (rtc.sub >> 9)); break;
+            case 0x400: readOnly(power.flags | (power.mains ? WinPower::dcDetect : 0) | (power.wakeLevel ? wudr : 0) | (rtc.sub >> 9)); break;
             case 0x404: rw(power.pwrcnt); break;
             case 0x408: writeOnly([&] { ++power.halts; haltRequested = true; }); break;
             case 0x40c:

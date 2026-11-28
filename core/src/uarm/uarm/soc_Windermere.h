@@ -193,13 +193,16 @@ struct WinPower {
     // PWRSR's flags outside the divider. EKern's startup reason (0x5000d10c) reads bit 13 as a cold start
     // (power on), bit 12 as a power fail and bit 11 as a warm start; with none it's the reset button. It clears
     // them with STFCLR after. The machine sets coldStart at power on and on a hard reset. ASSUMPTION
-    // "Windermere PWRSR flags": no DC (bit 7) and bits 14-15 at 0 until M6. Bit 9 (WUON) latches a press of
+    // "Windermere PWRSR flags": bits 14-15 at 0. Bit 9 (WUON) latches a press of
     // the wake-up pin, bit 8 (WUDR) reads the pin; EKern's standby loop (0x5000e2c4) reads both after an
     // EINT2 wake and only wakes for good with WUON set. ASSUMPTION "Windermere WUON and WUDR": the
     // ARM7100 family's SYSFLG layout, WUON cleared by STFCLR.
     static constexpr uint32_t coldStart = 0x2000;
     uint32_t flags = 0;
     bool wakeLevel = false;
+    // PWRSR bit 7 (DCDET): mains in. A board input, set by the machine; not reset and not saved.
+    static constexpr uint32_t dcDetect = 0x80;
+    bool mains = false;
     void reset() { pwrcnt = 0; halts = standbys = 0; flags = 0; wakeLevel = false; }
     // PWRCNT bit 2: CPU at 10 x the 3.6864 MHz crystal, else 5 x.
     bool fastClock() const { return pwrcnt & 4; }

@@ -29,6 +29,7 @@ SocRevo* SocRevo::Create(const uint8_t* data, size_t size, uint32_t rtcStart, bo
     if (!soc->machine) return nullptr;
     soc->displayConfiguration = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
     soc->ramSize = soc->machine->dramBytes();
+    soc->machine->setPower(revoPower::inputs(soc->battery));
     soc->StateChanged();
     // The owner keeps it for the life of the process, like the machine inside.
     return soc.release();
@@ -104,8 +105,22 @@ bool SocRevo::Load(size_t savestateSize, void* savestateData) {
         std::cerr << "Psion Revo: saved state refused: " << why << std::endl;
         return false;
     }
+    // The gauge's counts take the change from the saved charge to the setting's.
+    machine->setPower(revoPower::inputs(battery));
     StateChanged();
     return true;
+}
+
+bool SocRevo::SetBattery(const BatteryPower& value) {
+    battery = value;
+    machine->setPower(revoPower::inputs(battery));
+    return true;
+}
+
+SoC::Attention SocRevo::GuestAttention() {
+    Attention attention;
+    if (machine->power().chargeLight) attention.ledColour = ledRed;
+    return attention;
 }
 
 void SocRevo::ForwardClock(uint64_t seconds) {

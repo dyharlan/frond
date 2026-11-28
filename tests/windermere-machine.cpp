@@ -1,6 +1,7 @@
 // The Windermere machine with the Revo board, without firmware: the LCD frame at each depth with its
 // palette and the contrast, the keyboard matrix through KSCAN with keys held together, the On key on the
-// wake-up pin, the pen on EINT3 with its readings through the SSP, and standby ended by the On key. The
+// wake-up pin, the pen on EINT3 with its readings through the SSP, standby ended by the On key, the battery
+// and mains inputs, and the BQ2018 gauge over HDQ on PD7. The
 // ROM is a few hand-made instructions; registers are reached through soc.access as the guest would.
 
 #include <cassert>
@@ -12,6 +13,8 @@
 
 #include "CPU.h"
 #include "revo_board.h"
+#include "revo_gauge.h"
+#include "revo_power.h"
 #include "windermere_machine.h"
 
 namespace {
@@ -435,6 +438,155 @@ void testClockMultiplier() {
     assert(m->runHz() == hz);
 }
 
+// The battery setting as EKern reads it: every level's channel 2 gives that level back through EKern's sums
+// on battery and while charging (six levels on battery a level out), mains on PWRSR bit 7, the charger on PB7, the battery low FIQ on the line's
+// rise only, and all of it through a reset and a state load.
+void testPower() {
+    for (bool charger : {false, true})
+        for (unsigned p = 0; p <= 100; ++p) {
+            const uint16_t n = revoPower::batteryCount(p, charger);
+            const unsigned got = revoPower::levelFor(revoPower::chargeMah(revoPower::batteryMv(n, revoPower::referenceCount), charger));
+            // On battery EKern's table is too steep for these to have a count of their own: the next one reads.
+            const bool none = !charger && (p == 31 || p == 33 || p == 63 || p == 65 || p == 68 || p == 72);
+            if (none ? got + 1 < p || got > p + 1 : got != p)
+                std::fprintf(stderr, "level %u%s: channel 2 %u reads %u\n", p, charger ? " charging" : "", n, got);
+            assert(none ? got + 1 >= p && got <= p + 1 : got == p);
+        }
+    BatteryPower b;
+    assert(BatteryPower::Parse("level 40 battery", b));
+    auto m = make();
+    m->setPower(revoPower::inputs(b));
+    assert(convert(*m, 2) == revoPower::batteryCount(40, false) && convert(*m, 6) == revoPower::referenceCount);
+    assert(!(rd(*m, 0x400) & 0x80));
+    wr(*m, 0xe14, 0x00, 1);  // PB7 an input
+    assert(!(rd(*m, 0xe04, 1) & 0x80));
+    assert(!(m->soc.intc.raw & (1u << winIrq::batteryLow)));
+    assert(BatteryPower::Parse("level 40 charging", b));
+    m->setPower(revoPower::inputs(b));
+    assert(rd(*m, 0x400) & 0x80);
+    assert(rd(*m, 0xe04, 1) & 0x80);
+    assert(m->power().chargeLight);
+    assert(convert(*m, 2) == revoPower::batteryCount(40, true));
+    // Full on the charger: mains, the charger stopped, no light.
+    m->setPower(revoPower::inputs(BatteryPower{}));
+    assert((rd(*m, 0x400) & 0x80) && !(rd(*m, 0xe04, 1) & 0x80) && !m->power().chargeLight);
+    // Level 0 on battery: battery low once; STFCLR leaves mains alone.
+    assert(BatteryPower::Parse("level 0 battery", b));
+    m->setPower(revoPower::inputs(b));
+    assert(m->soc.intc.raw & (1u << winIrq::batteryLow));
+    wr(*m, 0x410, 0);
+    m->setPower(revoPower::inputs(b));
+    assert(!(m->soc.intc.raw & (1u << winIrq::batteryLow)));
+    m->setPower(revoPower::inputs(BatteryPower{}));
+    wr(*m, 0x41c, 0);
+    assert(rd(*m, 0x400) & 0x80);
+    // Resets and a load keep the setting.
+    assert(BatteryPower::Parse("level 70 charging", b));
+    m->setPower(revoPower::inputs(b));
+    m->softReset();
+    assert((rd(*m, 0x400) & 0x80) && convert(*m, 2) == revoPower::batteryCount(70, true));
+    m->hardReset(0);
+    assert((rd(*m, 0x400) & 0x80) && convert(*m, 2) == revoPower::batteryCount(70, true));
+    std::vector<uint8_t> saved;
+    std::string why;
+    assert(m->saveState(saved, why));
+    auto other = make();
+    assert(other->loadState(saved.data(), saved.size(), why));
+    assert(!(rd(*other, 0x400) & 0x80) && convert(*other, 2) == other->power().battery);
+}
+
+// HDQ on PD7 as EKern drives it, at the CPU's clock: a break, an address and data byte LSB first, a 1 a short
+// low and a 0 a long one; then a read, the gauge's answer bit by bit a break apart. The counts follow the
+// battery's charge, the clear register clears them, and the gauge and its RAM stay through a hard reset and
+// a state load.
+struct Hdq {
+    WindermereMachine& m;
+    uint64_t unitNs;
+    // Runs the guest's loop for ns of guest time.
+    void wait(uint64_t ns) {
+        const uint64_t end = m.nanoseconds() + ns;
+        while (m.nanoseconds() < end) assert(m.run(std::max<uint64_t>(1, (end - m.nanoseconds()) * m.runHz() / 1000000000)) == WinStop::budget);
+    }
+    void line(bool high) { wr(m, 0xe0c, high ? 0x80 : 0x00, 1); }
+    void brk() { line(false); wait(200 * unitNs); line(true); wait(40 * unitNs); }
+    void bit(bool one) { line(false); wait(20 * unitNs); if (one) line(true); wait(70 * unitNs); line(true); wait(100 * unitNs); }
+    void byte(uint8_t v) { for (unsigned i = 0; i < 8; ++i) bit((v >> i) & 1); }
+    void write(uint8_t a, uint8_t v) { brk(); byte(a | 0x80); byte(v); }
+    // Reads as EKern does: wait for low, sample 72 later, wait for high.
+    int read(uint8_t a) {
+        brk();
+        byte(a);
+        wr(m, 0xe1c, 0x80, 1);  // PD7 an input (the DDR sense is inverted on port D)
+        unsigned v = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            unsigned passes = 0;
+            while (m.gauge.released(m.nanoseconds())) {
+                if (++passes > 4000) return -1;
+                wait(unitNs);
+            }
+            wait(72 * unitNs);
+            if (m.gauge.released(m.nanoseconds())) v |= 1u << i;
+            wait(71 * unitNs);
+            while (!m.gauge.released(m.nanoseconds())) wait(unitNs);
+        }
+        wr(m, 0xe1c, 0x00, 1);
+        return int(v);
+    }
+};
+
+void testGauge() {
+    auto m = make();
+    wr(*m, 0x404, 4);  // 36.864 MHz
+    wr(*m, 0xe1c, 0x00, 1);
+    for (uint64_t unit : {1000u, 2100u}) {
+        Hdq h{*m, unit};
+        h.line(true);
+        h.wait(3000000);  // the line idles high
+        h.write(0x72, 0xaa);
+        h.write(0x70, 0x5a);
+        assert(m->gauge.ram[0x72] == 0xaa && m->gauge.ram[0x70] == 0x5a);
+        assert(h.read(0x72) == 0xaa && h.read(0x70) == 0x5a);
+        // The gauge's level changes are events: the next one is never in the past.
+        h.brk();
+        h.byte(0x72);
+        wr(*m, 0xe1c, 0x80, 1);
+        for (uint64_t at = m->gauge.nextChange(m->nanoseconds()); at != UINT64_MAX; at = m->gauge.nextChange(m->nanoseconds())) {
+            assert(at > m->nanoseconds());
+            h.wait(at - m->nanoseconds());
+        }
+        wr(*m, 0xe1c, 0x00, 1);
+        h.write(0x72, 0);
+        assert(m->gauge.ram[0x72] == 0);
+    }
+    // Counts: the first setting is where the battery is; a fall adds to the discharge count, a rise to the
+    // charge count over the charge efficiency.
+    BatteryPower b;
+    assert(BatteryPower::Parse("level 50 battery", b));
+    m->gauge.clear();
+    m->setPower(revoPower::inputs(b));
+    assert(m->gauge.dcr == 0 && m->gauge.ccr == 0);
+    assert(BatteryPower::Parse("level 20 battery", b));
+    m->setPower(revoPower::inputs(b));
+    const int64_t fall = (revoPower::middleCentiMah(50) - revoPower::middleCentiMah(20)) * revoPower::countsPerMah / 100;
+    assert(m->gauge.dcr == fall && m->gauge.ccr == 0);
+    assert(BatteryPower::Parse("level 30 battery", b));
+    m->setPower(revoPower::inputs(b));
+    assert(m->gauge.ccr * 78 / 100 >= 694 - 1 && m->gauge.ccr * 78 / 100 <= 694 + 1);
+    Hdq h{*m, 1000};
+    assert(h.read(0x7e) == (m->gauge.dcr & 0xff) && h.read(0x7f) == m->gauge.dcr >> 8);
+    assert(h.read(0x7c) == (m->gauge.ccr & 0xff));
+    h.write(0x74, 0x1f);
+    assert(m->gauge.dcr == 0 && m->gauge.ccr == 0 && h.read(0x7e) == 0);
+    h.write(0x72, 0xaa);
+    m->hardReset(0);
+    assert(m->gauge.ram[0x72] == 0xaa);
+    std::vector<uint8_t> saved;
+    std::string why;
+    assert(m->saveState(saved, why));
+    auto other = make();
+    assert(other->loadState(saved.data(), saved.size(), why) && other->gauge.ram[0x72] == 0xaa);
+}
+
 int main() {
     testFrame();
     testContrast();
@@ -447,6 +599,8 @@ int main() {
     testColdStartClock();
     testState();
     testClockMultiplier();
+    testPower();
+    testGauge();
     std::puts("windermere-machine: ok");
     return 0;
 }

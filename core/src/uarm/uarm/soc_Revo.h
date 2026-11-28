@@ -52,6 +52,11 @@ class SocRevo : public SoC {
     // Off in standby or with the panel off.
     bool LcdEnabled() override { return !machine->inStandby() && machine->soc.lcd.on(); }
     bool PowerSleeping() const override { return machine->inStandby(); }
+    // The battery setting on the ADC, mains, the charger and the gauge (revo_power.h).
+    bool BatterySupported() const override { return true; }
+    bool SetBattery(const BatteryPower& value) override;
+    // The dock's red charge light while charging.
+    Attention GuestAttention() override;
     void ForwardClock(uint64_t seconds) override;
     bool PenPanel(int& left, int& top, int& right, int& bottom) const override;
 

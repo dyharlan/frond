@@ -197,6 +197,26 @@ WindermereMachine::WindermereMachine(const WindermereOptions& options) : options
     soc.pinsChanged = [this] { pins(); };
     soc.keyboardRows = [this](uint8_t kscan) { return keyboardRows(kscan); };
     eeprom.load(options.eeprom);
+    powerIn.battery = options.adc[revoPower::batteryChannel];
+    powerIn.reference = options.adc[revoPower::referenceChannel];
+}
+
+void WindermereMachine::setPower(const revoPower::Inputs& in) {
+    const bool wasLow = powerIn.batteryLow;
+    powerIn = in;
+    applyPower(!wasLow);
+    gauge.setCharge(in.gaugeCounts, revoPower::chargeEfficiency);
+}
+
+// The inputs on the blocks; with rise, a battery low line that is up raises its FIQ.
+void WindermereMachine::applyPower(bool rise) {
+    soc.ssp.channel[revoPower::batteryChannel] = powerIn.battery;
+    soc.ssp.channel[revoPower::referenceChannel] = powerIn.reference;
+    soc.power.mains = powerIn.mains;
+    uint8_t& b = soc.gpio.input[WinGpio::b];
+    b = uint8_t(powerIn.charger ? b | 0x80 : b & ~0x80);
+    if (rise && powerIn.batteryLow) soc.intc.raise(winIrq::batteryLow);
+    updateLines();
 }
 
 WindermereMachine::~WindermereMachine() {
@@ -213,6 +233,7 @@ void WindermereMachine::boot(bool cold) {
     }
     for (unsigned p = 0; p < WinGpio::count; ++p) soc.gpio.input[p] = options.pinLevels[p];
     for (unsigned c = 0; c < 8; ++c) soc.ssp.channel[c] = options.adc[c];
+    applyPower(false);
     eeprom.resetPins();
     pins();
     cpuReset(cpuCore, 0);
@@ -430,6 +451,11 @@ bool WindermereMachine::mmio(uint32_t offset, unsigned size, bool write, uint32_
     catchUp();
     cpuSetSlowPath(cpuCore, SLOW_PATH_REASON_RESCHEDULE);
     mmioSeen = true;
+    // PD7 reads the line: the gauge's level where the host lets go.
+    if (offset == 0xe0c && !write) {
+        uint8_t& d = soc.gpio.input[WinGpio::d];
+        d = uint8_t(gauge.released(elapsedNs) ? d | 0x80 : d & ~0x80);
+    }
     const uint32_t written = value;
     if (soc.access(offset, size, write, value) != WinAccess::ok) {
         char text[64];
@@ -447,9 +473,11 @@ bool WindermereMachine::mmio(uint32_t offset, unsigned size, bool write, uint32_
     return true;
 }
 
-// The board's pins after a GPIO change: the EEPROM on PB0 (CS), PB1 (clock), PE2 (data in), PE3 (data out).
+// The board's pins after a GPIO change: the EEPROM on PB0 (CS), PB1 (clock), PE2 (data in), PE3 (data out),
+// and the gauge on PD7, which the host pulls low where it drives the pin with a 0.
 void WindermereMachine::pins() {
     revoEepromPins(soc, eeprom);
+    gauge.host(soc.gpio.output(WinGpio::d, 7) && !(soc.gpio.data[WinGpio::d] & 0x80), elapsedNs);
 }
 
 void WindermereMachine::updateLines() {
@@ -507,6 +535,9 @@ uint64_t WindermereMachine::cyclesToEvent() const {
     consider(soc.rtc.ticksToEvent(), hz32k, rest32k);
     // Host work, on the first clock that reaches hostNextNs (advance's nanoseconds and their remainder).
     if (hostNextNs != UINT64_MAX && hostService) consider(hostNextNs > elapsedNs ? hostNextNs - elapsedNs : 0, 1000000000, nsRest);
+    // The gauge's next level change on PD7, so a poll on the pin sees it at its time.
+    const uint64_t gaugeAt = gauge.nextChange(elapsedNs);
+    if (gaugeAt != UINT64_MAX) consider(gaugeAt - elapsedNs, 1000000000, nsRest);
     return best;
 }
 
@@ -787,12 +818,14 @@ void WindermereMachine::pollPass(unsigned loop, uint64_t target) {
 
 // Machine state in machine_state_archive.h's container. Sections: identity, the CPU as cpuArm920CaptureState
 // keeps it (registers, CP15 and TLB, the instruction continuation after an MMU switch), the ARM710T cost
-// model, DRAM, the Windermere blocks, the EEPROM and the machine's own inputs, counts and clock remainders.
+// model, DRAM, the Windermere blocks, the EEPROM, the gauge and the machine's own inputs, counts and clock
+// remainders.
 namespace {
     constexpr uint32_t winStateRevision = 1;
     constexpr uint32_t secIdentity = stateFourcc("WINI"), secCpu = stateFourcc("CPU "), secIcache = stateFourcc("ICAC"),
                        secTlb = stateFourcc("TLB "), secCost = stateFourcc("C710"), secDram = stateFourcc("DRAM"),
-                       secBlocks = stateFourcc("BLKS"), secEeprom = stateFourcc("EEPR"), secMachine = stateFourcc("MACH");
+                       secBlocks = stateFourcc("BLKS"), secEeprom = stateFourcc("EEPR"), secMachine = stateFourcc("MACH"),
+                       secGauge = stateFourcc("BQ18");
     constexpr uint64_t winLayout =
         stateLayoutMix(stateLayoutMix(0xcbf29ce484222325ull, 0x57494e44), WindermereMachine::stateVersion);
 
@@ -844,6 +877,7 @@ bool WindermereMachine::saveState(std::vector<uint8_t>& out, std::string& why) {
         RevoEeprom::state(a, e);
         file.end();
     }
+    { auto a = file.begin(secGauge, stateVersion); gauge.state(a); file.end(); }
     {
         auto a = file.begin(secMachine, stateVersion);
         MachineFields f{{cycleCount, idleCount, elapsedNs, batchAdvanced, nsRest, rest512k, rest2k, rest32k,
@@ -926,6 +960,11 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     RevoEeprom::state(a, chipState);
     if (!done(a, "EEPROM")) return false;
 
+    RevoGauge gaugeState;
+    if (!open(secGauge, stateVersion, a)) { why = "no saved gauge"; return false; }
+    gaugeState.state(a);
+    if (!done(a, "gauge")) return false;
+
     MachineFields f;
     if (!open(secMachine, stateVersion, a)) { why = "no saved machine counts"; return false; }
     f.state(a);
@@ -947,6 +986,7 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
         soc.state(r);
     }
     eeprom.restore(chipState);
+    gauge = gaugeState;
     uint64_t* targets[] = {&cycleCount, &idleCount, &elapsedNs, &batchAdvanced, &nsRest, &rest512k, &rest2k,
                            &rest32k, &emptyBankAccesses, &fastRest};
     for (size_t i = 0; i < std::size(targets); ++i) *targets[i] = f.counts[i];
@@ -955,6 +995,7 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     halt = f.flags[2];
     standby = f.flags[3];
     pen = f.flags[4];
+    applyPower(false);
     std::memcpy(matrix, f.matrix, sizeof matrix);
     touchRaw[0] = f.touch[0];
     touchRaw[1] = f.touch[1];

@@ -3452,7 +3452,8 @@ test-rx1950-boot: $(OBJ_ROOT)/rx1950-boot
 WINDERMERE_SOURCES = core/src/uarm/uarm/soc_Windermere.cpp core/src/uarm/uarm/windermere_timers.cpp \
 	core/src/uarm/uarm/windermere_ssp.cpp core/src/uarm/uarm/windermere_lcd.cpp
 WINDERMERE_HEADERS = core/src/uarm/uarm/soc_Windermere.h core/src/uarm/uarm/windermere_machine.h \
-	core/src/uarm/uarm/revo_board.h core/src/uarm/uarm/revo_eeprom.h core/src/uarm/uarm/Microwire64x16.h
+	core/src/uarm/uarm/revo_board.h core/src/uarm/uarm/revo_eeprom.h core/src/uarm/uarm/Microwire64x16.h \
+	core/src/uarm/uarm/revo_gauge.h core/src/uarm/uarm/revo_power.h
 .PHONY: revo-boot-probe test-windermere-blocks test-windermere-machine
 revo-boot-probe: $(OBJ_ROOT)/revo-boot-probe
 $(OBJ_ROOT)/revo-boot-probe: out/frond tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp \
