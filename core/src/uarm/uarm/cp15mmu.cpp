@@ -78,10 +78,11 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
         // ARM710T registers 0-3, 5-8 (ARM710T datasheet, chapter 8). Every other form raises undefined, so a
         // machine that stops on those shows what the guest tried.
         if (Rx == 15) return false;
-        // Fast: control, TTB, domain and TLB writes drop the lean path's host pages, and they and cache writes
-        // its decoded lines, which Exact doesn't have.
+        // Fast: control, TTB and domain writes drop the lean path's host pages (a TLB flush does through
+        // mmuTlbInvalidate, which the JIT tells from the rest and keeps the pages whose mapping stays), and they,
+        // TLB and cache writes its decoded lines, which Exact doesn't have.
         if (!read && cpuArm920JitOn(cpu)) {
-            if (CRn == 1 || CRn == 2 || CRn == 3 || CRn == 8) cpuArm920LeanFlush(cpu);
+            if (CRn == 1 || CRn == 2 || CRn == 3) cpuArm920LeanFlush(cpu);
             if (CRn == 1 || CRn == 2 || CRn == 3 || CRn == 7 || CRn == 8) icacheArm920DropDecoded(cp15->ic);
         }
         if (CRn == 0 && read) {

@@ -6669,7 +6669,8 @@ uint32_t cpuJitExceptionReturn(ArmCpu *cpu, uint32_t *regs, uint32_t cpsr, uint3
 
 // ARM encodings (or Thumb ones Frond translates to ARM) that dynarmic would get wrong
 // for a privileged XScale, or that Frond gives special meaning.
-static bool cpuPrvJitPlainArm(uint32_t i, bool thumb) {
+// palmDispatch: Palm OS's syscall dispatch loads stay with the interpreter.
+static bool cpuPrvJitPlainArm(uint32_t i, bool thumb, bool palmDispatch = true) {
     const uint32_t cond = i >> 28;
     if (cond == 0xf) {
         const uint32_t op = (i >> 24) & 0xf;
@@ -6701,7 +6702,7 @@ static bool cpuPrvJitPlainArm(uint32_t i, bool thumb) {
     if ((i & 0x0c000000) == 0x0c000000) return false;                           // coprocessor
     if ((i & 0x0e000000) == 0x08000000 && (i & (1 << 22))) return false;        // LDM^, STM^
     if ((i & 0x0d200000) == 0x04200000 && !(i & (1 << 24))) return false;       // LDRT, STRT...
-    if ((i & 0x0c100000) == 0x04100000 && !(i & (1 << 22))) {                   // LDR word
+    if (palmDispatch && (i & 0x0c100000) == 0x04100000 && !(i & (1 << 22))) {   // LDR word
         const uint32_t rn = (i >> 16) & 15, rd = (i >> 12) & 15;
         if ((rn == 9 && rd == 12) || (rn == 12 && rd == 15)) return false;      // syscall dispatch
     }
@@ -7256,6 +7257,9 @@ bool cpuJitPlain(ArmCpu *cpu, uint32_t pc, uint32_t word, bool thumb) {
                 (word & 0x0c50f000) == 0x0400f000) return false;
             // ARM710T: a register-specified shift reads PC as Rm or Rn at PC+12 (the JIT has PC+8).
             if (cpu->model == ArmCpuModel::arm710t && cpuPrvArm710PcShift(word)) return false;
+            // ARM710T: an unconditional SWI runs in blocks, through cpuJitSwi.
+            const bool swi710 = cpu->model == ArmCpuModel::arm710t && (word & 0x0f000000) == 0x0f000000 &&
+                                (word >> 28) == 14;
             // PLD, which never executes on the ARM920T (execFn_noop), is a no-op in the JIT too.
             if (((word >> 28) == 15 && (word & 0x0D70F000UL) != 0x0550F000UL) || (word & 0x0ffffff0) == 0x012fff30 ||
                 (word & 0x0fff0ff0) == 0x016f0f10 ||
@@ -7265,7 +7269,7 @@ bool cpuJitPlain(ArmCpu *cpu, uint32_t pc, uint32_t word, bool thumb) {
                 (word & 0x0ff000f0) == 0x01200070 ||
                 (word & 0x0fb00ff0) == 0x01000090 || // Swap shares the backing-range preflight.
 
-                ((word & 0x0c000000) == 0x0c000000 && !dacr)) return false;
+                ((word & 0x0c000000) == 0x0c000000 && !dacr && !swi710)) return false;
         } else {
             const uint16_t h = (pc & 2) ? word >> 16 : word;
             if ((h & 0xff80) == 0x4780 || (h & 0xf800) == 0xe800 ||
@@ -7319,6 +7323,9 @@ bool cpuJitPlain(ArmCpu *cpu, uint32_t pc, uint32_t word, bool thumb) {
     uint32_t buffered;
     if (icacheBufferedWord(cpu->ic, pc & ~3u, &buffered) && buffered != word) return false;
     if (!thumb) {
+        // The ARM710T runs EPOC, which has no Palm OS syscall dispatch: those loads are plain there.
+        if (cpu->model == ArmCpuModel::arm710t && (cpuPrvJitLdrWord(word, 9, 12) || cpuPrvJitLdrWord(word, 12, 15)))
+            return cpuPrvJitPlainArm(word, false, false);
         const int syscall = cpuPrvJitSyscallPlain(cpu, pc, word);
         return syscall >= 0 ? syscall : cpuPrvJitPlainArmMemo(word, false);
     }

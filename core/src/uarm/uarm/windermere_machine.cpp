@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 #include "CPCrc.h"
 #include "CPU.h"
@@ -62,8 +63,18 @@ namespace {
     // Passes that didn't repeat before a loop is left alone until the next event.
     constexpr unsigned pollRetries = 4;
 
+    // n / d, with a 64-bit division when n fits (the 128-bit one is a library call).
+    inline __uint128_t div128(__uint128_t n, uint64_t d) {
+        return (n >> 64) ? n / d : __uint128_t(uint64_t(n) / d);
+    }
+
     uint64_t mulDiv(uint64_t a, uint64_t b, uint64_t c, uint64_t& rest) {
         const __uint128_t total = __uint128_t(a) * b + rest;
+        if (!(total >> 64)) {
+            const uint64_t t = uint64_t(total);
+            rest = t % c;
+            return t / c;
+        }
         rest = uint64_t(total % c);
         return uint64_t(total / c);
     }
@@ -478,7 +489,7 @@ uint64_t WindermereMachine::cyclesToEvent() const {
         if (ticks == UINT64_MAX) return;
         // Clocks c with (c * domainHz + rest) / hz >= ticks.
         const __uint128_t need = __uint128_t(ticks) * hz;
-        const uint64_t c = need <= rest ? 1 : uint64_t((need - rest + domainHz - 1) / domainHz);
+        const uint64_t c = need <= rest ? 1 : uint64_t(div128(need - rest + domainHz - 1, domainHz));
         best = std::min(best, std::max<uint64_t>(c, 1));
     };
     for (const WinTimer& t : soc.timers) {
@@ -575,18 +586,23 @@ WinStop WindermereMachine::run(uint64_t clocks) {
 
 // Fast: about clocks clocks with no event due. Translated blocks run first, then the lean path, then the
 // interpreter for one instruction where both refuse (register accesses, CP15 writes, aborts, interrupts, code
-// not compiled yet). Neither touches the registers, so their time is applied after each run (chargeFast). The
-// span ends after a register access (it may have moved the next event or hit a poll loop), HALT or standby.
+// not compiled yet). Neither touches the registers and no event falls inside the span, so their time is owed
+// and applied in one go before an interpreter step and at the span's end (chargeFast). The span ends after a
+// register access (it may have moved the next event or hit a poll loop), HALT or standby.
 void WindermereMachine::runFast(uint64_t clocks) {
     const uint64_t end = cycleCount + clocks;
     const uint32_t slack = cpuArm920JitMaxUnchecked(cpuCore);
     uint32_t leanCount = UINT32_MAX;
     bool blPending = false;
     mmioSeen = false;
-    while (cycleCount < end && stopped.stop == WinStop::running && !halt && !standby) {
-        // Instructions until the span's end: the fewest whose charge reaches it.
+    // Instructions until the span's end, with nothing owed: the fewest whose charge reaches it.
+    auto instructionsLeft = [&]() -> uint64_t {
+        if (cycleCount >= end) return 0;
         const __uint128_t need = __uint128_t(end - cycleCount) * fastClocksDen;
-        const uint64_t left = need <= fastRest ? 1 : uint64_t((need - fastRest + fastClocksNum - 1) / fastClocksNum);
+        return need <= fastRest ? 1 : uint64_t(div128(need - fastRest + fastClocksNum - 1, fastClocksNum));
+    };
+    uint64_t left = instructionsLeft(), owed = 0;
+    while (left && stopped.stop == WinStop::running && !halt && !standby) {
         // A translated run passes its budget by a block at most (slack instructions) and charges each instruction
         // at least one, so with two blocks less it ends before the span does; the lean path runs the rest exactly.
         if (leanCount == UINT32_MAX && !blPending && left > 2 * uint64_t(slack) && cpuArm920JitCanRun(cpuCore)) {
@@ -596,7 +612,8 @@ void WindermereMachine::runFast(uint64_t clocks) {
             cpuArm920RunJit(cpuCore, budget, &stop, budget, &instructions);
             if (instructions) {
                 jitRetiredCount += instructions;
-                chargeFast(instructions);
+                owed += instructions;
+                left -= std::min<uint64_t>(left, instructions);
                 if (stop == arm920JitBudget || stop == arm920JitHalt) continue;
             }
             // Code not compiled yet or a run that keeps stopping straight away goes to the lean path a while.
@@ -611,25 +628,30 @@ void WindermereMachine::runFast(uint64_t clocks) {
             const uint32_t ran = cpuArm920RunLeanFor(cpuCore, UINT32_MAX / 2, count, &blNext, &bus, &leanClocks);
             if (ran) {
                 leanRetiredCount += ran;
-                chargeFast(ran);
+                owed += ran;
+                left -= std::min<uint64_t>(left, ran);
                 blPending = blNext != ~0u;
                 if (ran == count) continue;
             }
-            if (cycleCount >= end || blPending) continue;
+            if (!left || blPending) continue;
         }
         // A BL suffix after a lean prefix, or an instruction neither the JIT nor the lean path runs: the
-        // interpreter, with the same charge.
+        // interpreter, with the same charge, at the time it runs at.
         blPending = false;
+        if (owed) chargeFast(std::exchange(owed, 0));
         step(1);
         ++stepRetiredCount;
         if (mmioSeen || pollHit) break;
+        left = instructionsLeft();
     }
+    if (owed) chargeFast(owed);
 }
 
 void WindermereMachine::chargeFast(uint64_t instructions) {
-    const __uint128_t t = __uint128_t(instructions) * fastClocksNum + fastRest;
-    fastRest = uint64_t(t % fastClocksDen);
-    advance(uint64_t(t / fastClocksDen));
+    uint64_t rest = fastRest;
+    const uint64_t clocks = mulDiv(instructions, fastClocksNum, fastClocksDen, rest);
+    fastRest = rest;
+    advance(clocks);
 }
 
 bool WindermereMachine::setFastEngine(bool fast) {
