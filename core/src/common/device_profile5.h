@@ -84,7 +84,7 @@ struct DeviceFrontend5 {
 // The picker's groups, in the order it lists them. psion isn't listed until a Psion is offered.
 enum class DeviceGroup5 { none, palmOs5, palmClassic, sonyClie, tapwave, hp, alphaSmart, ibm, sharp, psion };
 inline constexpr DeviceGroup5 deviceGroups5[] = {DeviceGroup5::palmOs5, DeviceGroup5::palmClassic, DeviceGroup5::sonyClie,
-    DeviceGroup5::tapwave, DeviceGroup5::hp, DeviceGroup5::alphaSmart, DeviceGroup5::ibm, DeviceGroup5::sharp};
+    DeviceGroup5::tapwave, DeviceGroup5::hp, DeviceGroup5::alphaSmart, DeviceGroup5::ibm, DeviceGroup5::sharp, DeviceGroup5::psion};
 inline constexpr const char* deviceGroupName5(DeviceGroup5 group) {
     switch (group) {
         case DeviceGroup5::palmOs5: return "Palm OS 5";
@@ -422,12 +422,12 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
     // external modem and sound (the codec and the buzzer). The keyboard is its own (capabilities.keyboard); the
     // red light is the charge light.
     {deviceTypePsionRevo, "psion-revo", "Psion Revo", DeviceGroup5::psion, 199909,
-     DeviceCohort5::epoc, DeviceSupport5::staged, DeviceDetect5::epocRom, 0, 0,
+     DeviceCohort5::epoc, DeviceSupport5::experimentalDesktop, DeviceDetect5::epocRom, 0, 0,
      DeviceBoard5::windermereRevo, DeviceArt::revo,
      {false, true, true, false, false, true, false, true, false, false, true, true, false, false, false, 2},
      8u << 20, 0, 8u << 20, 8u << 20, DisplayMode::mode_480x160, 1u << 12, false,
      DeviceNorLayout5::any, 0, 0, false, 0, 0,
-     {false, "revo", 480, 160, 50, 0, "", "", -1, -1, -1, -1, false, false, false, "", "revo"},
+     {true, "revo", 480, 160, 50, 0, "", "power", -1, -1, -1, -1, false, false, false, "", "revo"},
      0, 0, 36864000},
     {deviceTypeInvalid, "hp-ipaq-h4350", "HP iPAQ h4350", DeviceGroup5::none, 0, DeviceCohort5::reserved, DeviceSupport5::reserved,
      DeviceDetect5::none, 0, 0, DeviceBoard5::none, DeviceArt::hpIpaqH4350, {},

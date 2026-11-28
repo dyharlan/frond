@@ -2385,7 +2385,7 @@ for line in s.makefile('rb'):
             emit menu->aboutToShow();
             QStringList top;
             for (auto* a : menu->actions()) top << a->text();
-            QCOMPARE(top, QStringList({"Detect from the NOR image", "Palm OS 5", "Palm classic", "Sony CLIÉ", "Tapwave", "HP", "AlphaSmart", "IBM"}));
+            QCOMPARE(top, QStringList({"Detect from the NOR image", "Palm OS 5", "Palm classic", "Sony CLIÉ", "Tapwave", "HP", "AlphaSmart", "IBM", "Psion"}));
             QStringList tapwave;
             QAction* zodiac1 = nullptr;
             for (auto* a : menu->actions())

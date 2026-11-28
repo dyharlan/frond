@@ -8,7 +8,8 @@
     "HP",
     "AlphaSmart",
     "IBM",
-    "Sharp"
+    "Sharp",
+    "Psion"
   ],
   "profiles": [
     {
@@ -2957,7 +2958,7 @@
       "group": "Psion",
       "released": 199909,
       "cohort": "epoc-rom",
-      "status": "staged",
+      "status": "experimental-desktop",
       "nor_bytes": 8388608,
       "raw_nand_bytes": 0,
       "ram_min_bytes": 8388608,
@@ -2988,7 +2989,7 @@
       "sd_max_bytes": 0,
       "ms_sizes_mb": [],
       "ms_pro_max_mb": 0,
-      "available": false,
+      "available": true,
       "setup": "revo",
       "launcher": "revo",
       "width": 480,
@@ -2996,7 +2997,7 @@
       "silkscreen_height": 50,
       "strip_height": 0,
       "app_names": "",
-      "buttons": "",
+      "buttons": "power",
       "memory_stick_supported": false,
       "hold_present": false,
       "hold_supported": false,

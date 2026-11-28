@@ -59,7 +59,8 @@ int main() {
         assert(deviceProfileSupportsDesktop5(p.deviceType) ==
                (p.deviceType == deviceTypeTX || p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeZire72 ||
                 p.deviceType == deviceTypeTG50 || deviceTypeIsZodiac5(p.deviceType) || p.board == DeviceBoard5::ez328 ||
-                p.deviceType == deviceTypeFrankenE2 || p.board == DeviceBoard5::vz328 || p.deviceType == deviceTypeRx1950));
+                p.deviceType == deviceTypeFrankenE2 || p.board == DeviceBoard5::vz328 || p.deviceType == deviceTypeRx1950 ||
+                p.deviceType == deviceTypePsionRevo));
         assert((p.deviceType == deviceTypeZire72) == (p.board == DeviceBoard5::pxa270Zire72));
         assert(deviceConfigurationGetNandSize(p.deviceType) == p.nandSize);
         assert(deviceConfigurationDefaultDisplayMode(p.deviceType) == p.defaultDisplay);
@@ -122,7 +123,7 @@ int main() {
         nor.resize(at + 12);
         assert(!inspect().profile && !inspect().hasHeader);
     }
-    assert(desktopCount == 27 && names.size() == 32 && types.size() == 30);
+    assert(desktopCount == 28 && names.size() == 32 && types.size() == 30);
     assert(std::string(deviceName5(deviceTypeTX)) == "palm-tx" && std::string(deviceName5(deviceTypeE2)) == "palm-e2");
     assert(deviceProfileNamed5("palm-tx")->capabilities.serial && deviceProfileNamed5("palm-e2")->capabilities.serial);
     // Unknown names are refused, including numbers, old ids, case and prefixes.
@@ -590,21 +591,23 @@ static void originalHz() {
     assert(deviceProfileOriginalHz5(deviceTypeInvalid) == 100000000 && deviceProfileOriginalHz5(deviceTypeIIIx) == 100000000);
 }
 
-// Psion Revo: the Windermere board, run by frond from its ROM image (told by its EPOC header) but not offered
-// yet, and not a Palm OS runner device.
+// Psion Revo: the Windermere board, run by frond from its ROM image (told by its EPOC header) and offered in
+// both apps' device lists, but not a Palm OS runner device.
 static void psionRevo() {
     const auto* p = deviceProfileNamed5("psion-revo");
     assert(p && p->deviceType == deviceTypePsionRevo && deviceProfile5(deviceTypePsionRevo) == p);
     assert(p->board == DeviceBoard5::windermereRevo && p->detect == DeviceDetect5::epocRom && p->art == DeviceArt::revo);
-    assert(p->cohort == DeviceCohort5::epoc && p->support == DeviceSupport5::staged && p->group == DeviceGroup5::psion);
-    assert(!p->frontend.available && !deviceProfileSupportsDesktop5(p->deviceType));
+    assert(p->cohort == DeviceCohort5::epoc && p->support == DeviceSupport5::experimentalDesktop && p->group == DeviceGroup5::psion);
+    assert(p->frontend.available && deviceProfileSupportsDesktop5(p->deviceType));
     assert(!deviceProfileRunnerEligible5(p->deviceType) && !deviceProfileRuns68k5(p->deviceType));
     assert(deviceProfileOs5(*p) == DeviceOs5::epoc && std::string(deviceGroupName5(p->group)) == "Psion");
-    assert(std::find(std::begin(deviceGroups5), std::end(deviceGroups5), DeviceGroup5::psion) == std::end(deviceGroups5));
+    assert(std::find(std::begin(deviceGroups5), std::end(deviceGroups5), DeviceGroup5::psion) != std::end(deviceGroups5));
     assert(p->norSize == (8u << 20) && p->nandSize == 0 && p->minRam == (8u << 20) && p->maxRam == (8u << 20));
     assert(p->capabilities.infrared && p->capabilities.irPhone && p->capabilities.serial && p->capabilities.modem &&
            p->capabilities.sound && !p->capabilities.microphone && !p->capabilities.fastAudio && !p->capabilities.network);
     assert(!deviceProfileNetworkHotSync5(*p));
+    // Power is Esc (On); listed so the host's Power key and the Android bar's reach it.
+    assert(std::string(p->frontend.buttons) == "power");
     const auto display = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
     assert(display.width == 480 && display.height == 160 && display.graffitiHeight == 50);
     assert(deviceConfigurationDisplayConfigForMode(DisplayMode::mode_480x160).graffitiHeight == 0);

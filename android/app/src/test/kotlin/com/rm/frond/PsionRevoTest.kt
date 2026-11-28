@@ -1,0 +1,202 @@
+package com.rm.frond
+
+import android.view.KeyEvent
+import com.rm.frond.RunningSheets.AudioRow
+import com.rm.frond.RunningSheets.ConnRow
+import com.rm.frond.RunningSheets.DisplayRow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.RandomAccessFile
+
+class PsionRevoTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val revo get() = Device.byId("psion-revo")!!
+    private fun key(code: Int, shift: Boolean = false, fn: Boolean = false) = PalmKeys.Key(code, shift, fn)
+
+    // The phone keys revoHostKey (native/BuiltInKeyboardMapping.h) puts on the Revo's matrix.
+    private val placed = (KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) + (KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9) + listOf(
+        KeyEvent.KEYCODE_APOSTROPHE, KeyEvent.KEYCODE_COMMA, KeyEvent.KEYCODE_PERIOD, KeyEvent.KEYCODE_SPACE,
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DEL,
+    )
+
+    @Test fun revoIsListedAsAnEpocDevice() {
+        val d = revo
+        assertTrue(d.epoc && d.listsPresentOnly && !d.palmOs && !d.runs68k)
+        assertEquals("Psion", d.group)
+        assertEquals(8L shl 20, d.norSize)
+        assertTrue(d.keyboard && d.infrared && d.irPhone && d.serialPort && d.modem && d.sound)
+        assertFalse(d.bluetooth || d.usb || d.cardSupported || d.network || d.microphone || d.hasNand)
+        assertTrue(DevicePicker.groups().any { (group, devices) -> group == "Psion" && d in devices })
+    }
+
+    @Test fun theRevoKeyboardIsNotThePalmInfraredKeyboard() {
+        val d = revo
+        assertFalse(d.infraredKeyboard)
+        assertTrue(Device.TX.infraredKeyboard)
+        val ids = RunningMenu.rows(d, RunningMenu.State()).map { it.id }
+        assertFalse(RunningMenu.Id.KEYBOARD in ids)
+        assertFalse(RunningMenu.Id.MICROPHONE in ids || RunningMenu.Id.NETWORK in ids || RunningMenu.Id.PC_LINK in ids)
+        assertTrue(RunningMenu.Id.HARD_RESET in ids && d.hardResetWorks)
+        // Beaming doesn't wait on a keyboard state the core never sends for the Revo.
+        assertTrue(RunningSheets.beamUsable(d, null))
+    }
+
+    @Test fun connectionsAreInfraredAndTheDockSerial() {
+        assertEquals(listOf(ConnRow.BEAM, ConnRow.SERIAL), RunningSheets.connectionRows(revo, NetRelay.Phase.OFF, false))
+        assertFalse(revo.usbNetwork)
+        val serial = InfraredChoice.serialChoices(InfraredChoice.OFF, emptyList(), revo.modem, ppp = revo.runs68k,
+            keyboard = revo.serialKeyboard).map { it.first }
+        assertEquals(listOf(InfraredChoice.OFF, InfraredChoice.MODEM), serial)
+        val ir = InfraredChoice.infraredChoices(InfraredChoice.OFF, emptyList(), revo.irPhone,
+            sync = InfraredChoice.offerIrSync(revo, MachineSettings())).map { it.first }
+        assertEquals(listOf(InfraredChoice.OFF, InfraredChoice.PHONE, InfraredChoice.PRINTER), ir)
+    }
+
+    @Test fun settingsAreTheArmDeviceOnes() {
+        val d = revo
+        assertEquals(Engine.FAST, d.defaultEngine)
+        assertTrue(d.coreDefaultsFast)
+        assertEquals(MachineRows(contrast = false, speed = true, engine = true, audioPreview = false), MachineRows.of(d))
+        assertEquals(listOf(AudioRow.SOUND), RunningSheets.audioRows(d))
+        assertFalse(d.lowLatencyAudio)
+        assertTrue(DisplayRow.SHOW_KEYBOARD in RunningSheets.displayRows(d) && DisplayRow.SPEED in RunningSheets.displayRows(d))
+        assertTrue("--hide-keyboard" in MachineSettings(showKeyboard = false).arguments(tg50Controls = d.keyboardChoice))
+        assertTrue("keyboard=off" in MachineSettings(showKeyboard = false).displayArgument(tg50Controls = d.keyboardChoice))
+        assertEquals("ROM image", d.firmwareLabel)
+    }
+
+    @Test fun lettersDigitsAndShiftedSymbolsFollowTheUkLegends() {
+        assertEquals(key(KeyEvent.KEYCODE_A), RevoKeys.forChar('a'))
+        assertEquals(key(KeyEvent.KEYCODE_Q, shift = true), RevoKeys.forChar('Q'))
+        assertEquals(key(KeyEvent.KEYCODE_0), RevoKeys.forChar('0'))
+        val shifted = mapOf('!' to KeyEvent.KEYCODE_1, '"' to KeyEvent.KEYCODE_2, '£' to KeyEvent.KEYCODE_3, '$' to KeyEvent.KEYCODE_4,
+            '%' to KeyEvent.KEYCODE_5, '^' to KeyEvent.KEYCODE_6, '&' to KeyEvent.KEYCODE_7, '*' to KeyEvent.KEYCODE_8,
+            '(' to KeyEvent.KEYCODE_9, ')' to KeyEvent.KEYCODE_0, '@' to KeyEvent.KEYCODE_APOSTROPHE,
+            '/' to KeyEvent.KEYCODE_COMMA, '?' to KeyEvent.KEYCODE_PERIOD)
+        for ((c, code) in shifted) assertEquals("$c", key(code, shift = true), RevoKeys.forChar(c))
+        val fn = mapOf('_' to KeyEvent.KEYCODE_1, '#' to KeyEvent.KEYCODE_2, '\\' to KeyEvent.KEYCODE_3, '~' to KeyEvent.KEYCODE_4,
+            '<' to KeyEvent.KEYCODE_5, '>' to KeyEvent.KEYCODE_6, '[' to KeyEvent.KEYCODE_7, ']' to KeyEvent.KEYCODE_8,
+            '{' to KeyEvent.KEYCODE_9, '}' to KeyEvent.KEYCODE_0, '€' to KeyEvent.KEYCODE_E, '×' to KeyEvent.KEYCODE_Y,
+            '÷' to KeyEvent.KEYCODE_U, '+' to KeyEvent.KEYCODE_I, '-' to KeyEvent.KEYCODE_O, '=' to KeyEvent.KEYCODE_P,
+            ';' to KeyEvent.KEYCODE_L, ':' to KeyEvent.KEYCODE_APOSTROPHE)
+        for ((c, code) in fn) assertEquals("$c", key(code, fn = true), RevoKeys.forChar(c))
+        assertNull(RevoKeys.forChar('|'))
+        assertNull(RevoKeys.forChar('`'))
+    }
+
+    @Test fun imeTextLandsOnlyOnKeysTheMatrixHas() {
+        val text = "Hello, World! \"£5\" a-b=c; x:y @home/3?\n\t{[<_>]} €×÷+~#\\%^&*()'’“”"
+        val keys = RevoKeys.forText(text)
+        assertEquals(text.length, keys.size)
+        for (k in keys) assertTrue("${k.code}", k.code in placed)
+        assertFalse(keys.any { it.shift && it.fn })
+        assertEquals(listOf(key(KeyEvent.KEYCODE_H, shift = true), key(KeyEvent.KEYCODE_I)), RevoKeys.forText("Hi"))
+        // The soft keyboard's edits backspace with the Revo's Del key.
+        assertEquals(key(KeyEvent.KEYCODE_DEL), RevoKeys.forChar('\b'))
+    }
+
+    @Test fun phoneKeysWithoutARevoKeyTypeTheirCharacter() {
+        assertEquals(key(KeyEvent.KEYCODE_O, fn = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_MINUS, 0, '-'.code))
+        assertEquals(key(KeyEvent.KEYCODE_COMMA, shift = true), RevoKeys.hardwareKey(KeyEvent.KEYCODE_SLASH, 0, '/'.code))
+        assertEquals(key(KeyEvent.KEYCODE_5), RevoKeys.hardwareKey(KeyEvent.KEYCODE_NUMPAD_5, 0, '5'.code))
+        // Held modifiers and keys the core maps itself are left to SDL.
+        assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_MINUS, KeyEvent.META_SHIFT_ON, '_'.code))
+        assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_MINUS, KeyEvent.META_CTRL_ON, '-'.code))
+        assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_A, 0, 'a'.code))
+        assertNull(RevoKeys.hardwareKey(KeyEvent.KEYCODE_2, 0, '2'.code))
+        for (code in placed) assertNull(RevoKeys.hardwareKey(code, 0, 'x'.code))
+    }
+
+    private fun le32(file: RandomAccessFile, at: Long, value: Long) {
+        file.seek(at)
+        file.write(byteArrayOf(value.toByte(), (value shr 8).toByte(), (value shr 16).toByte(), (value shr 24).toByte()))
+    }
+
+    private fun epocRom(size: Long, sizeWord: Long = size): File {
+        val f = tmp.newFile()
+        RandomAccessFile(f, "rw").use { file ->
+            file.setLength(size)
+            le32(file, 0, 0xea00003eL)
+            le32(file, 4, 0xea0003ccL)
+            le32(file, 0x8c, 0x50000000L)
+            le32(file, 0x90, sizeWord)
+        }
+        return f
+    }
+
+    @Test fun epocRomsAreDetectedAndKeptToTheRevo() {
+        val rom = epocRom(8L shl 20)
+        assertEquals(Firmware.EpocRom.REVO, Firmware.epocRom(rom))
+        assertEquals(revo, Firmware.detect(rom))
+        assertNull(Firmware.check(revo, rom, null))
+        assertEquals("This is a Psion Revo ROM. Choose Psion Revo.", Firmware.check(Device.TX, rom, null))
+        assertEquals("This is a Psion Revo ROM. Choose Psion Revo.", Firmware.check(Device.byId("palm-iiix")!!, rom, null))
+        assertEquals("The Psion Revo has no NAND. Leave the NAND image empty.", Firmware.check(revo, rom, tmp.newFile()))
+        val big = epocRom(16L shl 20)
+        assertEquals(Firmware.EpocRom.SIXTEEN, Firmware.epocRom(big))
+        assertNull(Firmware.detect(big))
+        assertEquals("This is a 16 MiB Psion ROM, which Frond doesn't run yet.", Firmware.check(revo, big, null))
+        for (bad in listOf(epocRom(8L shl 20, 16L shl 20), epocRom(4L shl 20), tmp.newFile().apply { writeBytes(ByteArray(8 shl 20)) })) {
+            assertEquals(Firmware.EpocRom.NONE, Firmware.epocRom(bad))
+            assertEquals("This file isn't a Psion Revo ROM.", Firmware.check(revo, bad, null))
+        }
+    }
+
+    private class Folder(val files: MutableMap<String, ByteArray> = sortedMapOf(), val folders: MutableMap<String, Folder> = sortedMapOf()) :
+        CardFiles.HostFolder {
+        override fun folder(name: String) = Folder().also { folders[name] = it }
+        override fun file(name: String): OutputStream = object : ByteArrayOutputStream() {
+            override fun close() { files[name] = toByteArray() }
+        }
+    }
+
+    private class Node(override val name: String, val bytes: ByteArray? = null, val kids: List<Node> = emptyList()) : FolderCard.Node {
+        override val isDirectory get() = bytes == null
+        override val size get() = bytes?.size?.toLong() ?: 0L
+        override fun children() = kids
+        override fun open(): InputStream = bytes!!.inputStream()
+    }
+
+    @Test fun backupFoldersCopyBothWays() {
+        val staged = tmp.newFolder("staged")
+        File(staged, "backup.txt").writeText("frond-psion-backup 1 C\n")
+        File(staged, "C/System").mkdirs()
+        File(staged, "C/System/System.ini").writeBytes(byteArrayOf(1, 2, 3))
+        File(staged, "C/Documents").mkdirs()
+        val out = Folder()
+        assertEquals(2, PsionFiles.copyOut(staged, out))
+        assertEquals("frond-psion-backup 1 C\n", String(out.files.getValue("backup.txt")))
+        assertTrue(out.folders.getValue("C").folders.getValue("Documents").files.isEmpty())
+        assertEquals(listOf<Byte>(1, 2, 3), out.folders.getValue("C").folders.getValue("System").files.getValue("System.ini").toList())
+
+        val picked = Node("Revo backup", kids = listOf(Node("backup.txt", "list".toByteArray()),
+            Node("C", kids = listOf(Node("System", kids = listOf(Node("System.ini", byteArrayOf(9))))))))
+        val back = tmp.newFolder("back")
+        PsionFiles.copyIn(picked, back)
+        assertEquals("list", File(back, "backup.txt").readText())
+        assertEquals(listOf<Byte>(9), File(back, "C/System/System.ini").readBytes().toList())
+
+        for (name in listOf("..", ".", "", "a/b")) {
+            val into = tmp.newFolder()
+            val failed = runCatching { PsionFiles.copyIn(Node("top", kids = listOf(Node(name, byteArrayOf(1)))), into) }
+            assertTrue(name, failed.isFailure)
+            assertTrue(into.list()!!.isEmpty())
+        }
+    }
+
+    @Test fun backupFolderNamesAreFileSafe() {
+        assertEquals("Psion Revo backup 20261128-101500", RunningSheets.psionBackupName("Psion Revo", "20261128-101500"))
+        assertEquals("a_b backup 1", RunningSheets.psionBackupName("a/b", "1"))
+        assertEquals("Psion backup 1", RunningSheets.psionBackupName(" ", "1"))
+    }
+}
