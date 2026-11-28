@@ -17,7 +17,9 @@
 // engine and the clock. The gauge measures each break's low time and reads everything against it: a low
 // under a third of a break is a 1, under three quarters a 0, longer a break. Its answers use the same unit:
 // each bit starts a break apart, low for a fifth (1) or three fifths (0) of it, the first 1.3 breaks after
-// the address's last bit started. ASSUMPTION "BQ2018 timing": relative timings that fit EKern's waits, not
+// the address's last bit started. The two absolute limits (the shortest first break, the longest low to time
+// one by) are at Original's clock; at Faster or Uncapped guest time runs that much slower against EKern's
+// loops, so they shrink by the same factor (setRate). ASSUMPTION "BQ2018 timing": relative timings that fit EKern's waits, not
 // the datasheet's microseconds.
 // ASSUMPTION "BQ2018 counters": the counts saturate at 0xffff; the clear register's bits 0-4 clear the
 // discharge, charge, self-discharge, discharge time and charge time counts. Only the three counts EPOC reads
@@ -28,9 +30,9 @@
 
 struct RevoGauge {
     static constexpr uint8_t ccrLow = 0x7c, dcrLow = 0x7e, scrLow = 0x7a, clr = 0x74;
-    // A low longer than this is too long to time a break by.
+    // A low longer than this is too long to time a break by, at Original's clock.
     static constexpr uint64_t maxPulseNs = 2000000;
-    // The shortest low taken as a first break.
+    // The shortest low taken as a first break, at Original's clock.
     static constexpr uint64_t minBreakNs = 150000;
 
     enum Phase : uint8_t { idle, address, data, respond };
@@ -46,6 +48,17 @@ struct RevoGauge {
     bool hostLow = false;
     uint8_t shift = 0, bits = 0, addr = 0, reply = 0;
     uint64_t lowSince = 0, breakNs = 0, lastFall = 0, replyAt = 0;
+    // The CPU's clock and the clock it runs at (Hz): the absolute limits scale by clockHz / runHz. Not
+    // saved; the machine sets it before each host() call.
+    uint64_t clockHz = 1, runHz = 1;
+    // Reads answered, for the probe. Not saved.
+    uint64_t replies = 0;
+
+    void setRate(uint64_t clock, uint64_t run) {
+        clockHz = clock ? clock : 1;
+        runHz = run ? run : 1;
+    }
+    uint64_t scaled(uint64_t ns) const { return uint64_t(__uint128_t(ns) * clockHz / runHz); }
 
     void clear() {
         std::memset(ram, 0, sizeof ram);
@@ -128,13 +141,13 @@ struct RevoGauge {
         const uint64_t width = now - lowSince;
         // A long low is a break too (the host holds the line low from reset until its first break ends), but
         // too long to measure one by: the last break's length stands, and with none yet the gauge waits for one.
-        if (width > maxPulseNs) {
+        if (width > scaled(maxPulseNs)) {
             phase = breakNs ? address : idle;
             shift = bits = 0;
             return;
         }
         if (phase == idle || phase == respond || width >= breakNs * 3 / 4) {
-            if (phase != idle || width >= minBreakNs) {
+            if (phase != idle || width >= scaled(minBreakNs)) {
                 breakNs = width;
                 phase = address;
                 shift = bits = 0;
@@ -152,6 +165,7 @@ struct RevoGauge {
                 phase = data;
             } else {
                 reply = read(addr);
+                ++replies;
                 replyAt = lastFall + breakNs * 13 / 10;
                 phase = respond;
             }

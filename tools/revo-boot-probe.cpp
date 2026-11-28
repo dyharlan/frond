@@ -601,8 +601,9 @@ int main(int argc, char** argv) {
     }
     {
         const RevoGauge& g = machine->gauge;
-        std::printf("gauge: discharge %u charge %u self %u, ram 6c %02x%02x%02x%02x 70 %02x%02x 72 %02x\n", g.dcr, g.ccr, g.scr,
-                    g.ram[0x6f], g.ram[0x6e], g.ram[0x6d], g.ram[0x6c], g.ram[0x71], g.ram[0x70], g.ram[0x72]);
+        std::printf("gauge: discharge %u charge %u self %u, ram 6c %02x%02x%02x%02x 70 %02x%02x 72 %02x, %" PRIu64 " reads answered\n",
+                    g.dcr, g.ccr, g.scr, g.ram[0x6f], g.ram[0x6e], g.ram[0x6d], g.ram[0x6c], g.ram[0x71], g.ram[0x70],
+                    g.ram[0x72], g.replies);
     }
     for (const uint32_t va : peeks) {
         uint32_t word = 0;

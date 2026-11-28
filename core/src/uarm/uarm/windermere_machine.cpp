@@ -208,7 +208,8 @@ void WindermereMachine::setPower(const revoPower::Inputs& in) {
     gauge.setCharge(in.gaugeCounts, revoPower::chargeEfficiency);
 }
 
-// The inputs on the blocks; with rise, a battery low line that is up raises its FIQ.
+// The inputs on the blocks; with rise, a battery low line that is up raises its FIQ. The line is a level: it
+// stays up while the setting is 0 off mains, so a reset or a state load (rise set) latches it again.
 void WindermereMachine::applyPower(bool rise) {
     soc.ssp.channel[revoPower::batteryChannel] = powerIn.battery;
     soc.ssp.channel[revoPower::referenceChannel] = powerIn.reference;
@@ -233,7 +234,7 @@ void WindermereMachine::boot(bool cold) {
     }
     for (unsigned p = 0; p < WinGpio::count; ++p) soc.gpio.input[p] = options.pinLevels[p];
     for (unsigned c = 0; c < 8; ++c) soc.ssp.channel[c] = options.adc[c];
-    applyPower(false);
+    applyPower(true);
     eeprom.resetPins();
     pins();
     cpuReset(cpuCore, 0);
@@ -477,6 +478,7 @@ bool WindermereMachine::mmio(uint32_t offset, unsigned size, bool write, uint32_
 // and the gauge on PD7, which the host pulls low where it drives the pin with a 0.
 void WindermereMachine::pins() {
     revoEepromPins(soc, eeprom);
+    gauge.setRate(soc.cpuHz(), runHz());
     gauge.host(soc.gpio.output(WinGpio::d, 7) && !(soc.gpio.data[WinGpio::d] & 0x80), elapsedNs);
 }
 
@@ -995,7 +997,7 @@ bool WindermereMachine::loadState(const uint8_t* data, size_t size, std::string&
     halt = f.flags[2];
     standby = f.flags[3];
     pen = f.flags[4];
-    applyPower(false);
+    applyPower(true);
     std::memcpy(matrix, f.matrix, sizeof matrix);
     touchRaw[0] = f.touch[0];
     touchRaw[1] = f.touch[1];

@@ -106,8 +106,9 @@ class WindermereMachine {
     void setPen(bool down, int x = 0, int y = 0);
     bool penDown() const { return pen; }
     // The battery and mains inputs (revo_power.h): the battery and reference channels, PWRSR's mains bit, PB7
-    // (charger running), the battery low FIQ on the line's rise, and the gauge's charge. They stay through
-    // resets; a state load keeps the ones set here, so the caller sets them again after one to move the gauge.
+    // (charger running), the battery low FIQ on the line's rise and again after a reset or state load while
+    // it's up, and the gauge's charge. They stay through resets; a state load keeps the ones set here, so the
+    // caller sets them again after one to move the gauge.
     void setPower(const revoPower::Inputs& in);
     const revoPower::Inputs& power() const { return powerIn; }
     // Screen contrast, 0 to 31: the guest's setting plus the user's offset, clamped.

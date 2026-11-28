@@ -4,6 +4,7 @@
 // and mains inputs, and the BQ2018 gauge over HDQ on PD7. The
 // ROM is a few hand-made instructions; registers are reached through soc.access as the guest would.
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -477,6 +478,25 @@ void testPower() {
     wr(*m, 0x410, 0);
     m->setPower(revoPower::inputs(b));
     assert(!(m->soc.intc.raw & (1u << winIrq::batteryLow)));
+    // The line stays up at level 0: a reset or a state load latches it again.
+    m->softReset();
+    assert(m->soc.intc.raw & (1u << winIrq::batteryLow));
+    wr(*m, 0x410, 0);
+    m->hardReset(0);
+    assert(m->soc.intc.raw & (1u << winIrq::batteryLow));
+    wr(*m, 0x410, 0);
+    {
+        std::vector<uint8_t> low;
+        std::string why;
+        assert(m->saveState(low, why));
+        auto other = make();
+        other->setPower(revoPower::inputs(b));
+        assert(other->loadState(low.data(), low.size(), why));
+        assert(other->soc.intc.raw & (1u << winIrq::batteryLow));
+        auto full = make();
+        assert(full->loadState(low.data(), low.size(), why));
+        assert(!(full->soc.intc.raw & (1u << winIrq::batteryLow)));
+    }
     m->setPower(revoPower::inputs(BatteryPower{}));
     wr(*m, 0x41c, 0);
     assert(rd(*m, 0x400) & 0x80);
@@ -538,8 +558,14 @@ void testGauge() {
     auto m = make();
     wr(*m, 0x404, 4);  // 36.864 MHz
     wr(*m, 0xe1c, 0x00, 1);
+    // EKern's delays are instruction loops, so at Faster and Uncapped they take that much less guest time:
+    // Original, 2x, then Uncapped at 500 MHz and 4 GHz, switched on the same machine.
+    struct Rate { uint64_t num, den, hz; };
+    for (const Rate& r : {Rate{1, 1, 0}, Rate{2, 1, 0}, Rate{1, 1, 500000000}, Rate{1, 1, 4000000000ull}})
     for (uint64_t unit : {1000u, 2100u}) {
-        Hdq h{*m, unit};
+        if (r.hz) m->setClockRate(r.hz);
+        else m->setClockMultiplier(r.num, r.den);
+        Hdq h{*m, std::max<uint64_t>(1, unit * m->soc.cpuHz() / m->runHz())};
         h.line(true);
         h.wait(3000000);  // the line idles high
         h.write(0x72, 0xaa);
@@ -558,6 +584,7 @@ void testGauge() {
         h.write(0x72, 0);
         assert(m->gauge.ram[0x72] == 0);
     }
+    m->setClockMultiplier(1, 1);
     // Counts: the first setting is where the battery is; a fall adds to the discharge count, a rise to the
     // charge count over the charge efficiency.
     BatteryPower b;
