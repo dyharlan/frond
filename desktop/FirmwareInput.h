@@ -213,9 +213,32 @@ inline Header norHeader(QFile& nor) {
     return Header::other;
 }
 
+// An EPOC ROM image's kind from its header (deviceProfileEpocRom5); only 8 and 16 MiB files are read.
+inline DeviceEpocRom5 epocRom(QFile& rom) {
+    const qint64 size = rom.size();
+    if (size != (8 << 20) && size != (16 << 20)) return DeviceEpocRom5::none;
+    // The check reads the first 0x94 bytes only.
+    if (!rom.seek(0)) return DeviceEpocRom5::none;
+    const QByteArray header = rom.read(0x94);
+    return header.size() == 0x94 ? deviceProfileEpocRom5(reinterpret_cast<const uint8_t*>(header.constData()), size_t(size))
+                                 : DeviceEpocRom5::none;
+}
+
+// A Psion's ROM image: the Revo and Revo Plus take the 8 MiB images, the 618c the 16 MiB ones.
+inline QString validateEpocRom(Device device, DeviceEpocRom5 rom, const QString& nandPath) {
+    const auto name = deviceName(device);
+    if (rom == DeviceEpocRom5::none) return QStringLiteral("This file isn't a %1 ROM image.").arg(name);
+    if (!deviceProfileTakesEpocRom5(int(device), rom))
+        return rom == DeviceEpocRom5::revo618c ? QStringLiteral("This is a Psion Revo 618c ROM image. Choose Psion Revo 618c.")
+                                               : QStringLiteral("This is a Psion Revo ROM image. Choose Psion Revo or Psion Revo Plus.");
+    if (!nandPath.isEmpty()) return QStringLiteral("The %1 has no NAND. Leave the NAND image empty.").arg(name);
+    return {};
+}
+
 inline Device detectDevice(const QString& norPath) {
     QFile nor(norPath);
     if (!QFileInfo(norPath).isFile() || !nor.open(QIODevice::ReadOnly)) return Device::automatic;
+    if (const auto epoc = deviceProfileEpocDevice5(epocRom(nor)); epoc != deviceTypeInvalid) return static_cast<Device>(epoc);
     const auto info = inspectNor(nor);
     if (info.profile && info.profile->frontend.available) return static_cast<Device>(info.profile->deviceType);
     const auto rom68k = inspectRom68k(nor);
@@ -274,6 +297,11 @@ inline QString validateFiles(Device chosen, const QString& norPicked, const QStr
     }
     if (runs68k(device)) {
         const auto error = validateRom68k(device, nor, nandPath);
+        if (error.isEmpty() && resolved) *resolved = device;
+        return error;
+    }
+    if (const auto epoc = epocRom(nor); isPsion(device) || epoc != DeviceEpocRom5::none) {
+        const auto error = validateEpocRom(device, epoc, nandPath);
         if (error.isEmpty() && resolved) *resolved = device;
         return error;
     }

@@ -3382,6 +3382,8 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
     }
     if (startDevice == frondFirmware::deviceFromId("sony-clie-tg50") && !runningPreferences.showKeyboard)
         arguments << "--hide-keyboard";
+    if (startDevice == frondFirmware::deviceFromId("psion-revo-plus"))
+        arguments << "--psion-model" << (runningPreferences.mako ? "mako" : "revo-plus");
     if (frondSessions::jogControlsShown(frondFirmware::profile(startDevice).frontend))
         arguments << "--jog-controls" << frondSessions::jogControlsName(runningPreferences.jogControls);
     if (frondSessions::jogLandscapeShown(frondFirmware::profile(startDevice).frontend))

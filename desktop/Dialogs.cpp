@@ -401,6 +401,18 @@ QString midiPortKey(const QString& name) {
 MachineSettings::MachineSettings(const frondSessions::Preferences& prefs, bool automaticScale, QWidget* parent)
     : QWidget(parent), automaticScale(automaticScale), originalPreferences(prefs), controllerPrefs(prefs) {
     auto* layout = new QVBoxLayout(this);
+    psionModelLabel = new QLabel(tr("Model"), this);
+    psionModel = new QComboBox(this);
+    psionModel->setObjectName("psionModel");
+    psionModel->addItem(tr("Revo Plus"), QStringLiteral("revo-plus"));
+    psionModel->addItem(tr("Diamond Mako"), QStringLiteral("mako"));
+    psionModel->setCurrentIndex(prefs.mako ? 1 : 0);
+    psionModel->setToolTip(tr("A running Revo takes the new model's locale at its next reset."));
+    psionModelLabel->setBuddy(psionModel);
+    auto* modelRow = new QHBoxLayout;
+    modelRow->addWidget(psionModelLabel);
+    modelRow->addWidget(psionModel, 1);
+    layout->addLayout(modelRow);
     auto* display = new QGroupBox(tr("Display"), this);
     auto* displayLayout = new QVBoxLayout(display);
     scaleLabel = new QLabel(display);
@@ -758,6 +770,7 @@ frondSessions::Preferences MachineSettings::values() const {
         prefs.midiOutPort = midiPort->currentData().toString();
     }
     prefs.showKeyboard = showKeyboard->isChecked();
+    if (device == frondFirmware::deviceFromId("psion-revo-plus")) prefs.mako = psionModel->currentData() == "mako";
     prefs.jogControls = frondSessions::JogControls(jogControls->currentData().toInt());
     prefs.jogLandscape = frondSessions::JogLandscape(jogLandscape->currentData().toInt());
     prefs.fastEngine = engine->currentData().toBool();
@@ -852,6 +865,9 @@ void MachineSettings::setDevice(Device device) {
     const bool tg50 = device == frondFirmware::deviceFromId("sony-clie-tg50");
     const auto& frontend = frondFirmware::profile(device).frontend;
     showKeyboard->setVisible(tg50);
+    const bool revoPlus = device == frondFirmware::deviceFromId("psion-revo-plus");
+    psionModelLabel->setVisible(revoPlus);
+    psionModel->setVisible(revoPlus);
     jogControlsLabel->setVisible(frondSessions::jogControlsShown(frontend));
     jogControls->setVisible(frondSessions::jogControlsShown(frontend));
     jogLandscapeLabel->setVisible(frondSessions::jogLandscapeShown(frontend));
