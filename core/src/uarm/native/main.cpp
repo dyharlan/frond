@@ -1297,6 +1297,10 @@ namespace {
         DeviceControlView controlView = deviceType == deviceTypeTG50
             ? deviceControlView(display.keyboard, display.jog) : DeviceControlView{};
         if (spitz) controlView.zaurus = spitzSwivelled ? ZaurusStyle::view : ZaurusStyle::clamshell;
+        if (revo) {
+            controlView.revo = RevoVariant::revo;
+            controlView.keyboard = display.keyboard;
+        }
         controlView.gamepad = display.gamepad;
         display.buttons = !options.hideButtons;
         controlView.bare = !display.buttons;
@@ -2287,6 +2291,7 @@ namespace {
                         controlView.gamepad = display.gamepad;
                         controlView.jogLandscape = display.jogLandscape;
                     }
+                    if (revo) controlView.keyboard = display.keyboard;
                     controlView.bare = !display.buttons;
                     arrangeForRotation(shownRotation);
                     const bool wasFitted = fitted;

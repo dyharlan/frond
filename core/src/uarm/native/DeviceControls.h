@@ -96,6 +96,8 @@ inline bool parseJogLandscape(const std::string& value, JogLandscape& placement)
 }
 // Which hideable parts of a strip are shown.
 enum class ZaurusStyle { clamshell, view };
+// The Psion Revo family's bodies (DeviceControls' Revo art).
+enum class RevoVariant { revo, revoPlus, mako, psion618c };
 
 struct DeviceControlView {
     bool keyboard{true};
@@ -112,6 +114,8 @@ struct DeviceControlView {
     // The TG50 keeps its keyboard, so it ignores this.
     bool bare{false};
     std::optional<ZaurusStyle> zaurus;
+    // The Revo's lid and keyboard art around the LCD; keyboard shows or hides the keyboard half.
+    std::optional<RevoVariant> revo;
 };
 // Where the CLIE jog controls go: hidden, left of the LCD, or left of the keyboard. keyboard is
 // the saved name; on a CLIE without a keyboard it puts them beside the silkscreen and buttons.
@@ -1235,7 +1239,6 @@ inline DanaLayout danaLayout(int viewWidth, int viewHeight, bool keyboard) {
 // light. Keys have no KeyId; they carry the Windermere keyboard matrix (KSCAN column, port A row
 // bit). Silkscreen icons have row and column -1: taps on them reach the guest as pen input at
 // digitiser coordinates (revoPenPoint), and EPOC turns them into its own keys.
-enum class RevoVariant { revo, revoPlus, mako, psion618c };
 // Key legends: UK on the Revo and Revo Plus, US on the Mako and the 618c.
 enum class RevoLegends { uk, us };
 enum class RevoPart { keyboard, silkscreen };
@@ -1353,6 +1356,26 @@ inline bool revoPenPoint(const RevoLayout& layout, int x, int y, int& penX, int&
 // in the dock.
 void drawRevoControls(SDL_Renderer* renderer, const RevoLayout& layout, RevoVariant variant,
                       const RevoKeysHeld& held, bool chargeLight);
+// The window at a scale: one lid unit is one LCD pixel, so the LCD is 480x160 times scale.
+inline SDL_Point revoDeviceSize(bool keyboard) {
+    return {revoBodyWidth, revoLidHeight + (keyboard ? revoKeyboardHeight : 0)};
+}
+inline RevoLayout revoDeviceLayout(bool keyboard, float scale = 1) {
+    const auto size = revoDeviceSize(keyboard);
+    return revoLayout(int(std::lround(size.x * scale)), int(std::lround(size.y * scale)), keyboard);
+}
+// A keyboard key's matrix KeyId (revoKey), keyInvalid for a silkscreen icon.
+inline KeyId revoArtKey(const RevoKeyArt& key) {
+    return key.row >= 0 && key.column >= 0 ? revoKey(key.column, key.row) : keyInvalid;
+}
+// A window point on the touch panel in the guest's pen coordinates (LCD pixels, past the LCD for the
+// icon bar), false off the panel.
+inline bool revoGuestPen(const RevoLayout& layout, int x, int y, int& penX, int& penY) {
+    if (!revoPenPoint(layout, x, y, penX, penY)) return false;
+    penX -= revoLcdX;
+    penY -= revoLcdY;
+    return true;
+}
 
 
 // Sharp Zaurus SL-C3000 art. Clamshell: the 640x480 LCD with the bezel's hard icon strip on its
@@ -1460,6 +1483,7 @@ inline SDL_Point deviceControlSize(const DeviceControlProfile& controls, int scr
             ? SDL_Point{layout.keyboard.w, layout.keyboard.y + layout.keyboard.h}
             : SDL_Point{layout.screen.x + layout.screen.w, layout.side.h};
     }
+    if (view.revo && !view.bare) return revoDeviceSize(view.keyboard);
     return {deviceControlsWidth(controls, screenWidth, view),
             screenHeight + deviceControlsHeight(controls, screenWidth, view)};
 }

@@ -3014,7 +3014,7 @@
       "microphone": false,
       "vibrate": false,
       "serial": true,
-      "keyboard": false,
+      "keyboard": true,
       "usb": false,
       "infrared": true,
       "bluetooth": false,

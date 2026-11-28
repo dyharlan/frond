@@ -17,6 +17,9 @@
 #include "DisplayChange.h"
 #include "WindowScale.h"
 #include "ZaurusSwivel.h"
+#include "BuiltInKeyboardMapping.h"
+#include <bitset>
+#include <string_view>
 #include "zodiac_input.h"
 #include "guest_orientation.h"
 #include "zodiac_panel.h"
@@ -39,6 +42,11 @@ class Guest : public SoC {
     bool attached=false;
     bool powerSupported=true;
     bool PowerButtonSupported() const override {return powerSupported;}
+    // The Revo's touch panel runs past its LCD, as SocRevo's.
+    bool PenPanel(int& left,int& top,int& right,int& bottom) const override {
+        if(device!=deviceTypePsionRevo)return false;
+        left=-46;top=-18;right=512;bottom=210;return true;
+    }
     void expect(std::initializer_list<std::pair<KeyId,bool>> expected) {
         assert(keyEventQueue->GetSize()==expected.size());
         for(auto [key,down]:expected) {auto e=keyEventQueue->Pop();assert(e.key==key && e.keyDown==down);}
@@ -3221,6 +3229,110 @@ static void barHidden() {
     key(SDLK_F1,true);input.HandleEvents();guest.expect({{keyIdHard1,true}});
     key(SDLK_F1,false);input.HandleEvents();guest.expect({{keyIdHard1,false}});
 }
+// Psion Revo: every keyboard key and silkscreen icon is hit at its own spot at 1x and 2x, keys send
+// their KSCAN matrix KeyId, and icon taps land on the digitiser where EPOC answers to that icon.
+static void revoControls() {
+    const auto& art=revoArt(RevoLegends::uk);
+    // EPOC's own icon areas in LCD pixels, from a tap sweep of the 1.06(390) ROM: x0, x1, y0, y1. The
+    // sweep started at y 0, so Menu runs to the digitiser's top edge and the bottom row to its bottom.
+    struct Area {const char* name;int x0,x1,y0,y1;};
+    const Area areas[]={{"icon-menu",-46,-5,-revoLcdY,33},{"icon-clipboard",-46,-5,34,69},{"icon-infrared",-46,-5,70,103},
+                        {"icon-zoom-in",-46,-5,104,138},{"icon-zoom-out",-46,-5,139,159},{"icon-system",-46,19,165,202},
+                        {"icon-contacts",21,78,165,202},{"icon-agenda",79,136,165,202},{"icon-email",137,194,165,202},
+                        {"icon-phone",195,252,165,202},{"icon-time",253,310,165,202},{"icon-calc",311,367,165,202},
+                        {"icon-jotter",368,424,165,202},{"icon-extras",425,481,165,202}};
+    std::bitset<128> seen;
+    int keys=0,icons=0;
+    for(size_t i=0;i<art.count;++i) {
+        const auto& k=art.keys[i];
+        const KeyId id=revoArtKey(k);
+        if(k.part==RevoPart::keyboard) {
+            assert(id==revoKey(k.column,k.row) && !seen[id-keyIdKeyboard]);
+            seen.set(id-keyIdKeyboard);++keys;
+        } else {
+            assert(id==keyInvalid);++icons;
+        }
+    }
+    assert(keys==53 && icons==14);
+    assert(revoArtKey(art.keys[revoKeyIndex(RevoLegends::uk,"esc")])==revoKey(2,6));
+    for(const float scale:{1.f,2.f}) {
+        const auto layout=revoDeviceLayout(true,scale);
+        assert(layout.body.w==int(std::lround(revoBodyWidth*scale)) && layout.screen.w==int(480*scale) && layout.screen.h==int(160*scale));
+        for(size_t i=0;i<art.count;++i) {
+            const auto& k=art.keys[i];
+            for(const auto r:{revoKeyRect(layout,k),revoKeyLowerRect(layout,k)}) {
+                if(r.w<=0)continue;
+                assert(revoKeyAt(layout,r.x+r.w/2,r.y+r.h/2)==int(i));
+                assert(revoKeyAt(layout,r.x+1,r.y+1)==int(i) && revoKeyAt(layout,r.x+r.w-2,r.y+r.h-2)==int(i));
+            }
+            if(k.part!=RevoPart::silkscreen)continue;
+            const Area* area=nullptr;
+            for(const auto& a:areas) if(std::string_view(a.name)==k.name)area=&a;
+            assert(area);
+            const auto r=revoKeyRect(layout,k);
+            // The middle and the corners of the art fall inside EPOC's area (clamped to the digitiser).
+            for(const auto [x,y]:{std::pair{r.x+r.w/2,r.y+r.h/2},std::pair{r.x+1,r.y+1},std::pair{r.x+r.w-2,r.y+r.h-2}}) {
+                int px,py;
+                assert(revoGuestPen(layout,x,y,px,py));
+                assert(px>=area->x0-1 && px<=area->x1+1 && py>=area->y0-1 && py<=std::max(area->y1+1,revoDigitiserHeight-revoLcdY));
+            }
+        }
+        // The LCD's corners are its own pixels, and the keyboard is off the digitiser.
+        int px,py;
+        assert(revoGuestPen(layout,layout.screen.x,layout.screen.y,px,py) && px==0 && py==0);
+        assert(revoGuestPen(layout,layout.screen.x+layout.screen.w-1,layout.screen.y+layout.screen.h-1,px,py) && px==479 && py==159);
+        assert(revoKeyAt(layout,layout.screen.x+10,layout.screen.y+10)==-1);
+        assert(!revoGuestPen(layout,layout.keyboard.x+layout.keyboard.w/2,layout.keyboard.y+layout.keyboard.h/2,px,py));
+        // With the keyboard hidden only the lid is left.
+        const auto lid=revoDeviceLayout(false,scale);
+        assert(lid.keyboard.w==0 && lid.body.h==int(std::lround(revoLidHeight*scale)));
+        for(size_t i=0;i<art.count;++i) assert((revoKeyRect(lid,art.keys[i]).w>0)==(art.keys[i].part==RevoPart::silkscreen));
+    }
+    {DeviceControlView v;v.revo=RevoVariant::revo;assert(deviceControlSize(deviceControls(deviceTypePsionRevo,v),480,160,v).y==revoLidHeight+revoKeyboardHeight);v.keyboard=false;assert(deviceControlSize(deviceControls(deviceTypePsionRevo,v),480,160,v).y==revoLidHeight);}
+    // Through the event handler: a click on a key holds its matrix spot, one on an icon or the LCD moves the pen.
+    Guest guest(deviceTypePsionRevo);
+    DisplayConfiguration display{480,160,0,0};
+    guest.setDisplay(display);
+    DeviceControlView view;
+    view.revo=RevoVariant::revo;
+    SdlEventHandler input(&guest,1,display,Rotation::portrait_0,view);
+    input.SetDirectCapture(false);
+    const auto layout=revoDeviceLayout(true);
+    input.SetLayout({0,0,1,1},false);
+    auto click=[&](int x,int y,bool down) {
+        SDL_Event e{};e.type=down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+        e.button.button=SDL_BUTTON_LEFT;e.button.x=x;e.button.y=y;input.HandleEvent(e);
+    };
+    for(const char* name:{"q","esc","enter","fn","space"}) {
+        const auto& k=art.keys[revoKeyIndex(RevoLegends::uk,name)];
+        const auto r=revoKeyRect(layout,k);
+        click(r.x+r.w/2,r.y+r.h/2,true);
+        click(r.x+r.w/2,r.y+r.h/2,false);
+        guest.expect({{revoArtKey(k),true},{revoArtKey(k),false}});
+        guest.noPen();
+    }
+    for(const auto& a:areas) {
+        const auto r=revoKeyRect(layout,art.keys[revoKeyIndex(RevoLegends::uk,a.name)]);
+        int px,py;
+        assert(revoGuestPen(layout,r.x+r.w/2,r.y+r.h/2,px,py));
+        click(r.x+r.w/2,r.y+r.h/2,true);
+        guest.pen(true,px,py);
+        click(r.x+r.w/2,r.y+r.h/2,false);
+        guest.pen(false);
+        guest.expect({});
+    }
+    click(layout.screen.x+100,layout.screen.y+50,true);
+    guest.pen(true,100,50);
+    click(layout.screen.x+100,layout.screen.y+50,false);
+    guest.pen(false);
+    // The host keyboard reaches the same matrix spots.
+    for(const auto [scan,name]:{std::pair{SDL_SCANCODE_A,"a"},std::pair{SDL_SCANCODE_ESCAPE,"esc"},std::pair{SDL_SCANCODE_RETURN,"enter"},
+                                std::pair{SDL_SCANCODE_LSHIFT,"lshift"},std::pair{SDL_SCANCODE_UP,"up"}}) {
+        const int index=revoKeyIndex(RevoLegends::uk,name);
+        if(index<0){std::fprintf(stderr,"no Revo key %s\n",name);assert(false);}
+        assert(revoHostKey(scan)==revoArtKey(art.keys[index]));
+    }
+}
 static void zaurusSwivelPanel() {
     Guest guest(deviceTypeSpitz);
     DisplayConfiguration display{480, 640, 0, 192};
@@ -3435,5 +3547,6 @@ int main(int argc,char** argv) {
     zodiacControls();
     clieGamepad();
     zodiacRightStick();
-    SDL_Quit();puts("PASS: TX, E2 and Zire 72 device buttons, holds/chords, focus/drag/rotation release, touch isolation, scales, pressed rendering and E2 and Zire 72 silkscreens; Zire 72, m515, IIIx, m125 and TG50 hit areas, the Palm III, IIIe, IIIxe, IIIc, V, Vx, m100, m105, m130, m500, c500, m505 and m520 art, pressed art and silkscreens; TG50 keyboard and side tab hiding; Zodiac arrangements, stick and keys; iPAQ 210, rx1950 and h4350 bars and h4350 keyboard hiding; T415 art, jog tab and silkscreen; TG50 game controller art");
+    revoControls();
+    SDL_Quit();puts("PASS: TX, E2 and Zire 72 device buttons, holds/chords, focus/drag/rotation release, touch isolation, scales, pressed rendering and E2 and Zire 72 silkscreens; Zire 72, m515, IIIx, m125 and TG50 hit areas, the Palm III, IIIe, IIIxe, IIIc, V, Vx, m100, m105, m130, m500, c500, m505 and m520 art, pressed art and silkscreens; TG50 keyboard and side tab hiding; Zodiac arrangements, stick and keys; iPAQ 210, rx1950 and h4350 bars and h4350 keyboard hiding; T415 art, jog tab and silkscreen; TG50 game controller art; Revo keys, icons, pen and host keys");
 }

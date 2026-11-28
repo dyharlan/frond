@@ -235,6 +235,8 @@ void SdlRenderer::Render(const uint32_t* frame, uint32_t firstDirtyLine, uint32_
 
     ClearWindow();
     DrawSilkscreen();
+    // The Revo's lid paints its LCD area too, so it goes under the frame.
+    if (controlView.revo && !controlView.bare) DrawRevo(buttons, controlsChanged, stick.lamp & AttentionState::red);
 
     if (frameTextureValid && lcdEnabled) {
         // The jog tab turned over the screen moves it down; that only comes with the upright frame.
@@ -243,6 +245,7 @@ void SdlRenderer::Render(const uint32_t* frame, uint32_t firstDirtyLine, uint32_
                          .y = screen.y,
                          .w = int(scale * displayConfiguration.width),
                          .h = int(scale * displayConfiguration.height)};
+        if (controlView.revo && !controlView.bare) dest = screen;
 
         if (controlView.zaurus && rotation != Rotation::portrait_0) {
             // The SDL software renderer scales the viewport offset again on a rotated copy.
@@ -358,6 +361,7 @@ SDL_Rect SdlRenderer::ScreenRect() const {
     const auto& controls = deviceControls(deviceType, controlView);
     if (controlView.zaurus && !controlView.bare)
         return zaurusDeviceLayout(landscape ? height : width, landscape ? width : height, *controlView.zaurus, scale).screen;
+    if (controlView.revo && !controlView.bare) return revoDeviceLayout(controlView.keyboard, scale).screen;
     return {int(scale * deviceScreenLeft(controls, controlView)), int(scale * deviceScreenTop(controls, controlView)),
             int(scale * (landscape ? height : width)), int(scale * (landscape ? width : height))};
 }
@@ -399,6 +403,43 @@ void SdlRenderer::DrawZaurus(DeviceKeyMask buttons, bool changed) {
     }
     if (controlsPainted) {
         const SDL_Rect dest{0, 0, int(scale * size.x), int(scale * size.y)};
+        SDL_RenderCopy(renderer, controlsTexture, nullptr, &dest);
+    }
+}
+
+void SdlRenderer::DrawRevo(DeviceKeyMask buttons, bool changed, bool chargeLight) {
+    const auto size = revoDeviceSize(controlView.keyboard);
+    if (!controlsTexture) {
+        controlsTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET,
+                                            int(std::lround(size.x * artworkScale)), int(std::lround(size.y * artworkScale)));
+        if (controlsTexture) SDL_SetTextureScaleMode(controlsTexture, SDL_ScaleModeLinear);
+    }
+    const auto paint = [&](float at) {
+        RevoKeysHeld held;
+        const auto& art = revoArt(revoDefaultLegends(*controlView.revo));
+        for (size_t i = 0; i < art.count; ++i) {
+            const KeyId key = revoArtKey(art.keys[i]);
+            held.Set(art.keys[i].name, key && (buttons & deviceKeyBit(key)));
+        }
+        drawRevoControls(renderer, revoDeviceLayout(controlView.keyboard, at), *controlView.revo, held, chargeLight);
+    };
+    if (!controlsTexture) {
+        paint(scale);
+        return;
+    }
+    if (!controlsPainted || changed) {
+        float sx, sy;
+        SDL_RenderGetScale(renderer, &sx, &sy);
+        if (SDL_SetRenderTarget(renderer, controlsTexture) == 0) {
+            SDL_RenderSetScale(renderer, 1, 1);
+            paint(artworkScale);
+            DrawOnDevice();
+            SDL_RenderSetScale(renderer, sx, sy);
+            controlsPainted = true;
+        }
+    }
+    if (controlsPainted) {
+        const SDL_Rect dest{0, 0, int(std::lround(scale * size.x)), int(std::lround(scale * size.y))};
         SDL_RenderCopy(renderer, controlsTexture, nullptr, &dest);
     }
 }
@@ -460,7 +501,7 @@ void SdlRenderer::DrawSidebar(const DeviceControlProfile& controls, int screenWi
 
 // Clear the visible panel on every draw, including power transitions.
 void SdlRenderer::ClearWindow() {
-    if (fit == WindowFit::none && !controlView.zaurus) {
+    if (fit == WindowFit::none && !controlView.zaurus && !controlView.revo) {
         const uint8_t panel = lcdEnabled ? 0xff : 0;
         SDL_SetRenderDrawColor(renderer, panel, panel, panel, 0xff);
         SDL_RenderClear(renderer);

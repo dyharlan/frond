@@ -419,11 +419,12 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
     // Psion Revo (EPOC Release 5): a Cirrus Logic Windermere (ARM710T) at 36.864 MHz, 8 MB of DRAM, 8 MB of ROM,
     // a 480x160 grey LCD with a touch panel that runs past it for the icon bar, and a keyboard. The core and
     // runner start it from the ROM image; infrared (beaming and the IR phone), the dock's serial port with an
-    // external modem and sound (the codec and the buzzer), but no frontend yet.
+    // external modem and sound (the codec and the buzzer). The keyboard is its own (capabilities.keyboard); the
+    // red light is the charge light.
     {deviceTypePsionRevo, "psion-revo", "Psion Revo", DeviceGroup5::psion, 199909,
      DeviceCohort5::epoc, DeviceSupport5::staged, DeviceDetect5::epocRom, 0, 0,
      DeviceBoard5::windermereRevo, DeviceArt::revo,
-     {false, false, true, false, false, true, false, true, false, false, true, true},
+     {false, true, true, false, false, true, false, true, false, false, true, true, false, false, false, 2},
      8u << 20, 0, 8u << 20, 8u << 20, DisplayMode::mode_480x160, 1u << 12, false,
      DeviceNorLayout5::any, 0, 0, false, 0, 0,
      {false, "revo", 480, 160, 50, 0, "", "", -1, -1, -1, -1, false, false, false, "", "revo"},
