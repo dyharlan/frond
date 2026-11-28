@@ -713,9 +713,11 @@ EpocContactSync::~EpocContactSync() {
 
 bool EpocContactSync::Commit(std::string& error) {
     if (!open) return true;
-    open = false;
+    // The action is marked done inside the transaction, so a failure rolls both back.
+    if (!profile.FinishPimAction(deviceKey, PimKind::contacts, action, error)) return false;
     if (!shared && !profile.CommitPimChange(error)) return false;
-    return profile.FinishPimAction(deviceKey, PimKind::contacts, action, error);
+    open = false;
+    return true;
 }
 
 bool EpocContactSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, std::string& error) {

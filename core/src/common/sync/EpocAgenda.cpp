@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <stdexcept>
 
@@ -658,6 +659,15 @@ bool EpocAgenda::Load(const Bytes& file, std::string& error) {
             for (auto& e : set.entries) ReadText(e, error);
             sets.push_back(std::move(set));
         }
+        // A text stream is the entry's own: one that's also a model, list or set stream, or another entry's,
+        // would be overwritten by a text change.
+        std::set<uint32_t> taken{store.Root(), idStream};
+        taken.insert(std::begin(model), std::end(model));
+        taken.insert(lists.begin(), lists.end());
+        taken.insert(setList.begin(), setList.end());
+        for (const auto& set : sets)
+            for (const auto& e : set.entries)
+                if (e.text.inStream && !taken.insert(e.text.stream).second) throw std::runtime_error("text streams");
     } catch (const std::exception& e) {
         error = std::string("The Agenda file has something Frond doesn't read (") + e.what() + "), so it's left as it is.";
         return false;
@@ -707,12 +717,40 @@ std::string EpocAgenda::ListName(uint32_t list) const {
     return it == listNames.end() ? std::string() : it->second;
 }
 
+// What doesn't change while an entry lives: to-do or not, and the creation date in its extension block.
+std::string EpocAgenda::Birth(const Entry& e) {
+    std::string birth = e.type == todo ? "t" : "c";
+    if (e.extension.size() >= 18) birth += std::to_string(e.extension[16] | e.extension[17] << 8);
+    return birth;
+}
+
+std::string EpocAgenda::BirthOf(uint32_t uid) const {
+    for (const auto& set : sets)
+        for (const auto& e : set.entries)
+            if (e.uid == uid) return Birth(e);
+    return {};
+}
+
 std::string EpocAgenda::Hash(const Entry& e) const {
     Bytes b;
     WriteEntry(b, e);
     Append(b, e.extension);
     if (e.text.inStream) Append(b, store.Stream(e.text.stream));
-    return Sha256Hex(b.data(), b.size());
+    return Birth(e) + ":" + Sha256Hex(b.data(), b.size());
+}
+
+unsigned EpocAgenda::Unmapped() const {
+    unsigned n = 0;
+    PimRecord r;
+    for (const auto& set : sets)
+        for (const auto& e : set.entries) n += !Map(e, r);
+    return n;
+}
+
+std::set<std::string> EpocAgenda::ListNames() const {
+    std::set<std::string> names;
+    for (const auto& [list, name] : listNames) names.insert(name);
+    return names;
 }
 
 namespace {
@@ -720,6 +758,12 @@ namespace {
 bool MappedAlarm(const EpocAgenda::Entry& e, int& advance, int& unit) {
     const bool timed = e.type == appointment && !(e.flags & dayNote);
     return timed && AlarmStored(e) && e.alarm >= 1440 && PalmAlarm(e.alarm - 1440, advance, unit);
+}
+
+// A profile alarm the Psion holds as it is: 0-99 minutes, hours or days.
+bool StoredAlarm(const PimRecord& r) {
+    const int advance = Number(r, "alarmAdvance", -1), unit = Number(r, "alarmUnit", -1);
+    return advance >= 0 && advance <= 99 && unit >= 0 && unit <= 2;
 }
 
 bool MapRepeat(const EpocAgenda::Entry& e, PimRecord& r) {
@@ -777,7 +821,9 @@ bool BuildRepeat(const PimRecord& r, uint16_t date, const EpocAgenda::Repeat* ol
     out = EpocAgenda::Repeat{};
     const int type = Number(r, "repeatType", 0);
     out.start = date;
-    out.interval = uint16_t(std::clamp(Number(r, "repeatInterval", 1), 1, 99));
+    const int interval = Number(r, "repeatInterval", 1);
+    if (interval > 99) return false;
+    out.interval = uint16_t(std::max(interval, 1));
     const std::string until = Field(r, "repeatUntil");
     if (until.empty()) {
         out.until = forever, out.ended = 0, out.forever = 1;
@@ -977,7 +1023,7 @@ bool EpocAgenda::SetText(Entry& e, const std::string& title, const std::string* 
     return true;
 }
 
-bool EpocAgenda::ApplyCalendar(const PimRecord& r, const Entry& before, Entry& e) const {
+bool EpocAgenda::ApplyCalendar(const PimRecord& r, const Entry& before, Entry& e, PutNote& note) const {
     uint16_t date;
     if (!ParseDate(Field(r, "date"), date)) return false;
     const std::string start = Field(r, "startTime"), end = Field(r, "endTime");
@@ -989,9 +1035,12 @@ bool EpocAgenda::ApplyCalendar(const PimRecord& r, const Entry& before, Entry& e
     }
     const bool repeat = r.fields.count("repeatType") && Number(r, "repeatType", 0) != 0;
     Repeat rule;
-    if (repeat && !BuildRepeat(r, date, (e.flags & repeats) ? &e.repeat : nullptr, rule)) return false;
+    if (repeat && !BuildRepeat(r, date, (e.flags & repeats) ? &e.repeat : nullptr, rule)) {
+        if (Number(r, "repeatInterval", 1) > 99) note = PutNote::longRepeat;
+        return false;
+    }
     // Events and anniversaries that no longer fit become appointments, keeping their text.
-    const bool fits = e.type == appointment || (e.type == event && !timed && !repeat) ||
+    const bool fits = e.type == appointment || (e.type == event && !timed) ||
                       (e.type == anniversary && !timed && repeat && rule.type == 5 && rule.interval == 1);
     if (!fits) {
         Entry made;
@@ -1027,10 +1076,13 @@ bool EpocAgenda::ApplyCalendar(const PimRecord& r, const Entry& before, Entry& e
     }
     int advance, unit;
     const bool hadAlarm = MappedAlarm(before, advance, unit);
-    if (timed && e.type == appointment && r.fields.count("alarmAdvance")) {
+    // Only an alarm that reads back the same is written; another stays in the profile (see ApplyMapped).
+    const bool wantsAlarm = r.fields.count("alarmAdvance") != 0;
+    const bool holdsAlarm = wantsAlarm && timed && e.type == appointment && StoredAlarm(r);
+    if (wantsAlarm && !holdsAlarm) note = PutNote::alarmKept;
+    if (holdsAlarm) {
         static const uint32_t scale[] = {1, 60, 1440};
-        const int u = std::clamp(Number(r, "alarmUnit", 0), 0, 2);
-        const uint32_t minutes = uint32_t(std::clamp(Number(r, "alarmAdvance", 0), 0, 255)) * scale[u];
+        const uint32_t minutes = uint32_t(Number(r, "alarmAdvance", 0)) * scale[Number(r, "alarmUnit", 0)];
         if (!(e.flags & alarmed) || e.sound.empty()) e.sound = Desc("Chimes");
         e.flags |= alarmed;
         e.alarm = 1440 + minutes;
@@ -1092,8 +1144,13 @@ bool EpocAgenda::Put(uint32_t uid, const PimRecord& record, uint32_t& newUid, st
         e.flags = hasExtension | textInEntry;
     }
     const Entry before = e;
-    const bool ok = record.kind == PimKind::tasks ? ApplyTask(record, e, today) : ApplyCalendar(record, before, e);
-    if (!ok) return true;
+    PutNote left = PutNote::none;
+    const bool ok = record.kind == PimKind::tasks ? ApplyTask(record, e, today) : ApplyCalendar(record, before, e, left);
+    if (!ok) {
+        ++(left == PutNote::longRepeat ? notes.longRepeats : notes.notStored);
+        return true;
+    }
+    if (left == PutNote::alarmKept) ++notes.alarmsKept;
     auto note = record.fields.find("note");
     const std::string* noteText = note != record.fields.end() && !note->second.empty() ? &note->second : nullptr;
     Bytes was, now;
@@ -1193,18 +1250,26 @@ Bytes EpocAgenda::MakeEmpty() {
     return EpocStore::Create(fileUid2, agendaUid3, 20, list);
 }
 
-void EpocAgenda::ApplyMapped(const PimRecord& from, PimRecord& to) {
+void EpocAgenda::ApplyMapped(const PimRecord& from, PimRecord& to, const std::set<std::string>* lists) {
     static const char* const calendarKeys[] = {"date", "startTime", "endTime", "alarmAdvance", "alarmUnit",
                                                "repeatType", "repeatUntil", "repeatInterval", "repeatOn",
                                                "repeatWeekStart", "exceptions", "summary", "note"};
     static const char* const taskKeys[] = {"dueDate", "priority", "complete", "summary", "note"};
+    std::map<std::string, std::string> alarm;
     if (from.kind == PimKind::tasks) {
         for (const auto* k : taskKeys) to.fields.erase(k);
-        to.category = from.category;
+        // A task filed under a category with no to-do list of its name keeps it.
+        if (!lists || !to.id || lists->count(to.category)) to.category = from.category;
     } else {
+        // The Psion has no alarm here because it can't hold this one: untimed, or past 99 units.
+        if (to.fields.count("alarmAdvance") && !from.fields.count("alarmAdvance") &&
+            (Field(from, "startTime").empty() || !StoredAlarm(to)))
+            for (const auto* k : {"alarmAdvance", "alarmUnit"})
+                if (to.fields.count(k)) alarm[k] = to.fields[k];
         for (const auto* k : calendarKeys) to.fields.erase(k);
     }
     for (const auto& [k, v] : from.fields) to.fields[k] = v;
+    for (const auto& [k, v] : alarm) to.fields[k] = v;
     to.kind = from.kind;
     to.secret = from.secret;
 }
@@ -1221,6 +1286,7 @@ bool EpocAgendaSync::Finish(std::string& error) {
 bool EpocAgendaSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, std::string& error) {
     out.clear();
     skipped.clear();
+    note.clear();
     const PimKind kinds[2] = {PimKind::calendar, PimKind::tasks};
     for (int k = 0; k < 2; ++k) actions[k] = profile.GetPimAction(deviceKey, kinds[k]);
     if (actions[0] == PimAction::skip && actions[1] == PimAction::skip) return true;
@@ -1234,13 +1300,21 @@ bool EpocAgendaSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, std
         auto check = [&](bool ok) {
             if (!ok) throw std::runtime_error(error.empty() ? "Could not update the sync profile." : error);
         };
-        // Unique ids only grow: a link past the file's last one means it's a new file, so old links go.
-        bool replaced = false;
+        // The file has no identity of its own. Unique ids only grow, so a file whose last one is below what this
+        // device's file reached is a new one; so is a linked entry with another birth (creation date or to-do)
+        // than the entry the link was made for. A new file's old links go and nothing is deleted.
+        const std::string highKey = "agenda-last-uid:" + scope;
+        const std::string high = profile.DeviceValue(deviceKey, highKey);
+        bool replaced = !high.empty() && book.LastUid() < std::strtoul(high.c_str(), nullptr, 10);
         std::map<uint32_t, PimLink> links[2];
         for (int k = 0; k < 2; ++k) {
             const std::string linkScope = scope + "/agenda/" + PimKindName(kinds[k]);
             for (auto& link : profile.PimLinks(linkScope, error)) {
+                const auto mark = link.guestHash.find(':');
                 if (link.guestId > book.LastUid()) replaced = true;
+                else if (mark != std::string::npos && book.Has(link.guestId) &&
+                         book.BirthOf(link.guestId) != link.guestHash.substr(0, mark))
+                    replaced = true;
                 links[k].emplace(link.guestId, std::move(link));
             }
             check(error.empty());
@@ -1252,6 +1326,7 @@ bool EpocAgendaSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, std
                 links[k].clear();
             }
         const auto items = book.Items();
+        const auto listNames = book.ListNames();
         for (int k = 0; k < 2; ++k) {
             const PimAction action = actions[k];
             if (action == PimAction::skip) continue;
@@ -1263,7 +1338,7 @@ bool EpocAgendaSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, std
             std::set<int64_t> matched;
 
             auto saveIncoming = [&](const EpocAgenda::Item& guest, PimRecord local) {
-                EpocAgenda::ApplyMapped(guest.record, local);
+                EpocAgenda::ApplyMapped(guest.record, local, &listNames);
                 local.deleted = false;
                 check(profile.SavePimRecord(local, error));
                 check(profile.SavePimLink(linkScope, {guest.uid, local.id, local.revision, guest.hash}, error));
@@ -1314,7 +1389,7 @@ bool EpocAgendaSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, std
                     saveIncoming(guest, local);
                 } else {
                     PimRecord projected = local;
-                    EpocAgenda::ApplyMapped(guest.record, projected);
+                    EpocAgenda::ApplyMapped(guest.record, projected, &listNames);
                     if (projected.fields == local.fields && projected.secret == local.secret) {
                         check(profile.SavePimLink(linkScope, {id, local.id, local.revision, guest.hash}, error));
                         continue;
@@ -1365,6 +1440,26 @@ bool EpocAgendaSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, std
         }
         ran = true;
         if (book.Changed() && !book.Save(out, error)) throw std::runtime_error(error);
+        check(profile.SetDeviceValue(deviceKey, highKey, std::to_string(book.LastUid()), &error));
+        const auto plural = [](unsigned n, const char* one, const char* many) {
+            return std::to_string(n) + " " + (n == 1 ? one : many);
+        };
+        std::vector<std::string> parts;
+        const auto& put = book.Notes();
+        if (const unsigned n = book.Unmapped())
+            parts.push_back(plural(n, "entry Frond can't map stays", "entries Frond can't map stay") +
+                            std::string(" on the Psion only"));
+        if (put.longRepeats)
+            parts.push_back(plural(put.longRepeats, "entry repeating at an interval over 99 isn't",
+                                   "entries repeating at an interval over 99 aren't") + std::string(" on the Psion"));
+        if (put.notStored)
+            parts.push_back(plural(put.notStored, "entry the Psion can't hold isn't", "entries the Psion can't hold aren't") +
+                            std::string(" on it"));
+        if (put.alarmsKept)
+            parts.push_back(plural(put.alarmsKept, "alarm the Psion can't hold stays", "alarms the Psion can't hold stay") +
+                            std::string(" in the profile only"));
+        for (size_t i = 0; i < parts.size(); ++i) note += (i ? "; " : "Agenda: ") + parts[i];
+        if (!note.empty()) note += ".";
     } catch (const std::runtime_error& e) {
         error = std::string("Agenda: ") + e.what();
         return false;

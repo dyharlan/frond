@@ -40,18 +40,32 @@ class EpocAgenda {
     std::vector<Item> Items() const;
     // Every entry on the Psion, mapped or not.
     bool Has(uint32_t uid) const;
+    // What stays the same while an entry lives (to-do or not, creation date); empty if there's no such entry.
+    // Each Item's hash starts with it, so a link can tell a new file's entry from the one it was made for.
+    std::string BirthOf(uint32_t uid) const;
+    // Entries that stay on the Psion only.
+    unsigned Unmapped() const;
+    std::set<std::string> ListNames() const;
     uint32_t LastUid() const { return lastUid; }
     // Adds (uid 0) or changes an entry from a profile record, keeping what doesn't map. The new uid and the
     // hash the Psion's copy will have; newUid 0 when the record can't be stored on the Psion.
     bool Put(uint32_t uid, const PimRecord& record, uint32_t& newUid, std::string& hash, std::string& error);
     bool Remove(uint32_t uid);
     bool Changed() const { return changed; }
+    // Profile records Put couldn't store, in full or in part, since Load.
+    struct PutNotes {
+        unsigned longRepeats{0};  // repeat interval over 99: not on the Psion
+        unsigned notStored{0};    // anything else the Psion can't hold: not on the Psion
+        unsigned alarmsKept{0};   // an alarm the Psion can't hold: the rest is on the Psion
+    };
+    const PutNotes& Notes() const { return notes; }
     bool Save(Bytes& out, std::string& error);
 
     // An empty Agenda as the Revo makes one, with the two to-do lists "To-do list" and "Notes", for tests.
     static Bytes MakeEmpty();
-    // A record as the profile would keep it after a round trip (only mapped fields).
-    static void ApplyMapped(const PimRecord& from, PimRecord& to);
+    // A record as the profile would keep it after a round trip (only mapped fields). An alarm the Psion can't
+    // hold stays, and so does an existing task's category when it isn't one of lists (the to-do list names).
+    static void ApplyMapped(const PimRecord& from, PimRecord& to, const std::set<std::string>* lists = nullptr);
 
     struct Repeat {
         uint8_t type{0};
@@ -97,10 +111,12 @@ class EpocAgenda {
         uint8_t kind{0};
         std::vector<Entry> entries;
     };
+    enum class PutNote { none, longRepeat, alarmKept };
     bool Map(const Entry& e, PimRecord& out) const;
+    static std::string Birth(const Entry& e);
     std::string Hash(const Entry& e) const;
     bool ReadText(Entry& e, std::string& error) const;
-    bool ApplyCalendar(const PimRecord& r, const Entry& before, Entry& e) const;
+    bool ApplyCalendar(const PimRecord& r, const Entry& before, Entry& e, PutNote& note) const;
     bool ApplyTask(const PimRecord& r, Entry& e, uint16_t today) const;
     bool SetText(Entry& e, const std::string& title, const std::string* note);
     Entry* Find(uint32_t uid, size_t* set = nullptr);
@@ -120,6 +136,7 @@ class EpocAgenda {
     std::map<uint32_t, std::string> listNames;
     uint32_t lastUid{0};
     bool changed{false};
+    PutNotes notes;
 };
 
 // Merges the Agenda with the profile's calendar and tasks inside the caller's profile transaction (see
@@ -131,6 +148,8 @@ class EpocAgendaSync {
     // False only when the profile couldn't be updated. A file Frond can't read is left alone: Skipped says why.
     bool Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, std::string& error);
     const std::string& Skipped() const { return skipped; }
+    // What stayed on one side only, for the result line; empty when everything synced.
+    const std::string& Note() const { return note; }
     // Marks the actions done, after the caller's commit.
     bool Finish(std::string& error);
 
@@ -138,7 +157,7 @@ class EpocAgendaSync {
     SyncProfile& profile;
     std::string deviceKey, scope;
     bool ran{false};
-    std::string skipped;
+    std::string skipped, note;
     PimAction actions[2]{PimAction::synchronize, PimAction::synchronize};
 };
 

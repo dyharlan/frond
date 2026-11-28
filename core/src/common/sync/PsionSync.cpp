@@ -211,18 +211,20 @@ struct PsionPimSync::Session : std::enable_shared_from_this<Session> {
             if (a.conflicts) message += ", " + std::to_string(a.conflicts) + " changed on both sides kept as copies";
             message += ".";
         }
+        if (agenda && !agenda->Note().empty()) message += " " + agenda->Note();
         if (!agendaNote.empty()) message += " " + agendaNote;
         auto done = std::move(finished);
         done({errNone, message});
     }
 
     bool Keep(std::string& error) {
+        // The actions are marked done inside the transaction, then it's committed: a failure anywhere drops it all.
+        if (sync && !sync->Commit(error)) return false;
+        if (agenda && !agenda->Finish(error)) return false;
         if (changeOpen) {
             if (!profile.CommitPimChange(error)) return false;
             changeOpen = false;
         }
-        if (sync && !sync->Commit(error)) return false;
-        if (agenda && !agenda->Finish(error)) return false;
         sync.reset();
         agenda.reset();
         if (!profile.IsOpen()) return true;
