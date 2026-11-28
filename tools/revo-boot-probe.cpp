@@ -5,7 +5,7 @@
 //                   [--any-rom] [--peek VA]... [--adc CH,VALUE]... [--screenshot PNG] [--shot T,PNG]...
 //                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
 //                   [--save STATE] [--load STATE] [--forward S] [--reset T,soft|hard]...
-//                   [--rtc SECONDS] [--guest-clock]
+//                   [--rtc SECONDS] [--guest-clock] [--repeat FROM,PERIOD,COUNT] [--stretch S[,FROM]]
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
@@ -31,8 +31,14 @@
 // its clock, guest time and the timers as at it.
 // --profile S,FILE counts the instructions run from guest time S, one at a time, and writes the most run pcs
 // to FILE with their counts and the busy clocks each took.
+// --repeat FROM,PERIOD,COUNT plays the --key and --tap presses that start from FROM to FROM + PERIOD COUNT
+// times in all, each PERIOD seconds after the last, for a repeatable busy loop. --stretch S,FROM times each S
+// guest seconds from FROM (0 by default, to leave the warm-up out): a line each with the host's wall and
+// process CPU milliseconds, guest seconds per host second, the busy fraction and busy clocks, the guest MIPS
+// (Fast's count, or busy clocks / 3.5 in Exact) and, at the end, the totals and the slowest stretch.
 
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -43,6 +49,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <time.h>
 #include <zlib.h>
 
 #include "CPU.h"
@@ -129,13 +136,15 @@ int main(int argc, char** argv) {
     std::vector<std::pair<unsigned, uint16_t>> adcSet;
     // Scripted input: each key press and tap gives a down and an up event.
     struct Input {
-        double at;
+        double at, pressAt;
         bool pen, down;
         unsigned column, row;
         int x, y;
         std::string what;
     };
     std::vector<Input> inputs;
+    double repeatFrom = 0, repeatPeriod = 0, stretchSeconds = 0, stretchFrom = 0;
+    unsigned repeatCount = 0;
     int userContrast = 0;
     struct Shot { double at; std::string path; };
     std::vector<Shot> shots;
@@ -185,8 +194,8 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "--key: unknown key %s\n", name.c_str());
                 return 2;
             }
-            inputs.push_back({at, false, true, column, row, 0, 0, "key " + name});
-            inputs.push_back({at + ms / 1000, false, false, column, row, 0, 0, "key " + name});
+            inputs.push_back({at, at, false, true, column, row, 0, 0, "key " + name});
+            inputs.push_back({at + ms / 1000, at, false, false, column, row, 0, 0, "key " + name});
         } else if (a == "--tap") {
             // T,X,Y[,MS] in LCD pixels.
             const std::string v = next();
@@ -194,8 +203,8 @@ int main(int argc, char** argv) {
             int x = 0, y = 0;
             if (std::sscanf(v.c_str(), "%lf,%d,%d,%lf", &at, &x, &y, &ms) < 3) { std::fprintf(stderr, "--tap T,X,Y[,MS]\n"); return 2; }
             const std::string what = "tap " + std::to_string(x) + "," + std::to_string(y);
-            inputs.push_back({at, true, true, 0, 0, x, y, what});
-            inputs.push_back({at + ms / 1000, true, false, 0, 0, x, y, what});
+            inputs.push_back({at, at, true, true, 0, 0, x, y, what});
+            inputs.push_back({at + ms / 1000, at, true, false, 0, 0, x, y, what});
         } else if (a == "--contrast") userContrast = int(std::strtol(next(), nullptr, 0));
         else if (a == "--screenshot") screenshotPath = next();
         else if (a == "--shot") {
@@ -228,10 +237,31 @@ int main(int argc, char** argv) {
             if (comma == std::string::npos) { std::fprintf(stderr, "--profile S,FILE\n"); return 2; }
             profileFrom = std::strtod(v.c_str(), nullptr);
             profilePath = v.substr(comma + 1);
+        } else if (a == "--repeat") {
+            if (std::sscanf(next(), "%lf,%lf,%u", &repeatFrom, &repeatPeriod, &repeatCount) != 3 || repeatPeriod <= 0) {
+                std::fprintf(stderr, "--repeat FROM,PERIOD,COUNT\n");
+                return 2;
+            }
+        } else if (a == "--stretch") {
+            if (std::sscanf(next(), "%lf,%lf", &stretchSeconds, &stretchFrom) < 1 || stretchSeconds <= 0) {
+                std::fprintf(stderr, "--stretch S[,FROM]\n");
+                return 2;
+            }
         } else if (a == "--peek") peeks.push_back(uint32_t(std::strtoul(next(), nullptr, 0)));
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
     if (romPath.empty()) { std::fprintf(stderr, "--rom ROM.bin is needed\n"); return 2; }
+    if (repeatCount > 1) {
+        std::vector<Input> once;
+        for (const Input& in : inputs)
+            if (in.pressAt >= repeatFrom && in.pressAt < repeatFrom + repeatPeriod) once.push_back(in);
+        for (unsigned k = 1; k < repeatCount; ++k)
+            for (Input in : once) {
+                in.at += k * repeatPeriod;
+                in.pressAt += k * repeatPeriod;
+                inputs.push_back(in);
+            }
+    }
     std::ifstream in(romPath, std::ios::binary);
     std::vector<uint8_t> rom((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (rom.empty()) { std::fprintf(stderr, "%s: can't read it\n", romPath.c_str()); return 1; }
@@ -372,6 +402,68 @@ int main(int argc, char** argv) {
 
     const uint64_t limitNs = uint64_t(seconds * 1e9);
     uint64_t reported = 0;
+
+    // --stretch: host wall and process CPU time against guest time, busy clocks and instructions.
+    struct Mark {
+        uint64_t ns = 0, clocks = 0, idle = 0, instructions = 0;
+        double wall = 0, cpu = 0;
+    };
+    auto markNow = [&] {
+        Mark m;
+        m.ns = machine->nanoseconds();
+        m.clocks = machine->cycles();
+        m.idle = machine->idleCycles();
+        m.instructions = machine->jitRetired() + machine->leanRetired() + machine->stepRetired();
+        m.wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        timespec t{};
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+        m.cpu = t.tv_sec + t.tv_nsec / 1e9;
+        return m;
+    };
+    struct Stretch {
+        double from, to, wall, cpu, busy, mips;
+        uint64_t busyClocks;
+    };
+    std::vector<Stretch> stretches;
+    bool stretchOn = false;
+    Mark stretchStart{}, stretchesStart{};
+    auto stretchOf = [&](const Mark& a, const Mark& b) {
+        Stretch st;
+        st.from = a.ns / 1e9;
+        st.to = b.ns / 1e9;
+        st.wall = b.wall - a.wall;
+        st.cpu = b.cpu - a.cpu;
+        const uint64_t clocks = b.clocks - a.clocks;
+        st.busyClocks = clocks - (b.idle - a.idle);
+        st.busy = clocks ? double(st.busyClocks) / double(clocks) : 0;
+        // Fast counts its instructions; Exact's are estimated at its boot average of 3.5 clocks each.
+        const double instructions =
+            machine->fastEngine() ? double(b.instructions - a.instructions) : double(st.busyClocks) / 3.5;
+        st.mips = st.wall > 0 ? instructions / st.wall / 1e6 : 0;
+        return st;
+    };
+    auto printStretch = [&](const char* what, const Stretch& st) {
+        std::printf("%s %.3f-%.3f s: host %.1f ms wall %.1f ms cpu, %.2fx real time, busy %.1f%% (%" PRIu64
+                    " clocks), %.1f guest MIPS\n",
+                    what, st.from, st.to, st.wall * 1e3, st.cpu * 1e3, st.wall > 0 ? (st.to - st.from) / st.wall : 0,
+                    st.busy * 100, st.busyClocks, st.mips);
+    };
+    auto stretchCheck = [&] {
+        if (stretchSeconds <= 0) return;
+        const uint64_t now = machine->nanoseconds();
+        if (!stretchOn) {
+            if (now < uint64_t(stretchFrom * 1e9)) return;
+            stretchOn = true;
+            stretchStart = stretchesStart = markNow();
+            return;
+        }
+        if (now - stretchStart.ns < uint64_t(stretchSeconds * 1e9)) return;
+        const Mark m = markNow();
+        stretches.push_back(stretchOf(stretchStart, m));
+        printStretch("stretch", stretches.back());
+        stretchStart = m;
+    };
+    stretchCheck();
     bool mmuSeen = false;
     // A slice of 1/256 s at the fast clock, so ticks show up as they're taken.
     const uint64_t slice = 36864000 / 256 * speedNum / speedDen;
@@ -391,6 +483,7 @@ int main(int argc, char** argv) {
             if (stop != WinStop::budget) break;
         } else if (machine->run(clocksToNext(slice)) != WinStop::budget) break;
         shotsDue();
+        stretchCheck();
         const uint32_t pc = machine->pc();
         if (!mmuSeen && pc >= 0x50000000 && pc < 0x51000000) {
             mmuSeen = true;
@@ -406,6 +499,13 @@ int main(int argc, char** argv) {
         }
         reported = acks;
         if (ticksWanted && acks >= ticksWanted) break;
+    }
+    if (stretchOn && !stretches.empty()) {
+        printStretch("stretches all", stretchOf(stretchesStart, stretchStart));
+        const Stretch* slowest = &stretches[0];
+        for (const Stretch& st : stretches)
+            if ((st.to - st.from) / st.wall < (slowest->to - slowest->from) / slowest->wall) slowest = &st;
+        printStretch("stretch slowest", *slowest);
     }
     if (!screenshotPath.empty()) shoot(screenshotPath);
     if (profileOn) {
