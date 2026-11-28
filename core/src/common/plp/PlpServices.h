@@ -113,7 +113,41 @@ class Rpcs final : public Server {
     void Answer(const Bytes& message) override;
 };
 
-// The PC's end of the link on a serial line: link, NCP and the two clients, on the guest's clock.
+// The Psion's remote clipboard server, CLIPSVR.RSY. The clipboard itself is the file
+// C:\System\Data\Clpboard.cbd, read and written through RFSV; this channel only says when it changes.
+// Messages are [command][data]: init [0x00][word 0x100], answered with the same three bytes; listen [0x04],
+// answered with [0x00] once the Psion's clipboard changes; notify [0x08][0x00] after the PC wrote the file,
+// answered with [0x08]. A listen stays waiting while a notify goes, so the answers are told apart by their
+// first byte and length.
+class Rclip {
+   public:
+    static constexpr const char* clipboardFile = "C:\\System\\Data\\Clpboard.cbd";
+    explicit Rclip(Ncp& ncp) : ncp(ncp) {}
+    // Connects and sends init; done runs with the outcome, then it listens.
+    void Open(std::function<void(bool)> done);
+    bool IsOpen() const { return ready; }
+    void Close();
+    // The Psion's clipboard changed (after the PC's own notify too, if the Psion says so).
+    std::function<void()> changed;
+    // The PC wrote the clipboard file: the Psion reads it. done runs with the answer.
+    bool Notify(std::function<void(bool)> done);
+
+   private:
+    void Answer(const Bytes& m);
+    void Lost();
+    Ncp& ncp;
+    int channel{0};
+    bool ready{false};
+    std::function<void(bool)> opening, notifying;
+};
+
+// The plain text in a Clpboard.cbd (its text sections, EPOC's paragraph, line and page breaks as \n and \f,
+// its tab as \t), as UTF-8 from EPOC's Latin-1. Empty for a file that isn't a clipboard store.
+std::string ClipboardText(const Bytes& file);
+// A Clpboard.cbd holding text (UTF-8; what Latin-1 can't hold becomes ?), as EPOC's Word reads it.
+Bytes ClipboardFile(const std::string& text);
+
+// The PC's end of the link on a serial line: link, NCP and the clients, on the guest's clock.
 class Host {
    public:
     explicit Host(std::function<uint64_t()> clock, const Link::Options& options = {});
@@ -121,6 +155,7 @@ class Host {
     Ncp ncp;
     Rfsv32 rfsv;
     Rpcs rpcs;
+    Rclip rclip;
 
     void Start() { link.Start(clock()); }
     void Service() { link.Service(clock()); }

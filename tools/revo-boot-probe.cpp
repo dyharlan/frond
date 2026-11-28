@@ -6,7 +6,7 @@
 //                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
 //                   [--save STATE] [--load STATE] [--forward S] [--reset T,soft|hard]...
 //                   [--rtc SECONDS] [--guest-clock] [--repeat FROM,PERIOD,COUNT] [--stretch S[,FROM]]
-//                   [--battery SPEC] [--battery-at T,SPEC]... [--plp T,LOG [--plp-read PATH]] [--modem]
+//                   [--battery SPEC] [--battery-at T,SPEC]... [--plp T,LOG [--plp-read PATH] [--plp-clip OUT] [--plp-paste TEXT]] [--modem]
 //
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
@@ -40,7 +40,10 @@
 // --plp plugs the PC end of the Psion link into the dock serial port at guest time T (UART2, with CTS, DSR
 // and DCD up), connects, lists the drives and C:\ through RFSV32, reads a small file (--plp-read PATH, or the
 // first file under 8 KB in C:\ and its folders) and asks RPCS for the machine information. Every frame goes to
-// LOG with its guest time and direction.
+// LOG with its guest time and direction. --plp-clip opens the clipboard channel instead of listing and, each
+// time the Psion's clipboard changes, reads C:\System\Data\Clpboard.cbd into OUT.N (1, 2, ...), with its
+// text. The channel needs PsiWin's ClipSvr.rsy on the Psion; without it the file is read once.
+// --plp-paste writes TEXT into the Psion's clipboard file first (and notifies the clipboard channel when open).
 // --battery sets the battery as the runner's battery setting does (BatteryPower: "max", "level N" or
 // "host N", then "charging" or "battery"; the charger by default) from power on or the load, --battery-at
 // from guest time T. Without either the board's ADC levels stand, with no mains. The run's end prints the
@@ -207,7 +210,7 @@ int main(int argc, char** argv) {
     std::vector<Input> peerInputs;
     std::vector<Shot> peerShots;
     double plpAt = -1;
-    std::string plpLogPath, plpReadPath;
+    std::string plpLogPath, plpReadPath, plpClipPath, plpPaste;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         // --peer-key, --peer-tap and --peer-shot parse as --key, --tap and --shot into the peer's lists.
@@ -311,6 +314,8 @@ int main(int argc, char** argv) {
             plpAt = std::strtod(v.c_str(), nullptr);
             plpLogPath = v.substr(comma + 1);
         } else if (a == "--plp-read") plpReadPath = next();
+        else if (a == "--plp-clip") plpClipPath = next();
+        else if (a == "--plp-paste") plpPaste = next();
         else if (a == "--peer-load") peerLoadPath = next();
         else if (a == "--ir-log") irLogPath = next();
         else if (a == "--speed") {
@@ -577,6 +582,38 @@ int main(int argc, char** argv) {
             say("ncp ready, Psion NCP version " + std::to_string(plp->ncp.PsionVersion()));
             plp->rfsv.Open([&](bool ok) {
                 if (!ok) { say("SYS$RFSV didn't open"); plpDone = true; return; }
+                if (!plpClipPath.empty()) {
+                    plp->rclip.changed = [&] {
+                        say("clipboard changed");
+                        plp->rfsv.ReadFile(frondPlp::Rclip::clipboardFile, [&](int32_t s, frondPlp::Bytes d) {
+                            static int n = 0;
+                            const std::string out = plpClipPath + "." + std::to_string(++n);
+                            if (FILE* f = std::fopen(out.c_str(), "wb")) {
+                                std::fwrite(d.data(), 1, d.size(), f);
+                                std::fclose(f);
+                            }
+                            say("clipboard read " + std::to_string(s) + ", " + std::to_string(d.size()) + " bytes to " + out +
+                                ", text \"" + frondPlp::ClipboardText(d).substr(0, 200) + "\"");
+                        });
+                    };
+                    // Without PsiWin's ClipSvr.rsy on the Psion the channel won't open: read the file once.
+                    auto open = [&] {
+                        plp->rclip.Open([&](bool ok2) {
+                            say(ok2 ? "clipboard open" : "clipboard didn't open, reading the file once");
+                            if (!ok2) plp->rclip.changed();
+                        });
+                    };
+                    if (plpPaste.empty()) {
+                        open();
+                    } else {
+                        plp->rfsv.WriteFile(frondPlp::Rclip::clipboardFile, frondPlp::ClipboardFile(plpPaste),
+                                            [&, open](int32_t s) {
+                                                say("clipboard written " + std::to_string(s));
+                                                open();
+                                            });
+                    }
+                    return;
+                }
                 plp->rfsv.DriveList([&](int32_t s, uint32_t bits) {
                     std::string d;
                     for (int i = 0; i < 26; ++i)

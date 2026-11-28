@@ -461,6 +461,90 @@ void TestLinkRestart() {
     assert(f.size() == 1 && ToHex(f[0]) == "3177");
 }
 
+
+// The clipboard channel: registered through the link channel, init, then listen; a change answers listen and
+// it listens again, a notify is answered by its own byte while listen waits, and a drop closes it.
+void TestClipboard() {
+    uint64_t now = 0;
+    Host host([&] { return now; });
+    BringUp(host, now);
+    int opened = -1, changes = 0, notified = -1;
+    host.rclip.changed = [&] { changes++; };
+    host.rclip.Open([&](bool ok) { opened = ok; });
+    // Our data frames, without the acks.
+    auto sent = [&] {
+        std::vector<Bytes> out;
+        for (auto& x : Drain(host.link))
+            if ((x[0] & 0xf0) == 0x30) out.push_back(x);
+        return out;
+    };
+    auto f = sent();
+    assert(f.size() == 1 && ToHex(f[0]) == "35010101" "003412" "434c49505356522e52535900");
+    Feed(host.link, Hex("05"), ++now);
+    // The register answer names the server; we connect to it from channel 3.
+    Feed(host.link, Data(5, "010101" "01341200000000" "434c49505356522e52535900"), ++now);
+    f = sent();
+    assert(f.size() == 1 && ToHex(f[0]) == "36000303434c49505356522e52535900");
+    Feed(host.link, Hex("06"), ++now);
+    Feed(host.link, Data(6, "0003040300"), ++now);
+    f = sent();
+    assert(f.size() == 1 && ToHex(f[0]) == "3703030100" "0001");
+    Feed(host.link, Hex("07"), ++now);
+    assert(opened == -1 && !host.rclip.IsOpen());
+    Feed(host.link, Data(7, "0303010000" "01"), ++now);
+    assert(opened == 1 && host.rclip.IsOpen());
+    f = sent();
+    assert(f.size() == 1 && ToHex(f[0]) == "380103030104");
+    Feed(host.link, Hex("0801"), ++now);
+    // Sequences past 7 take a second byte.
+    Feed(host.link, Hex("3801" "03030100"), ++now);
+    assert(changes == 1);
+    f = sent();
+    assert(f.size() == 1 && ToHex(f[0]) == "390103030104");
+    Feed(host.link, Hex("0901"), ++now);
+    assert(host.rclip.Notify([&](bool ok) { notified = ok; }) && !host.rclip.Notify(nullptr));
+    f = sent();
+    assert(f.size() == 1 && ToHex(f[0]) == "3a01030301" "0800");
+    Feed(host.link, Hex("0a01"), ++now);
+    Feed(host.link, Hex("3901" "03030108"), ++now);
+    assert(notified == 1 && changes == 1);
+    // The link drops: the clipboard channel closes.
+    Feed(host.link, Hex("10"), ++now);
+    assert(!host.rclip.IsOpen() && !host.rclip.Notify(nullptr));
+}
+
+
+// A Revo without PsiWin's ClipSvr.rsy answers the register with only EPOC's error (as the real ROM does): the
+// clipboard doesn't open.
+void TestClipboardMissing() {
+    uint64_t now = 0;
+    Host host([&] { return now; });
+    BringUp(host, now);
+    int opened = -1;
+    host.rclip.Open([&](bool ok) { opened = ok; });
+    Drain(host.link);
+    Feed(host.link, Hex("05"), ++now);
+    Feed(host.link, Data(5, "010101" "013412dfff"), ++now);
+    assert(opened == 0 && !host.rclip.IsOpen());
+}
+
+
+// The clipboard store: the file plptools writes, read back as text; EPOC's breaks and Latin-1 come out as
+// UTF-8, and a file that isn't one gives nothing.
+void TestClipboardFile() {
+    Bytes f = ClipboardFile("Caf\xc3\xa9 \xe2\x82\xac" "1\r\nnext\tline");
+    assert(ToHex(Bytes(f.begin(), f.begin() + 0x21)) ==
+           "370000103b000010000000003bd5394714000000" "02" "33000010" "1d000000" "11000000");
+    assert(f.size() == 0x21 + 0x11 + 1 && f[0x21 + 3] == 0xe9 && f[0x21 + 5] == '?' && f[0x21 + 7] == 6);
+    assert(ClipboardText(f) == "Caf\xc3\xa9 ?1\nnext\tline");
+    // Text after the section table, as EPOC writes it, with a paragraph end and a nonbreaking space.
+    Bytes e = Hex("370000103b000010000000003bd53947" "1d000000" "0500000061" "0f" "620600");
+    e.insert(e.end(), {2, 0x33, 0, 0, 0x10, 0x14, 0, 0, 0});
+    assert(ClipboardText(e) == "a b\n");
+    e[0] = 0x38;
+    assert(ClipboardText(e).empty());
+}
+
 }  // namespace
 
 int main() {
@@ -470,6 +554,9 @@ int main() {
     TestDecoderLimits();
     TestOperationId();
     TestReconnect();
+    TestClipboard();
+    TestClipboardMissing();
+    TestClipboardFile();
     TestLinkRestart();
     TestRevoSession();
     std::printf("plp: ok\n");

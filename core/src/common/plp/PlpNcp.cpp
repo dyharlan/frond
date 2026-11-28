@@ -191,8 +191,9 @@ int Ncp::Connect(const std::string& server, Opened opened, Data data, Closed clo
 }
 
 void Ncp::LinkMessage(const Bytes& m) {
-    // The register answer: [1][serial word][result word][word][name].
-    if (m.size() < 7 || m[0] != 1) return;
+    // The register answer: [1][serial word][result word][word][name], or only the first five on a failure
+    // (EPOC's error, such as when the server's .RSY isn't installed).
+    if (m.size() < 5 || m[0] != 1) return;
     uint16_t serial = uint16_t(m[1] | m[2] << 8);
     uint16_t result = uint16_t(m[3] | m[4] << 8);
     auto it = registering.find(serial);
@@ -201,7 +202,7 @@ void Ncp::LinkMessage(const Bytes& m) {
     registering.erase(it);
     auto c = channels.find(n);
     if (c == channels.end()) return;
-    if (result != 0) {
+    if (result != 0 || m.size() < 7) {
         Opened o = c->second.opened;
         channels.erase(c);
         if (o) o(false);

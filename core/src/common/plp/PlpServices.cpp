@@ -1,5 +1,6 @@
 #include "PlpServices.h"
 
+#include <algorithm>
 #include <memory>
 
 namespace frondPlp {
@@ -321,8 +322,157 @@ void Rpcs::GetOwnerInfo(std::function<void(int32_t, std::vector<std::string>)> d
     });
 }
 
+namespace {
+constexpr uint8_t clipInit = 0x00, clipListen = 0x04, clipNotify = 0x08;
+}
+
+void Rclip::Open(std::function<void(bool)> done) {
+    if (ready || channel) {
+        if (done) done(ready);
+        return;
+    }
+    opening = std::move(done);
+    channel = ncp.Connect(
+        "CLIPSVR.RSY",
+        [this](bool ok) {
+            if (!ok) {
+                channel = 0;
+                auto o = std::move(opening);
+                opening = nullptr;
+                if (o) o(false);
+                return;
+            }
+            ncp.Send(channel, {clipInit, 0x00, 0x01});
+        },
+        [this](const Bytes& m) { Answer(m); }, [this] { Lost(); });
+    if (!channel) {
+        auto o = std::move(opening);
+        opening = nullptr;
+        if (o) o(false);
+    }
+}
+
+void Rclip::Answer(const Bytes& m) {
+    if (m.size() == 3 && m[0] == clipInit && opening) {
+        ready = m[1] == 0x00 && m[2] == 0x01;
+        auto o = std::move(opening);
+        opening = nullptr;
+        if (ready) ncp.Send(channel, {clipListen});
+        if (o) o(ready);
+    } else if (m.size() == 1 && m[0] == 0x00 && ready) {
+        // Listen answered: the clipboard changed. Listen again first, so a change while the PC reads isn't lost.
+        ncp.Send(channel, {clipListen});
+        if (changed) changed();
+    } else if (m.size() == 1 && m[0] == clipNotify && notifying) {
+        auto n = std::move(notifying);
+        notifying = nullptr;
+        n(true);
+    }
+}
+
+bool Rclip::Notify(std::function<void(bool)> done) {
+    if (!ready || notifying) return false;
+    notifying = done ? std::move(done) : [](bool) {};
+    ncp.Send(channel, {clipNotify, 0x00});
+    return true;
+}
+
+void Rclip::Lost() {
+    channel = 0;
+    ready = false;
+    auto o = std::move(opening);
+    auto n = std::move(notifying);
+    opening = notifying = nullptr;
+    if (o) o(false);
+    if (n) n(false);
+}
+
+void Rclip::Close() {
+    if (channel) ncp.Close(channel);
+    Lost();
+}
+
+namespace {
+// The clipboard store's UIDs and their checksum, and the plain text section's type.
+constexpr uint32_t clipUid0 = 0x10000037, clipUid1 = 0x1000003b, clipUidCheck = 0x4739d53b, clipText = 0x10000033;
+
+uint32_t U32(const Bytes& b, size_t at) { return uint32_t(b[at] | b[at + 1] << 8 | b[at + 2] << 16 | uint32_t(b[at + 3]) << 24); }
+void Put32(Bytes& b, uint32_t v) {
+    for (int i = 0; i < 4; i++) b.push_back(uint8_t(v >> 8 * i));
+}
+}  // namespace
+
+std::string ClipboardText(const Bytes& f) {
+    if (f.size() < 0x15 || U32(f, 0) != clipUid0 || U32(f, 4) != clipUid1 || U32(f, 8) != 0 ||
+        U32(f, 12) != clipUidCheck)
+        return {};
+    const size_t table = U32(f, 16);
+    if (table >= f.size()) return {};
+    // The section table: a byte giving its length in words, then type and offset pairs.
+    const size_t words = f[table];
+    std::string out;
+    for (size_t i = 0; i + 1 < words && table + 1 + 4 * (i + 2) <= f.size(); i += 2) {
+        if (U32(f, table + 1 + 4 * i) != clipText) continue;
+        const size_t at = U32(f, table + 1 + 4 * i + 4);
+        if (at + 4 > f.size()) continue;
+        const size_t length = std::min<size_t>(U32(f, at), f.size() - at - 4);
+        for (size_t j = 0; j < length; j++) {
+            const uint8_t c = f[at + 4 + j];
+            switch (c) {
+                case 0: j = length; break;
+                case 6: case 7: out += '\n'; break;
+                case 8: out += '\f'; break;
+                case 9: case 10: out += '\t'; break;
+                case 11: out += '-'; break;
+                case 12: break;  // a potential hyphen
+                case 15: case 16: out += ' '; break;
+                default:
+                    if (c < 0x80) {
+                        if (c >= 0x20) out += char(c);
+                    } else {
+                        out += char(0xc0 | c >> 6);
+                        out += char(0x80 | (c & 0x3f));
+                    }
+            }
+        }
+    }
+    return out;
+}
+
+Bytes ClipboardFile(const std::string& text) {
+    std::string latin;
+    for (size_t i = 0; i < text.size();) {
+        const uint8_t c = uint8_t(text[i]);
+        uint32_t cp = c;
+        size_t n = 1;
+        if (c >= 0xc0 && c < 0xe0 && i + 1 < text.size()) cp = (c & 0x1f) << 6 | (text[i + 1] & 0x3f), n = 2;
+        else if (c >= 0xe0 && c < 0xf0) cp = 0x10000, n = 3;
+        else if (c >= 0xf0) cp = 0x10000, n = 4;
+        i += n;
+        if (cp == '\r') continue;
+        if (cp == '\n') latin += char(6);
+        else if (cp == '\f') latin += char(8);
+        else if (cp == '\t') latin += char(9);
+        else if (cp < 0x20) continue;
+        else latin += cp < 0x100 ? char(cp) : '?';
+    }
+    Bytes f;
+    Put32(f, clipUid0);
+    Put32(f, clipUid1);
+    Put32(f, 0);
+    Put32(f, clipUidCheck);
+    Put32(f, 0x14);
+    f.push_back(2);
+    Put32(f, clipText);
+    Put32(f, 0x1d);
+    Put32(f, uint32_t(latin.size()));
+    f.insert(f.end(), latin.begin(), latin.end());
+    f.push_back(0);  // Word wants it ended
+    return f;
+}
+
 Host::Host(std::function<uint64_t()> clock, const Link::Options& options)
-    : link(options), ncp(link), rfsv(ncp), rpcs(ncp), clock(std::move(clock)) {}
+    : link(options), ncp(link), rfsv(ncp), rpcs(ncp), rclip(ncp), clock(std::move(clock)) {}
 
 uint_fast16_t Host::ReadByte(void* p) {
     auto* h = static_cast<Host*>(p);
