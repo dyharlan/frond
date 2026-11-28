@@ -28,22 +28,32 @@ internal fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
 
 internal enum class SyncProtocol(val label: String, val startCommand: String) {
     HOT_SYNC("HotSync", "sync-start"),
-    ACTIVE_SYNC("ActiveSync", "activesync-start");
+    ACTIVE_SYNC("ActiveSync", "activesync-start"),
+    PSION("Sync", "psion-sync");
 
     companion object {
         // HotSync on a Palm OS device with a cradle HotSync or infrared (IR HotSync), ActiveSync on the rx1950. The
-        // Dana's ROM has no IR connection for HotSync, so it has neither.
+        // Dana's ROM has no IR connection for HotSync, so it has neither. A Psion syncs its Contacts over the PLP link.
         fun forDevice(device: Device): SyncProtocol? = when {
             cradleHotSync(device) || device.palmOs && device.infrared && !device.isDana() -> HOT_SYNC
             device.rx1950 && device.usb -> ACTIVE_SYNC
+            device.epoc -> PSION
             else -> null
         }
 
         // HotSync over the serial or USB cradle, started with the HotSync button.
         fun cradleHotSync(device: Device): Boolean = device.palmOs && device.hotSyncButton && (device.serialPort || device.usb)
 
-        // Whether the bar's HotSync or ActiveSync button and sync-start work: a device with infrared only syncs from the guest.
-        fun startsFromBar(device: Device): Boolean = cradleHotSync(device) || forDevice(device) == ACTIVE_SYNC
+        // Whether the bar's sync button works: a device with infrared only syncs from the guest.
+        fun startsFromBar(device: Device): Boolean = cradleHotSync(device) || forDevice(device).let { it == ACTIVE_SYNC || it == PSION }
+
+        // The kind an assignment records for the device.
+        fun deviceKind(protocol: SyncProtocol?): String = when (protocol) {
+            HOT_SYNC -> "palm"
+            ACTIVE_SYNC -> "winmo"
+            PSION -> "psion"
+            null -> ""
+        }
     }
 }
 

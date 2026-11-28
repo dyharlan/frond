@@ -127,9 +127,10 @@ internal fun SyncDeviceDialog(
 ) {
     val context = LocalContext.current.applicationContext
     val key = SyncNative.deviceKey(machine)
+    val psion = protocol == SyncProtocol.PSION
     val palm = protocol == SyncProtocol.HOT_SYNC
     val winmo = protocol == SyncProtocol.ACTIVE_SYNC
-    val deviceKind = if (palm) "palm" else "winmo"
+    val deviceKind = if (palm) "palm" else if (psion) "psion" else "winmo"
     val scope = rememberCoroutineScope()
     val work = remember(scope) { SyncWork(scope) }
     var profiles by remember { mutableStateOf(emptyList<ProfileChoice>()) }
@@ -169,7 +170,7 @@ internal fun SyncDeviceDialog(
         work.run(change = false, task = {
             val result = SyncNative.call(context, "profiles", "device" to key)
             val id = result.optLong("assigned")
-            val operation = if (palm) "actions" else "activesync-settings"
+            val operation = if (winmo) "activesync-settings" else "actions"
             val values = if (id == 0L || protocol == null) JSONObject()
                 else SyncNative.call(context, operation, "profile" to id, "device" to key)
             if (palm && networkHotSync && id != 0L) {
@@ -260,7 +261,8 @@ internal fun SyncDeviceDialog(
                         }) { Text("Enable file exchange") }
                     }
                 }
-                if (palm && assigned != 0L && start == null) SyncKind.entries.forEach { kind ->
+                // A Psion syncs only its Contacts.
+                if ((palm || psion) && assigned != 0L && start == null) SyncKind.entries.filter { palm || it == SyncKind.CONTACTS }.forEach { kind ->
                     val action = actions.optString(kind.wire, "sync")
                     Choice(kind.label, action.takeIf(conduitActions::containsKey) ?: "sync", conduitActions.keys.toList(), { conduitActions.getValue(it) }) {
                         if (work.busy) return@Choice
@@ -298,8 +300,12 @@ private enum class SyncSection(val label: String, val kind: SyncKind? = null) {
 @Composable
 internal fun SyncManagerScreen(machines: List<Session>, refresh: Int = 0, protocol: SyncProtocol? = null, onClose: () -> Unit) {
     // Opened for one device: only what applies to its kind. Without one, everything in the profile.
-    val deviceKind = when (protocol) { SyncProtocol.HOT_SYNC -> "palm"; SyncProtocol.ACTIVE_SYNC -> "winmo"; null -> "" }
-    val sections = SyncSection.entries.filter { protocol != SyncProtocol.ACTIVE_SYNC || it != SyncSection.BACKUPS }
+    val deviceKind = SyncProtocol.deviceKind(protocol)
+    // Backups are HotSync's; a Psion has no install queue either.
+    val sections = SyncSection.entries.filter {
+        (protocol != SyncProtocol.ACTIVE_SYNC && protocol != SyncProtocol.PSION || it != SyncSection.BACKUPS) &&
+            (protocol != SyncProtocol.PSION || it != SyncSection.INSTALLS)
+    }
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val work = remember(scope) { SyncWork(scope) }

@@ -48,6 +48,12 @@ class RunningMenuTest {
         val rx1950 = Device.entries.first { it.rx1950 }
         assertEquals("activesync-start", SyncProtocol.forDevice(rx1950)?.startCommand)
         assertTrue(RunningMenu.Id.SYNC_MANAGER in ids(rx1950))
+        // The Revo syncs its Contacts from the bar's button.
+        val revo = Device.byId("psion-revo")!!
+        assertEquals("psion-sync", SyncProtocol.forDevice(revo)?.startCommand)
+        assertTrue(SyncProtocol.startsFromBar(revo))
+        assertEquals("psion", SyncProtocol.deviceKind(SyncProtocol.forDevice(revo)))
+        assertTrue(RunningMenu.Id.SYNC_MANAGER in ids(revo))
     }
 
     @Test fun windowsCeHardReset() {

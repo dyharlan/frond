@@ -1441,10 +1441,18 @@ open class FrondActivity : SDLActivity() {
                         link.request(protocol.startCommand, connection, timeoutSeconds = 10)
                     } else if (protocol == SyncProtocol.ACTIVE_SYNC) {
                         link.request(protocol.startCommand, PartnershipQuestion.START_ARGUMENT, timeoutSeconds = 10)
+                    } else if (protocol == SyncProtocol.PSION) {
+                        // The reply comes when the sync is over.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { bar.syncStatus = "Syncing Contacts" }
+                        link.request(protocol.startCommand, timeoutSeconds = 600)
                     } else link.request(protocol.startCommand, timeoutSeconds = 10)
                 }
                 if (reply == null) bar.syncAssignment = true
-                else if (!reply.ok || reply.code == "network") menuModel?.note = reply.message
+                else if (protocol == SyncProtocol.PSION) {
+                    bar.syncStatus = null
+                    menuModel?.note = (if (reply.ok) "Sync complete. " else "Sync failed. ") + reply.message
+                    bar.syncRefresh++
+                } else if (!reply.ok || reply.code == "network") menuModel?.note = reply.message
                 else if (bar.syncStatus == null) bar.syncStatus = "Starting ${protocol.label}"
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

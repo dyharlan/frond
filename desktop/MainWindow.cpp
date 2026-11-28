@@ -1287,6 +1287,15 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
         }
         if (command == "db-list") { databasesReply(ok, code, message); return; }
         if (command == "psion-files") { psionFilesReply(ok, message); return; }
+        // The reply carries the sync's result.
+        if (command == "psion-sync") {
+            if (stopping) return;
+            if (ok) notify(tr("Sync complete: %1").arg(message), 10000);
+            else if (code == "cancelled") notify(tr("Cancelled."));
+            else { log->appendPlainText(tr("Sync failed: %1").arg(message)); notify(tr("Sync failed: %1").arg(message), 10000); }
+            if (syncWindow && !QApplication::activeModalWidget()) syncWindow->refresh();
+            return;
+        }
         if (command == "psion-backup" || command == "psion-restore") {
             if (stopping) return;
             if (ok) notify(command == "psion-backup" ? tr("C: backed up.") : tr("C: restored."));
@@ -2227,7 +2236,8 @@ void MainWindow::refresh() {
                       caps.sound && runningPreferences.audio, modes);
     const bool syncButton = frondDesktopSync::startsFromBar(currentDevice());
     const auto syncLabel = !syncButton ? QString() : protocol == frondDesktopSync::Protocol::hotSync ? tr("HotSync") :
-                           protocol == frondDesktopSync::Protocol::activeSync ? tr("ActiveSync") : QString();
+                           protocol == frondDesktopSync::Protocol::activeSync ? tr("ActiveSync") :
+                           protocol == frondDesktopSync::Protocol::psion ? tr("Sync") : QString();
     runningBar->setSyncButton(syncLabel, protocol == frondDesktopSync::Protocol::activeSync ? "activesync" : "hotsync",
                               syncAvailable && !syncRunning && enabled && !outOfCradle());
     if (fullScreenOn) showOverlayBar(overlayBarShown);
@@ -3655,7 +3665,10 @@ void MainWindow::showSyncManager() {
     }
     // Opened during a session: only what applies to that device's kind.
     const auto protocol = client.running() ? frondDesktopSync::protocol(runningDevice) : frondDesktopSync::Protocol::none;
-    syncWindow->setDeviceKind(protocol == frondDesktopSync::Protocol::hotSync ? "palm" : protocol == frondDesktopSync::Protocol::activeSync ? "winmo" : "");
+    syncWindow->setDeviceKind(protocol == frondDesktopSync::Protocol::hotSync      ? "palm"
+                              : protocol == frondDesktopSync::Protocol::activeSync ? "winmo"
+                              : protocol == frondDesktopSync::Protocol::psion      ? "psion"
+                                                                                   : "");
     syncWindow->show();
     syncWindow->refresh();
     syncWindow->raise();
@@ -3697,6 +3710,10 @@ void MainWindow::startSync() {
         send("activesync-start", "ask");
         return;
     }
+    if (frondDesktopSync::protocol(runningDevice) == frondDesktopSync::Protocol::psion) {
+        send("psion-sync");
+        return;
+    }
     QString connection;
     if (deviceProfileNetworkHotSync5(frondFirmware::profile(runningDevice))) {
         const auto selected = library.FindProfile(assignment->profileId);
@@ -3714,7 +3731,8 @@ void MainWindow::showSyncStatus(const QString& state) {
     syncRunning = state.startsWith("syncing ");
     if (wasRunning != syncRunning) refresh();
     const bool active = frondDesktopSync::protocol(runningDevice) == frondDesktopSync::Protocol::activeSync;
-    const auto label = active ? tr("ActiveSync") : tr("HotSync");
+    const bool psion = frondDesktopSync::protocol(runningDevice) == frondDesktopSync::Protocol::psion;
+    const auto label = active ? tr("ActiveSync") : psion ? tr("Sync") : tr("HotSync");
     const bool question = active && syncRunning && state.section(' ', 2, 2) == "partnership-question";
     askPartnership(question);
     if (question) notify(tr("ActiveSync: waiting for an answer"), 0);
