@@ -16,6 +16,7 @@
 #include "system_state.h"
 #include "arm710_cost.h"
 #include "xscale_cost.h"
+#include "jit_dynarmic.h"
 
 namespace {
 constexpr uint32_t ramSize = 4u << 20, ttb = 0x300000, l2 = 0x304000, code = 0x1000;
@@ -542,6 +543,17 @@ void pcOperand(Machine& m) {
     m.step();
     assert(m.reg(1) == 0x108);
 }
+// Fast blocks' p15 slot: the words the ARM710T's handler refuses but the slot's own callbacks would run go
+// to the interpreter, which raises undefined; the rest stay in the slot.
+void jitSlot(Machine& m) {
+    const uint32_t dropped[] = {0xee030f11, 0xee030f30, 0xee130f11, 0xee130f70, 0xee070f35};
+    for (uint32_t w : dropped) {
+        assert(jitCp15SlotWord920(w) && !jitCp15SlotWord710(w));
+        undefined(m, w);
+    }
+    const uint32_t kept[] = {mcr(3, 0), mrc(3, 0), mrc(0, 0), mrc(1, 0), mrc(2, 0), mrc(5, 0), mrc(6, 0)};
+    for (uint32_t w : kept) assert(jitCp15SlotWord710(w));
+}
 }
 
 int main() {
@@ -552,6 +564,7 @@ int main() {
         aborts(m);
         costs(m);
         pcOperand(m);
+        jitSlot(m);
     }
     // Fast has no JIT for the ARM710T and runs the interpreter.
     {

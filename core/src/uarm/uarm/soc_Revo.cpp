@@ -173,7 +173,7 @@ uint64_t SocRevo::Run(uint64_t maxCycles, uint64_t cyclesPerSecond) {
     // Original and Faster run the CPU at PWRCNT's clock times the multiplier. Uncapped (and --mips) give it
     // cyclesPerSecond clocks a guest second, never fewer than PWRCNT's clock; guest time stays on real time.
     if (FollowsCoreClock()) machine->setClockMultiplier(ClockMultiplierNum(), ClockMultiplierDen());
-    else machine->setClockMultiplier(std::max<uint64_t>(cyclesPerSecond, machine->soc.cpuHz()), machine->soc.cpuHz());
+    else machine->setClockRate(cyclesPerSecond);
     const auto started = std::chrono::steady_clock::now();
     for (;;) {
         PumpInput();

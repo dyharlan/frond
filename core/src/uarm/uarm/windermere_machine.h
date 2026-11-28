@@ -119,7 +119,10 @@ class WindermereMachine {
     // Faster and Uncapped: the CPU runs num / den times the clock PWRCNT picks, with guest time, the timers
     // and the RTC as at that clock. 1 / 1 is Original. Not saved; the runner sets it.
     void setClockMultiplier(uint64_t num, uint64_t den);
-    // CPU clocks a guest second: soc.cpuHz() times the multiplier.
+    // Uncapped: the CPU runs hz clocks a guest second, or PWRCNT's clock when that's more, read at every use
+    // so a PWRCNT change inside a run takes effect at once. Ends a multiplier; setClockMultiplier ends it.
+    void setClockRate(uint64_t hz);
+    // CPU clocks a guest second: soc.cpuHz() times the multiplier, or the rate.
     uint64_t runHz() const;
 
     // Keeps the pc of the last n instructions, one instruction per step while on.
@@ -193,7 +196,7 @@ class WindermereMachine {
     uint64_t nsRest = 0, rest512k = 0, rest2k = 0, rest32k = 0;
     std::vector<uint32_t> history;
     size_t historyNext = 0;
-    uint64_t multiplierNum = 1, multiplierDen = 1;
+    uint64_t multiplierNum = 1, multiplierDen = 1, fixedHz = 0;
     // Poll skip: the loops this ROM has (a bit each), the loop whose read ended the last batch (index + 1),
     // and the pass start kept to compare the next one with.
     uint32_t pollLoopsFound = 0;

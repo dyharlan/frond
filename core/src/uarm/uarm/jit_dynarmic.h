@@ -288,4 +288,13 @@ inline bool jitCp15SlotWord920(uint32_t w) {
     return op2 == 0 || op2 == 2;
 }
 
+// The ARM710T's p15 slot: the ARM920T's words less the ones its coprocessor 15 makes undefined but the
+// slot's own callbacks would run: c3 with CRm or op2 not 0, and MCR c7, c5, 1. Those go to the interpreter.
+inline bool jitCp15SlotWord710(uint32_t w) {
+    if (!jitCp15SlotWord920(w)) return false;
+    const uint32_t crn = (w >> 16) & 15, crm = w & 15, op2 = (w >> 5) & 7;
+    if (crn == 3) return crm == 0 && op2 == 0;
+    return !(!(w & (1u << 20)) && crn == 7 && crm == 5 && op2 == 1);
+}
+
 #endif

@@ -7243,10 +7243,11 @@ bool cpuJitPlain(ArmCpu *cpu, uint32_t pc, uint32_t word, bool thumb) {
     if (cpuPrvFastBlocksModel(cpu)) {
         // Fast blocks: MRC and MCR p15, 0, Rd, c3, c0, 0 (the domain access control register) run in the JIT's
         // p15 slot, which does what the ARM920T's coprocessor 15 does for them. So do the slot's other words
-        // (jitCp15SlotWord920: ID, control and table base reads, cache operations), through its handler.
+        // (jitCp15SlotWord920: ID, control and table base reads, cache operations), through its handler. The
+        // ARM710T's slot (jitCp15SlotWord710) leaves out the words its handler refuses.
         const bool dacr = cpu->jitBlocks && !thumb && (word & 0x0fef0fff) == 0x0e030f10 && ((word >> 12) & 15) != 15;
         if (cpu->jitBlocks && !thumb && !dacr && ((word >> 12) & 15) != 15 && (word >> 28) != 15 &&
-            jitCp15SlotWord920(word)) {
+            (cpu->model == ArmCpuModel::arm710t ? jitCp15SlotWord710(word) : jitCp15SlotWord920(word))) {
             // As below, a fetch buffer word other than memory's stays with the interpreter.
             uint32_t buffered;
             return !(icacheBufferedWord(cpu->ic, pc & ~3u, &buffered) && buffered != word);

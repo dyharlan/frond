@@ -420,6 +420,19 @@ void testClockMultiplier() {
     assert(doubled * 2 >= plain - 2 && doubled * 2 <= plain + 2);
     m->setClockMultiplier(0, 0);
     assert(m->runHz() == hz);
+    // Uncapped's rate, never under PWRCNT's clock, follows a PWRCNT change at once.
+    m->setClockRate(100000000);
+    assert(m->runHz() == 100000000);
+    m->setClockRate(1000);
+    assert(m->runHz() == hz);
+    m->soc.power.pwrcnt ^= 4;
+    const uint64_t other = m->soc.cpuHz();
+    assert(other != hz && m->runHz() == other);
+    m->setClockRate(100000000);
+    assert(m->runHz() == 100000000);
+    m->soc.power.pwrcnt ^= 4;
+    m->setClockMultiplier(1, 1);
+    assert(m->runHz() == hz);
 }
 
 int main() {

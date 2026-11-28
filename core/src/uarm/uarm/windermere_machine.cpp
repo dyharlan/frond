@@ -175,10 +175,17 @@ void WindermereMachine::setClockMultiplier(uint64_t num, uint64_t den) {
     if (!num || !den) num = den = 1;
     multiplierNum = num;
     multiplierDen = den;
+    fixedHz = 0;
+}
+
+void WindermereMachine::setClockRate(uint64_t hz) {
+    multiplierNum = multiplierDen = 1;
+    fixedHz = hz;
 }
 
 uint64_t WindermereMachine::runHz() const {
     const uint64_t hz = soc.cpuHz();
+    if (fixedHz) return std::max(fixedHz, hz);
     if (multiplierNum == multiplierDen) return hz;
     return std::max<uint64_t>(1, uint64_t(__uint128_t(hz) * multiplierNum / multiplierDen));
 }
