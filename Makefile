@@ -289,8 +289,9 @@ test-sync-pim: $(COMMON_LIB)
 test: test-epoc-pim
 test-epoc-pim: $(COMMON_LIB)
 	mkdir -p $(OBJ_ROOT)
-	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -Icore/src/common/sync tests/epoc-pim.cpp $(COMMON_LIB) -lpthread \
-		-o $(OBJ_ROOT)/test-epoc-pim
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -D_GLIBCXX_ASSERTIONS -Icore/src/common -Icore/src/common/sync \
+		tests/epoc-pim.cpp core/src/common/sync/EpocStore.cpp core/src/common/sync/EpocPim.cpp \
+		core/src/common/sync/PsionSync.cpp $(COMMON_LIB) -lpthread -o $(OBJ_ROOT)/test-epoc-pim
 	timeout 120 $(OBJ_ROOT)/test-epoc-pim $(OBJ_ROOT)/epoc-pim-work
 
 .PHONY: test-sync-airsync

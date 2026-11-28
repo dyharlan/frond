@@ -678,8 +678,9 @@ class DesktopControl {
                 return true;
             }
         };
-        auto run = [&](frondNative::PsionJob work, bool checkpoint, uint64_t bytes = 0) {
-            auto r = frondNative::runPsionJob(revo, work, checkpoint, cancelled, bytes);
+        auto run = [&](frondNative::PsionJob work, bool checkpoint, uint64_t bytes = 0,
+                       const frondNative::PsionSettle& settle = {}) {
+            auto r = frondNative::runPsionJob(revo, work, checkpoint, cancelled, bytes, settle);
             revo.SetFramebufferDirty();
             return Reply{r.ok, r.code, r.message};
         };
@@ -711,9 +712,9 @@ class DesktopControl {
         }
         if (command == "psion-sync") {
             if (!path.empty()) return {false, "argument", "This command takes no argument."};
-            return run([](Remote& remote, std::function<void(JobResult)> done) {
-                frondPlp::SyncPsionPim(remote, std::move(done));
-            }, true);
+            frondPlp::PsionPimSync sync;
+            return run([&sync](Remote& remote, std::function<void(JobResult)> done) { sync.Start(remote, std::move(done)); },
+                       true, 0, [&sync](bool ok, std::string& message) { return sync.Settle(ok, message); });
         }
         if (command == "psion-backup" || command == "psion-restore") {
             if (!frondPosix::IsAbsolutePath(path)) return {false, "argument", "An absolute folder path is required."};

@@ -56,9 +56,12 @@ inline bool psionPath(const std::string& path, char drive, std::string& out, boo
 
 // Runs job with the link on soc's dock port. checkpoint: a failure loads the state from before the job.
 // cancelled is asked between slices. The job's guest time limit grows with the bytes it moves over the link
-// (frondPlp::JobLimitNs), starting from expectedBytes.
+// (frondPlp::JobLimitNs), starting from expectedBytes. settle, when given, runs once the link is gone: with true
+// after a job that worked (false back fails the job, so the checkpoint is loaded), with false after one that
+// didn't, once the checkpoint is loaded.
+using PsionSettle = std::function<bool(bool ok, std::string& message)>;
 inline PsionJobReply runPsionJob(SocRevo& soc, const PsionJob& job, bool checkpoint, const std::function<bool()>& cancelled,
-                                 uint64_t expectedBytes = 0) {
+                                 uint64_t expectedBytes = 0, const PsionSettle& settle = {}) {
     HostUartPort* port = soc.SerialHostPort();
     if (!port) return {false, "unsupported", "This device has no dock port."};
     std::vector<uint8_t> saved;
@@ -143,6 +146,10 @@ inline PsionJobReply runPsionJob(SocRevo& soc, const PsionJob& job, bool checkpo
     // The host first: its pending callbacks (the job's state) go while the remote they were made with is still there.
     host.reset();
     remote.reset();
+    if (reply.ok && settle && !settle(true, reply.message)) {
+        reply.ok = false;
+        reply.code = "failed";
+    }
     if (!reply.ok && checkpoint) {
         if (soc.Load(saved.size(), saved.data()))
             reply.message += (!reply.message.empty() && reply.message.back() == '.' ? " " : ". ") +
@@ -150,6 +157,7 @@ inline PsionJobReply runPsionJob(SocRevo& soc, const PsionJob& job, bool checkpo
         else
             reply.message += " The checkpoint couldn't be loaded back.";
     }
+    if (!reply.ok && settle) settle(false, reply.message);
     return reply;
 }
 

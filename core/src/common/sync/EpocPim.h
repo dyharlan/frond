@@ -14,6 +14,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 
 #include "EpocStore.h"
@@ -70,6 +71,9 @@ class EpocContacts {
     int colId{-1}, colType{-1}, colUid{-1}, colModified{-1}, colAttributes{-1}, colReplication{-1}, colDelete{-1},
         colBlob{-1};
     std::vector<Row> rows;
+    const EpocTable* groupTable{nullptr};
+    std::vector<EpocRow> groups;
+    std::set<int32_t> removed;  // since the last Save, to leave their groups
     std::vector<TemplateField> templ;
     std::string identity;
     int64_t nextId{0};

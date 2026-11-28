@@ -325,6 +325,12 @@ bool EpocDatabase::ReadToken(const EpocTable& table, Token& token, std::string& 
     return true;
 }
 
+uint32_t EpocDatabase::NextAutoIncrement(const EpocTable& table) const {
+    Token token;
+    std::string error;
+    return ReadToken(table, token, error) ? token.autoIncrement : 0;
+}
+
 namespace {
 
 // DBMS packs null flags and bit columns into bytes taken from the row as they're first needed.
@@ -580,7 +586,7 @@ bool EpocDatabase::WriteIndex(const EpocIndex& index, int, const std::vector<std
                 if (depth == 1 || p.size() < 8) continue;
                 const uint32_t count = std::min<uint32_t>(Get32(p, 0), (pageSize - 8) / 8);
                 next.push_back(Get32(p, 4) >> 4);
-                for (uint32_t k = 0; k < count && 12 + 8 * k <= p.size(); ++k) next.push_back(Get32(p, 8 + 8 * k + 4) >> 4);
+                for (uint32_t k = 0; k < count && 16 + 8 * k <= p.size(); ++k) next.push_back(Get32(p, 8 + 8 * k + 4) >> 4);
             }
             level = std::move(next);
         }

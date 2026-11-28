@@ -4,16 +4,36 @@
 // The Psion's Contacts synced with the sync manager's profile over its link, as a HotSync does for a Palm:
 // with the programs that have C: files open closed, C:\System\Data\Contacts.cdb is read, merged with the
 // profile (EpocContactSync) and, when it changed, written back under another name and swapped in. The
-// profile's changes are kept only once the file is in place. The sync manager's status shows it like any
-// other sync. Runs on the link's callbacks; the caller takes the dock port and a checkpoint.
+// sync manager's status shows it like any other sync.
+//
+// The profile's changes wait for Settle, which the caller runs once the whole job, programs started again
+// included, has ended: Settle(true) keeps them, Settle(false) drops them. A job that fails or is cancelled
+// loads the checkpoint, so the Psion and the profile go back together. Start runs on the link's callbacks,
+// Settle after the link is gone. The status ends in Settle, or in the destructor when Settle never ran.
 
 #include <functional>
+#include <memory>
+#include <string>
 
 #include "PsionBackup.h"
 
 namespace frondPlp {
 
-void SyncPsionPim(Remote& remote, std::function<void(JobResult)> done);
+class PsionPimSync {
+   public:
+    PsionPimSync();
+    ~PsionPimSync();
+    void Start(Remote& remote, std::function<void(JobResult)> done);
+    // False when the changes couldn't be kept (message says why): the caller then loads the checkpoint and
+    // calls Settle(false).
+    bool Settle(bool ok, std::string& message);
+
+    struct Session;
+
+   private:
+    std::shared_ptr<Session> session;
+    bool owns{false}, settled{false};
+};
 
 }  // namespace frondPlp
 

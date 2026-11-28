@@ -268,6 +268,9 @@ Bytes EpocContacts::Encode(const std::map<uint32_t, Field>& fields) const {
 bool EpocContacts::Load(const Bytes& file, std::string& error) {
     rows.clear();
     templ.clear();
+    groups.clear();
+    removed.clear();
+    groupTable = nullptr;
     changed = false;
     if (!store.Load(file, error)) return false;
     if (store.Uid(1) != contactsUid2) return error = "This isn't a Contacts file.", false;
@@ -305,7 +308,9 @@ bool EpocContacts::Load(const Bytes& file, std::string& error) {
         const auto& v = row.row.values;
         nextId = std::max(nextId, v[size_t(colId)].number + 1);
         const auto type = uint32_t(v[size_t(colType)].number);
-        row.contact = type == contactCard && !v[size_t(colType)].null;
+        // A row EPOC has marked deleted is kept as it is and counts as gone.
+        row.contact = type == contactCard && !v[size_t(colType)].null &&
+                      (v[size_t(colDelete)].null || v[size_t(colDelete)].number == 0);
         if (type == contactTemplate && !haveTemplate) {
             haveTemplate = true;
             const Bytes& blob = v[size_t(colBlob)].bytes;
@@ -336,7 +341,11 @@ bool EpocContacts::Load(const Bytes& file, std::string& error) {
         rows.push_back(std::move(row));
     }
     if (!haveTemplate) return error = "This Contacts file has no template.", false;
-    nextId = std::max<int64_t>(nextId, 1);
+    groupTable = db.Table("GROUPS");
+    if (groupTable && (groupTable->Column("CM_Members") < 0 || !db.Read(*groupTable, groups, error)))
+        return error = "This Contacts file's groups are damaged.", false;
+    // New contacts take ids from the auto-increment count, so a deleted contact's id isn't used again.
+    nextId = std::max<int64_t>({nextId, int64_t(db.NextAutoIncrement(*table)), 1});
     clock = EpocNow();
     return true;
 }
@@ -517,6 +526,7 @@ bool EpocContacts::Remove(int32_t id) {
     for (auto it = rows.begin(); it != rows.end(); ++it) {
         if (it->contact && it->row.values[size_t(colId)].number == id) {
             rows.erase(it);
+            removed.insert(id);
             changed = true;
             return true;
         }
@@ -528,6 +538,34 @@ bool EpocContacts::Save(Bytes& out, std::string& error) {
     std::vector<EpocRow> list;
     for (const auto& row : rows) list.push_back(row.row);
     if (!db.Write(*table, list, error)) return false;
+    // Removed contacts leave their groups. Members are a contact id array: an Int32 count, then the ids; a
+    // value in any other shape is left alone.
+    bool groupsChanged = false;
+    if (groupTable && !removed.empty()) {
+        const int col = groupTable->Column("CM_Members");
+        for (auto& g : groups) {
+            auto& v = g.values[size_t(col)];
+            if (v.null || v.bytes.size() < 4) continue;
+            const uint32_t count = Get32(v.bytes, 0);
+            if (size_t(count) * 4 + 4 != v.bytes.size()) continue;
+            Bytes kept;
+            uint32_t left = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t member = Get32(v.bytes, 4 + 4 * i);
+                if (removed.count(int32_t(member))) continue;
+                Put32(kept, member);
+                ++left;
+            }
+            if (left == count) continue;
+            Bytes value;
+            Put32(value, left);
+            value.insert(value.end(), kept.begin(), kept.end());
+            v.bytes = std::move(value);
+            groupsChanged = true;
+        }
+    }
+    if (groupsChanged && !db.Write(*groupTable, groups, error)) return false;
+    removed.clear();
     out = store.Save();
     return true;
 }

@@ -104,6 +104,9 @@ class EpocDatabase {
     // Writes rows as the table's whole contents in this order: clusters, token and every index (each a
     // single Int32 key) rebuilt. An auto-increment column's next value stays above every row's.
     bool Write(const EpocTable& table, const std::vector<EpocRow>& rows, std::string& error);
+    // The auto-increment column's next value as the table keeps it (it doesn't go down when rows go), 0 if
+    // the token can't be read.
+    uint32_t NextAutoIncrement(const EpocTable& table) const;
 
    private:
     struct Token {

@@ -1,5 +1,6 @@
-// EPOC Contacts.cdb on the host: synthetic databases written, read back and merged with a profile.
-// With EPOC_CONTACTS set to a Contacts.cdb, it is also read and written back unchanged in content.
+// EPOC Contacts.cdb on the host: synthetic databases written, read back and merged with a profile, and the
+// psion-sync session against a Psion kept in memory. With EPOC_CONTACTS set to a Contacts.cdb, it is also read
+// and written back unchanged in content.
 
 #include <cstdio>
 #include <cstdlib>
@@ -7,6 +8,8 @@
 #include <fstream>
 
 #include "EpocPim.h"
+#include "PsionSync.h"
+#include "SyncManager.h"
 
 using namespace frondSync;
 
@@ -26,6 +29,57 @@ PimRecord Person(const std::string& first, const std::string& last) {
     r.fields["firstName"] = first;
     r.fields["lastName"] = last;
     return r;
+}
+
+uint32_t Le32(const Bytes& b, size_t at) {
+    return uint32_t(b[at]) | uint32_t(b[at + 1]) << 8 | uint32_t(b[at + 2]) << 16 | uint32_t(b[at + 3]) << 24;
+}
+void Add32(Bytes& b, uint32_t v) {
+    for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i)));
+}
+
+// A contact blob's fields by template index: attributes and the value as stored.
+using Blob = std::map<uint32_t, std::pair<uint32_t, Bytes>>;
+Blob ParseBlob(const Bytes& blob) {
+    Blob out;
+    const uint32_t header = Le32(blob, 0), count = Le32(blob, header);
+    std::set<uint32_t> starts{header};
+    for (uint32_t i = 0; i < count; ++i) starts.insert(Le32(blob, header + 8 + 8 * i));
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t attributes = Le32(blob, header + 4 + 8 * i), offset = Le32(blob, header + 8 + 8 * i);
+        out[attributes >> 22] = {attributes, Bytes(blob.begin() + offset, blob.begin() + *starts.upper_bound(offset))};
+    }
+    return out;
+}
+Bytes BuildBlob(const Blob& fields) {
+    Bytes blob(4, 0), header;
+    Add32(header, uint32_t(fields.size()));
+    for (const auto& [index, f] : fields) {
+        Add32(header, f.first);
+        Add32(header, uint32_t(blob.size()));
+        blob.insert(blob.end(), f.second.begin(), f.second.end());
+    }
+    const uint32_t at = uint32_t(blob.size());
+    for (int i = 0; i < 4; ++i) blob[size_t(i)] = uint8_t(at >> (8 * i));
+    blob.insert(blob.end(), header.begin(), header.end());
+    return blob;
+}
+Bytes Text(const std::string& text) {
+    Bytes b;
+    Add32(b, uint32_t(text.size()));
+    b.push_back(uint8_t(text.size() * 2 + 1));
+    b.insert(b.end(), text.begin(), text.end());
+    return b;
+}
+
+// Changes a saved file's tables in place.
+Bytes EditTables(const Bytes& file, const std::function<void(EpocStore&, EpocDatabase&)>& edit) {
+    EpocStore store;
+    EpocDatabase db;
+    std::string error;
+    CHECK(store.Load(file, error) && db.Load(store, error));
+    edit(store, db);
+    return store.Save();
 }
 
 std::map<std::string, std::string> Fields(const EpocContacts& book, int32_t id) {
@@ -141,6 +195,136 @@ void ContactsRoundTrip() {
     got = Fields(third, newId);
     CHECK(got["phone1"] == "5550001" || got["phone1"] == "555 0001");
     CHECK(got.count("phone2") && !got.count("phone3"));
+}
+
+// Birthday, the display name and a field Frond doesn't know stay as they were through an edit.
+void UnmappedFieldsKept() {
+    EpocContacts book;
+    std::string error;
+    CHECK(book.Load(EpocContacts::MakeEmpty(0xe324fb56242e53), error));
+    int32_t id = 0;
+    std::string hash;
+    CHECK(book.Put(0, Person("Ada", "Lovelace"), id, hash, error));
+    Bytes file;
+    CHECK(book.Save(file, error));
+    // Template places in MakeEmpty: birthday 32, displayName 34; 40 isn't in the template.
+    const Bytes birthday{8, 0, 0, 0, 0x00, 0x40, 0x1d, 0x5a, 0x8e, 0xbb, 0xd1, 0x00};
+    const Bytes display = Text("Ada L."), unknown = Text("kept as it is");
+    Blob extra;
+    file = EditTables(file, [&](EpocStore&, EpocDatabase& db) {
+        const auto* t = db.Table("CONTACTS");
+        std::vector<EpocRow> rows;
+        CHECK(db.Read(*t, rows, error));
+        const int blobColumn = t->Column("CM_TextBlob"), idColumn = t->Column("CM_Identifier");
+        for (auto& r : rows) {
+            if (r.values[size_t(idColumn)].number != id) continue;
+            auto fields = ParseBlob(r.values[size_t(blobColumn)].bytes);
+            fields[32] = {32u << 22 | 0x200 | 0x3c, birthday};
+            fields[34] = {34u << 22 | 0x200 | 0x05, display};
+            fields[40] = {40u << 22 | 0x200, unknown};
+            extra = fields;
+            r.values[size_t(blobColumn)].bytes = BuildBlob(fields);
+        }
+        CHECK(db.Write(*t, rows, error));
+    });
+    CHECK(book.Load(file, error));
+    PimRecord edit = book.Contacts().at(0).record;
+    CHECK(!edit.fields.count("birthday") && !edit.fields.count("displayName"));
+    edit.fields["title"] = "Countess";
+    int32_t same = 0;
+    CHECK(book.Put(id, edit, same, hash, error) && same == id);
+    CHECK(book.Save(file, error));
+    EditTables(file, [&](EpocStore&, EpocDatabase& db) {
+        const auto* t = db.Table("CONTACTS");
+        std::vector<EpocRow> rows;
+        CHECK(db.Read(*t, rows, error));
+        for (auto& r : rows) {
+            if (r.values[size_t(t->Column("CM_Identifier"))].number != id) continue;
+            const auto fields = ParseBlob(r.values[size_t(t->Column("CM_TextBlob"))].bytes);
+            for (const uint32_t index : {32u, 34u, 40u}) CHECK(fields.count(index) && fields.at(index) == extra.at(index));
+        }
+    });
+    CHECK(Fields(book, id)["title"] == "Countess");
+}
+
+// A row EPOC marked deleted isn't a contact; a removed contact leaves its groups; new ids carry on from the
+// auto-increment count, not from the highest id left.
+void DeletedRowsAndGroups() {
+    EpocContacts book;
+    std::string error;
+    CHECK(book.Load(EpocContacts::MakeEmpty(0xe324fb56242e53), error));
+    std::vector<int32_t> ids;
+    std::string hash;
+    for (const char* last : {"Babbage", "Lovelace", "Hopper"}) {
+        int32_t id = 0;
+        CHECK(book.Put(0, Person("X", last), id, hash, error));
+        ids.push_back(id);
+    }
+    Bytes file;
+    CHECK(book.Save(file, error));
+    file = EditTables(file, [&](EpocStore&, EpocDatabase& db) {
+        const auto* t = db.Table("CONTACTS");
+        std::vector<EpocRow> rows;
+        CHECK(db.Read(*t, rows, error));
+        for (auto& r : rows)
+            if (r.values[size_t(t->Column("CM_Identifier"))].number == ids[0]) r.values[size_t(t->Column("CM_DeleteFlag"))].number = 1;
+        CHECK(db.Write(*t, rows, error));
+        const auto* g = db.Table("GROUPS");
+        EpocRow group;
+        group.values.resize(2);
+        group.values[0].null = false;
+        group.values[0].number = 50;
+        group.values[1].null = false;
+        Add32(group.values[1].bytes, 3);
+        for (auto id : ids) Add32(group.values[1].bytes, uint32_t(id));
+        CHECK(db.Write(*g, {group}, error));
+    });
+    CHECK(book.Load(file, error));
+    CHECK(book.Contacts().size() == 2 && Fields(book, ids[0]).empty());
+    CHECK(!book.Remove(ids[0]));
+    CHECK(book.Remove(ids[2]));
+    CHECK(book.Save(file, error));
+    CHECK(book.Load(file, error));
+    int32_t added = 0;
+    CHECK(book.Put(0, Person("Y", "Turing"), added, hash, error) && added == ids[2] + 1);
+    EditTables(file, [&](EpocStore&, EpocDatabase& db) {
+        std::vector<EpocRow> rows;
+        CHECK(db.Read(*db.Table("GROUPS"), rows, error) && rows.size() == 1);
+        Bytes members;
+        Add32(members, 2);
+        Add32(members, uint32_t(ids[0]));
+        Add32(members, uint32_t(ids[1]));
+        CHECK(rows[0].values[1].bytes == members);
+        // The row marked deleted is still there for EPOC.
+        CHECK(db.Read(*db.Table("CONTACTS"), rows, error) && rows.size() == 3);
+    });
+}
+
+// An index page cut short is read only as far as it goes.
+void DamagedIndexPage() {
+    EpocContacts book;
+    std::string error;
+    CHECK(book.Load(EpocContacts::MakeEmpty(0xe324fb56242e53), error));
+    std::string hash;
+    for (int i = 0; i < 130; ++i) {
+        int32_t id = 0;
+        CHECK(book.Put(0, Person("N" + std::to_string(i), "Person"), id, hash, error));
+    }
+    Bytes file;
+    CHECK(book.Save(file, error));
+    file = EditTables(file, [&](EpocStore& store, EpocDatabase& db) {
+        const auto* t = db.Table("CONTACTS");
+        CHECK(!t->indexes.empty());
+        const Bytes& token = store.Stream(t->indexes[0].token);
+        CHECK(token.size() > 8 && token[8] >= 2);
+        const uint32_t root = Le32(token, 4) >> 4;
+        Bytes cut(store.Stream(root).begin(), store.Stream(root).begin() + 12);
+        store.Set(root, cut);
+        std::vector<EpocRow> rows;
+        CHECK(db.Read(*t, rows, error));
+        CHECK(db.Write(*t, rows, error));
+    });
+    CHECK(book.Load(file, error) && book.Contacts().size() == 130);
 }
 
 struct Scratch {
@@ -268,6 +452,174 @@ void Merge(const std::filesystem::path& work) {
     CHECK(!Sync(s.profile, psion, counts).empty() && counts.uploaded == 1);
 }
 
+// A Psion's C: in memory for the psion-sync session, answering at once. With hangExec, starting a program
+// again never answers, as when the job is cancelled there.
+struct MemoryPsion final : frondPlp::Remote {
+    std::map<std::string, Bytes> files;
+    bool hangExec{false}, contactsOpen{true};
+    std::vector<std::function<void()>> held;
+    void Dir(const std::string&, std::function<void(int32_t, std::vector<frondPlp::DirEntry>)> done) override { done(0, {}); }
+    void Read(const std::string& path, std::function<void(int32_t, Bytes)> done) override {
+        auto it = files.find(path);
+        if (it == files.end()) return done(frondPlp::errNotFound, {});
+        done(0, it->second);
+    }
+    void Write(const std::string& path, const Bytes& data, Done done) override {
+        files[path] = data;
+        done(0);
+    }
+    void MakeDir(const std::string&, Done done) override { done(0); }
+    void Delete(const std::string& path, Done done) override { done(files.erase(path) ? 0 : frondPlp::errNotFound); }
+    void RemoveDir(const std::string&, Done done) override { done(0); }
+    void Rename(const std::string& from, const std::string& to, Done done) override {
+        auto it = files.find(from);
+        if (it == files.end()) return done(frondPlp::errNotFound);
+        files[to] = it->second;
+        files.erase(from);
+        done(0);
+    }
+    void SetAttributes(const std::string&, uint32_t, uint32_t, Done done) override { done(0); }
+    void SetModified(const std::string&, uint64_t, Done done) override { done(0); }
+    void DriveInfo(char, std::function<void(int32_t, frondPlp::Rfsv32::DriveInfo)> done) override { done(0, {}); }
+    void Exec(const std::string&, const std::string&, Done done) override {
+        contactsOpen = true;
+        if (hangExec) held.push_back([done] { done(0); });
+        else done(0);
+    }
+    void Programs(char, std::function<void(int32_t, std::vector<frondPlp::Rpcs::Process>)> done) override {
+        std::vector<frondPlp::Rpcs::Process> list;
+        if (contactsOpen) list.push_back({"Contacts.$1", ""});
+        done(0, list);
+    }
+    void CommandLine(const std::string&, std::function<void(int32_t, std::string)> done) override {
+        done(0, "Z:\\System\\Apps\\Contacts\\Contacts.app");
+    }
+    void Stop(const std::string&, Done done) override {
+        contactsOpen = false;
+        done(0);
+    }
+};
+
+const std::string psionContacts = "C:\\System\\Data\\Contacts.cdb";
+
+std::set<std::string> PsionNames(const MemoryPsion& psion) {
+    EpocContacts book;
+    std::string error;
+    CHECK(book.Load(psion.files.at(psionContacts), error));
+    std::set<std::string> names;
+    for (const auto& c : book.Contacts()) names.insert(c.record.fields.at("lastName"));
+    return names;
+}
+
+// One whole psion-sync as runPsionJob runs it: the job, then Settle.
+frondPlp::JobResult PsionSync(MemoryPsion& psion) {
+    frondPlp::PsionPimSync sync;
+    frondPlp::JobResult result{-1, "not finished"};
+    bool finished = false;
+    sync.Start(psion, [&](frondPlp::JobResult r) { result = std::move(r); finished = true; });
+    CHECK(finished);
+    std::string message = result.message;
+    CHECK(sync.Settle(result.ok(), message));
+    return result;
+}
+
+std::set<std::string> ProfileNames(const std::filesystem::path& root) {
+    SyncLibrary library;
+    std::string error;
+    CHECK(library.Open(root.u8string(), error));
+    const auto info = library.FindProfile("Default");
+    CHECK(bool(info));
+    SyncProfile profile;
+    CHECK(profile.Open(library.ProfilePath(*info), error));
+    std::set<std::string> names;
+    for (auto& r : profile.PimRecords(PimKind::contacts)) names.insert(r.fields["lastName"]);
+    return names;
+}
+
+void Session(const std::filesystem::path& work) {
+    const auto root = work / "session";
+    std::filesystem::remove_all(root);
+    SyncOptions options;
+    options.root = root.u8string();
+    options.machineKey = "revo-test";
+    SyncManager::Get().Configure(options);
+    auto syncing = [] { return SyncManager::Get().Status().state == SyncStatus::State::syncing; };
+
+    MemoryPsion psion;
+    EpocContacts book;
+    std::string error, hash;
+    CHECK(book.Load(EpocContacts::MakeEmpty(0xe324fb56242e53), error));
+    int32_t id = 0;
+    for (const char* last : {"Babbage", "Lovelace"}) CHECK(book.Put(0, Person("X", last), id, hash, error));
+    CHECK(book.Save(psion.files[psionContacts], error));
+    auto r = PsionSync(psion);
+    CHECK(r.ok() && !syncing());
+    CHECK(ProfileNames(root) == std::set<std::string>({"Babbage", "Lovelace"}));
+
+    // The profile drops Babbage and adds Hopper; the job is cancelled after the swap, while Contacts starts
+    // again, and the checkpoint puts the old file back.
+    {
+        SyncLibrary library;
+        CHECK(library.Open(root.u8string(), error));
+        SyncProfile profile;
+        CHECK(profile.Open(library.ProfilePath(*library.FindProfile("Default")), error));
+        for (auto& rec : profile.PimRecords(PimKind::contacts))
+            if (rec.fields["lastName"] == "Babbage") CHECK(profile.DeletePimRecord(rec.id, rec.revision, error));
+        PimRecord hopper = Person("Grace", "Hopper");
+        CHECK(profile.SavePimRecord(hopper, error));
+    }
+    const auto checkpoint = psion.files;
+    {
+        frondPlp::PsionPimSync sync;
+        bool finished = false;
+        psion.hangExec = true;
+        sync.Start(psion, [&](frondPlp::JobResult) { finished = true; });
+        CHECK(!finished && syncing());
+        CHECK(PsionNames(psion) == std::set<std::string>({"Lovelace", "Hopper"}));
+        // A second sync while this one runs is refused.
+        frondPlp::PsionPimSync other;
+        frondPlp::JobResult refused;
+        other.Start(psion, [&](frondPlp::JobResult got) { refused = got; });
+        CHECK(!refused.ok());
+        psion.held.clear();
+        psion.hangExec = false;
+        psion.files = checkpoint;
+        std::string message = "Cancelled.";
+        CHECK(sync.Settle(false, message));
+        CHECK(!syncing() && SyncManager::Get().Status().state == SyncStatus::State::failed);
+    }
+    CHECK(ProfileNames(root) == std::set<std::string>({"Lovelace", "Hopper"}));
+    CHECK(PsionNames(psion) == std::set<std::string>({"Babbage", "Lovelace"}));
+    {
+        // The failure is in the profile's log, after the rollback.
+        SyncLibrary library;
+        CHECK(library.Open(root.u8string(), error));
+        SyncProfile profile;
+        CHECK(profile.Open(library.ProfilePath(*library.FindProfile("Default")), error));
+        const auto log = profile.LogEntries(MachineDeviceKey("revo-test"), 5);
+        CHECK(!log.empty() && log.back().text == "Psion sync: Cancelled.");
+    }
+    // The next sync does it again: Babbage goes, Hopper comes, nothing is brought back.
+    r = PsionSync(psion);
+    CHECK(r.ok() && r.message.find("1 to the Psion, 0 from it, 1 deleted") != std::string::npos);
+    CHECK(PsionNames(psion) == std::set<std::string>({"Lovelace", "Hopper"}));
+    CHECK(ProfileNames(root) == std::set<std::string>({"Lovelace", "Hopper"}));
+
+    // A job dropped without Settle (the runner gone) still ends the status, and the next sync runs.
+    {
+        frondPlp::PsionPimSync sync;
+        psion.hangExec = true;
+        sync.Start(psion, [](frondPlp::JobResult) {});
+        CHECK(syncing());
+        psion.held.clear();
+        psion.hangExec = false;
+    }
+    CHECK(!syncing());
+    r = PsionSync(psion);
+    CHECK(r.ok() && r.message.find("0 to the Psion, 0 from it, 0 deleted") != std::string::npos);
+    SyncManager::Get().Configure({});
+}
+
 void Sample(const char* path) {
     std::ifstream in(path, std::ios::binary);
     const Bytes file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -299,7 +651,11 @@ int main(int argc, char** argv) {
     const std::filesystem::path work = argc > 1 ? argv[1] : "epoc-pim-work";
     StoreRoundTrip();
     ContactsRoundTrip();
+    UnmappedFieldsKept();
+    DeletedRowsAndGroups();
+    DamagedIndexPage();
     Merge(work);
+    Session(work);
     if (const char* sample = std::getenv("EPOC_CONTACTS")) Sample(sample);
     std::filesystem::remove_all(work);
     std::printf("epoc-pim: all passed\n");

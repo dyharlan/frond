@@ -13,7 +13,6 @@
 
 namespace frondPlp {
 namespace {
-
 namespace fs = std::filesystem;
 using frondSync::SyncManager;
 using frondSync::SyncStatus;
@@ -23,9 +22,10 @@ const std::string stagedPath = "C:\\System\\Data\\Contacts.frond";
 // The apps let go of their files a moment after they close: in-use answers are tried again, each try a
 // round trip on the link.
 constexpr int inUseTries = 80;
+}  // namespace
 
-struct Session : std::enable_shared_from_this<Session> {
-    Remote& remote;
+struct PsionPimSync::Session : std::enable_shared_from_this<Session> {
+    Remote* remote{nullptr};
     std::function<void(JobResult)> finished;
     frondSync::SyncLibrary library;
     frondSync::ProfileSyncLock lock;
@@ -34,19 +34,15 @@ struct Session : std::enable_shared_from_this<Session> {
     frondSync::Assignment assignment;
     std::unique_ptr<frondSync::EpocContactSync> sync;
     frondSync::PimSyncCounts counts;
-    std::string key;
+    std::string key, message;
     Bytes original, updated;
-
-    explicit Session(Remote& remote) : remote(remote) {}
 
     void Stage(const std::string& stage) {
         SyncManager::Get().Update([&](SyncStatus& s) { s.stage = stage; });
     }
-    void Fail(const std::string& message) {
-        if (profile.IsOpen() && !key.empty()) profile.Log(key, "Psion sync: " + message);
-        sync.reset();
+    void Fail(const std::string& why) {
         auto done = std::move(finished);
-        if (done) done({-1, message});
+        if (done) done({-1, why});
     }
 
     // Tries again after an in-use answer.
@@ -54,7 +50,7 @@ struct Session : std::enable_shared_from_this<Session> {
         auto self = shared_from_this();
         step([self, tries, step, then](int32_t s) {
             if (s != errInUse || tries <= 1) return then(s);
-            self->remote.DriveInfo('C', [self, tries, step, then](int32_t, Rfsv32::DriveInfo) {
+            self->remote->DriveInfo('C', [self, tries, step, then](int32_t, Rfsv32::DriveInfo) {
                 self->Retry(tries - 1, step, then);
             });
         });
@@ -65,14 +61,15 @@ struct Session : std::enable_shared_from_this<Session> {
         auto self = shared_from_this();
         auto data = std::make_shared<Bytes>();
         Retry(inUseTries, [self, data](std::function<void(int32_t)> next) {
-            self->remote.Read(contactsPath, [data, next](int32_t s, Bytes d) {
+            self->remote->Read(contactsPath, [data, next](int32_t s, Bytes d) {
                 *data = std::move(d);
                 next(s);
             });
         }, [self, data](int32_t s) {
             if (s == errNotFound || s == errPathNotFound) {
+                self->message = "There are no contacts on the Psion yet. Open Contacts there once, then sync.";
                 auto done = std::move(self->finished);
-                return done({errNone, "There are no contacts on the Psion yet. Open Contacts there once, then sync."});
+                return done({errNone, self->message});
             }
             if (s != errNone) return self->Fail("Contacts.cdb: " + ErrorText(s));
             self->original = std::move(*data);
@@ -130,15 +127,15 @@ struct Session : std::enable_shared_from_this<Session> {
         if (updated.empty()) return Finish();
         Stage("writing");
         auto self = shared_from_this();
-        remote.Write(stagedPath, updated, [self](int32_t s) {
+        remote->Write(stagedPath, updated, [self](int32_t s) {
             if (s != errNone) return self->Fail("Contacts.cdb: " + ErrorText(s));
-            self->Retry(inUseTries, [self](std::function<void(int32_t)> next) { self->remote.Delete(contactsPath, next); },
+            self->Retry(inUseTries, [self](std::function<void(int32_t)> next) { self->remote->Delete(contactsPath, next); },
                         [self](int32_t d) {
                 if (d != errNone && d != errNotFound) {
-                    self->remote.Delete(stagedPath, [](int32_t) {});
+                    self->remote->Delete(stagedPath, [](int32_t) {});
                     return self->Fail("Contacts.cdb: " + ErrorText(d));
                 }
-                self->remote.Rename(stagedPath, contactsPath, [self](int32_t r) {
+                self->remote->Rename(stagedPath, contactsPath, [self](int32_t r) {
                     if (r != errNone) return self->Fail("Contacts.cdb: " + ErrorText(r));
                     self->Finish();
                 });
@@ -146,27 +143,56 @@ struct Session : std::enable_shared_from_this<Session> {
         });
     }
 
+    // The file is in place; the profile's changes wait for Keep.
     void Finish() {
-        std::string error;
-        if (sync && !sync->Commit(error)) return Fail(error);
-        sync.reset();
-        assignment.lastSync = frondSync::NowSeconds();
-        library.FinishAssignment(assignment, error);
-        std::string message = "Contacts synced: " + std::to_string(counts.uploaded) + " to the Psion, " +
-                              std::to_string(counts.downloaded) + " from it, " + std::to_string(counts.deleted) + " deleted";
+        message = "Contacts synced: " + std::to_string(counts.uploaded) + " to the Psion, " +
+                  std::to_string(counts.downloaded) + " from it, " + std::to_string(counts.deleted) + " deleted";
         if (counts.conflicts) message += ", " + std::to_string(counts.conflicts) + " changed on both sides kept as copies";
         message += ".";
-        profile.Log(key, "Psion sync: " + message);
         auto done = std::move(finished);
         done({errNone, message});
     }
+
+    bool Keep(std::string& error) {
+        if (sync && !sync->Commit(error)) return false;
+        sync.reset();
+        if (!profile.IsOpen()) return true;
+        assignment.lastSync = frondSync::NowSeconds();
+        std::string ignored;
+        library.FinishAssignment(assignment, ignored);
+        profile.Log(key, "Psion sync: " + message);
+        return true;
+    }
+
+    // Drops the profile's changes, then logs why.
+    void Drop(const std::string& why) {
+        sync.reset();
+        if (profile.IsOpen() && !key.empty()) profile.Log(key, "Psion sync: " + why);
+    }
 };
 
+namespace {
+void EndStatus(bool ok, const std::string& message) {
+    SyncManager::Get().Update([&](SyncStatus& s) {
+        s.state = ok ? SyncStatus::State::done : SyncStatus::State::failed;
+        s.message = message;
+        ++s.syncs;
+    });
+}
 }  // namespace
 
-void SyncPsionPim(Remote& remote, std::function<void(JobResult)> done) {
+PsionPimSync::PsionPimSync() = default;
+
+PsionPimSync::~PsionPimSync() {
+    if (!owns || settled) return;
+    std::string message = "The sync stopped before it ended.";
+    Settle(false, message);
+}
+
+void PsionPimSync::Start(Remote& remote, std::function<void(JobResult)> done) {
     auto& manager = SyncManager::Get();
-    if (manager.Status().state == SyncStatus::State::syncing) return done({-1, "A sync is already running."});
+    if (owns || manager.Status().state == SyncStatus::State::syncing) return done({-1, "A sync is already running."});
+    owns = true;
     manager.Update([](SyncStatus& s) {
         const auto count = s.syncs;
         s = {};
@@ -175,19 +201,34 @@ void SyncPsionPim(Remote& remote, std::function<void(JobResult)> done) {
         s.transport = "serial";
         s.stage = "connecting";
     });
-    auto report = [done](JobResult r) {
-        SyncManager::Get().Update([&](SyncStatus& s) {
-            s.state = r.ok() ? SyncStatus::State::done : SyncStatus::State::failed;
-            s.message = r.message;
-            ++s.syncs;
-        });
-        done(std::move(r));
-    };
-    WithProgramsClosed(remote, 'C', [&remote](std::function<void(JobResult)> finished) {
-        auto session = std::make_shared<Session>(remote);
-        session->finished = std::move(finished);
-        session->Start();
-    }, report);
+    session = std::make_shared<Session>();
+    session->remote = &remote;
+    auto kept = session;
+    WithProgramsClosed(remote, 'C', [kept](std::function<void(JobResult)> finished) {
+        kept->finished = std::move(finished);
+        kept->Start();
+    }, std::move(done));
+}
+
+bool PsionPimSync::Settle(bool ok, std::string& message) {
+    if (!owns || settled) return true;
+    if (session) session->remote = nullptr;
+    if (ok) {
+        std::string error;
+        if (session && !session->Keep(error)) {
+            message = "The sync profile couldn't be saved: " + error;
+            return false;
+        }
+        settled = true;
+        EndStatus(true, session && !session->message.empty() ? session->message : message);
+        session.reset();
+        return true;
+    }
+    settled = true;
+    if (session) session->Drop(message);
+    session.reset();
+    EndStatus(false, message);
+    return true;
 }
 
 }  // namespace frondPlp
