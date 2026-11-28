@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "EpocAgenda.h"
 #include "EpocPim.h"
 #include "Sha256.h"
 #include "SyncManager.h"
@@ -19,6 +20,8 @@ using frondSync::SyncStatus;
 
 const std::string contactsPath = "C:\\System\\Data\\Contacts.cdb";
 const std::string stagedPath = "C:\\System\\Data\\Contacts.frond";
+const std::string agendaPath = "C:\\Documents\\Agenda";
+const std::string agendaStaged = "C:\\Documents\\Agenda.frond";
 // The apps let go of their files a moment after they close: in-use answers are tried again, each try a
 // round trip on the link.
 constexpr int inUseTries = 80;
@@ -33,9 +36,17 @@ struct PsionPimSync::Session : std::enable_shared_from_this<Session> {
     frondSync::ProfileInfo info;
     frondSync::Assignment assignment;
     std::unique_ptr<frondSync::EpocContactSync> sync;
-    frondSync::PimSyncCounts counts;
-    std::string key, message;
-    Bytes original, updated;
+    std::unique_ptr<frondSync::EpocAgendaSync> agenda;
+    frondSync::PimSyncCounts counts, agendaCounts;
+    std::string key, message, agendaNote;
+    Bytes original, updated, agendaOriginal, agendaUpdated;
+    bool hasAgenda{false};
+    // The profile transaction Contacts and Agenda share, open until Keep or Drop.
+    bool changeOpen{false};
+
+    ~Session() {
+        if (changeOpen) profile.RollBackPimChange();
+    }
 
     void Stage(const std::string& stage) {
         SyncManager::Get().Update([&](SyncStatus& s) { s.stage = stage; });
@@ -73,7 +84,48 @@ struct PsionPimSync::Session : std::enable_shared_from_this<Session> {
             }
             if (s != errNone) return self->Fail("Contacts.cdb: " + ErrorText(s));
             self->original = std::move(*data);
+            self->ReadAgenda();
+        });
+    }
+
+    void ReadAgenda() {
+        auto self = shared_from_this();
+        auto data = std::make_shared<Bytes>();
+        Retry(inUseTries, [self, data](std::function<void(int32_t)> next) {
+            self->remote->Read(agendaPath, [data, next](int32_t s, Bytes d) {
+                *data = std::move(d);
+                next(s);
+            });
+        }, [self, data](int32_t s) {
+            if (s == errNotFound || s == errPathNotFound) {
+                self->agendaNote = "There's no Agenda file on the Psion yet.";
+            } else if (s != errNone) {
+                return self->Fail("Agenda: " + ErrorText(s));
+            } else {
+                self->agendaOriginal = std::move(*data);
+                self->hasAgenda = true;
+            }
             self->Merge();
+        });
+    }
+
+    // Writes a file under another name, then swaps it in for the old one.
+    void Swap(const std::string& path, const std::string& staged, const Bytes& data, const std::string& name,
+              std::function<void()> then) {
+        auto self = shared_from_this();
+        remote->Write(staged, data, [self, path, staged, name, then](int32_t s) {
+            if (s != errNone) return self->Fail(name + ": " + ErrorText(s));
+            self->Retry(inUseTries, [self, path](std::function<void(int32_t)> next) { self->remote->Delete(path, next); },
+                        [self, path, staged, name, then](int32_t d) {
+                if (d != errNone && d != errNotFound) {
+                    self->remote->Delete(staged, [](int32_t) {});
+                    return self->Fail(name + ": " + ErrorText(d));
+                }
+                self->remote->Rename(staged, path, [self, name, then](int32_t r) {
+                    if (r != errNone) return self->Fail(name + ": " + ErrorText(r));
+                    then();
+                });
+            });
         });
     }
 
@@ -119,28 +171,31 @@ struct PsionPimSync::Session : std::enable_shared_from_this<Session> {
             fs::create_directories(keep, ec);
             std::ofstream(keep / "Contacts.cdb", std::ios::binary)
                 .write(reinterpret_cast<const char*>(original.data()), std::streamsize(original.size()));
-            sync = std::make_unique<frondSync::EpocContactSync>(profile, key, key + "/" + assignment.generation);
+            if (hasAgenda)
+                std::ofstream(keep / "Agenda", std::ios::binary)
+                    .write(reinterpret_cast<const char*>(agendaOriginal.data()), std::streamsize(agendaOriginal.size()));
+            if (!profile.BeginPimChange(error)) throw std::runtime_error(error);
+            changeOpen = true;
+            const std::string scope = key + "/" + assignment.generation;
+            sync = std::make_unique<frondSync::EpocContactSync>(profile, key, scope, true);
             if (!sync->Run(original, updated, counts, error)) throw std::runtime_error(error);
+            if (hasAgenda) {
+                Stage("agenda");
+                agenda = std::make_unique<frondSync::EpocAgendaSync>(profile, key, scope);
+                if (!agenda->Run(agendaOriginal, agendaUpdated, agendaCounts, error)) throw std::runtime_error(error);
+                if (!agenda->Skipped().empty()) agendaNote = "Agenda left as it is: " + agenda->Skipped();
+            }
         } catch (const std::exception& e) {
             return Fail(e.what());
         }
-        if (updated.empty()) return Finish();
-        Stage("writing");
+        if (!updated.empty() || !agendaUpdated.empty()) Stage("writing");
         auto self = shared_from_this();
-        remote->Write(stagedPath, updated, [self](int32_t s) {
-            if (s != errNone) return self->Fail("Contacts.cdb: " + ErrorText(s));
-            self->Retry(inUseTries, [self](std::function<void(int32_t)> next) { self->remote->Delete(contactsPath, next); },
-                        [self](int32_t d) {
-                if (d != errNone && d != errNotFound) {
-                    self->remote->Delete(stagedPath, [](int32_t) {});
-                    return self->Fail("Contacts.cdb: " + ErrorText(d));
-                }
-                self->remote->Rename(stagedPath, contactsPath, [self](int32_t r) {
-                    if (r != errNone) return self->Fail("Contacts.cdb: " + ErrorText(r));
-                    self->Finish();
-                });
-            });
-        });
+        auto writeAgenda = [self] {
+            if (self->agendaUpdated.empty()) return self->Finish();
+            self->Swap(agendaPath, agendaStaged, self->agendaUpdated, "Agenda", [self] { self->Finish(); });
+        };
+        if (updated.empty()) return writeAgenda();
+        Swap(contactsPath, stagedPath, updated, "Contacts.cdb", writeAgenda);
     }
 
     // The file is in place; the profile's changes wait for Keep.
@@ -149,13 +204,27 @@ struct PsionPimSync::Session : std::enable_shared_from_this<Session> {
                   std::to_string(counts.downloaded) + " from it, " + std::to_string(counts.deleted) + " deleted";
         if (counts.conflicts) message += ", " + std::to_string(counts.conflicts) + " changed on both sides kept as copies";
         message += ".";
+        if (agenda && agendaNote.empty()) {
+            const auto& a = agendaCounts;
+            message += " Agenda synced: " + std::to_string(a.uploaded) + " to the Psion, " + std::to_string(a.downloaded) +
+                       " from it, " + std::to_string(a.deleted) + " deleted";
+            if (a.conflicts) message += ", " + std::to_string(a.conflicts) + " changed on both sides kept as copies";
+            message += ".";
+        }
+        if (!agendaNote.empty()) message += " " + agendaNote;
         auto done = std::move(finished);
         done({errNone, message});
     }
 
     bool Keep(std::string& error) {
+        if (changeOpen) {
+            if (!profile.CommitPimChange(error)) return false;
+            changeOpen = false;
+        }
         if (sync && !sync->Commit(error)) return false;
+        if (agenda && !agenda->Finish(error)) return false;
         sync.reset();
+        agenda.reset();
         if (!profile.IsOpen()) return true;
         assignment.lastSync = frondSync::NowSeconds();
         std::string ignored;
@@ -167,6 +236,9 @@ struct PsionPimSync::Session : std::enable_shared_from_this<Session> {
     // Drops the profile's changes, then logs why.
     void Drop(const std::string& why) {
         sync.reset();
+        agenda.reset();
+        if (changeOpen) profile.RollBackPimChange();
+        changeOpen = false;
         if (profile.IsOpen() && !key.empty()) profile.Log(key, "Psion sync: " + why);
     }
 };

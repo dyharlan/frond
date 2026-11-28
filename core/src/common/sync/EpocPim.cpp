@@ -708,13 +708,13 @@ Bytes EpocContacts::MakeEmpty(int64_t created) {
 // profile record and the profile's as a new copy that goes to the Psion; a deletion on one side deletes on
 // the other unless the other side changed it.
 EpocContactSync::~EpocContactSync() {
-    if (open) profile.RollBackPimChange();
+    if (open && !shared) profile.RollBackPimChange();
 }
 
 bool EpocContactSync::Commit(std::string& error) {
     if (!open) return true;
     open = false;
-    if (!profile.CommitPimChange(error)) return false;
+    if (!shared && !profile.CommitPimChange(error)) return false;
     return profile.FinishPimAction(deviceKey, PimKind::contacts, action, error);
 }
 
@@ -725,7 +725,7 @@ bool EpocContactSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, st
     EpocContacts book;
     if (!book.Load(in, error)) return false;
     const std::string linkScope = scope + "/contacts/" + book.Identity();
-    if (!profile.BeginPimChange(error)) return false;
+    if (!shared && !profile.BeginPimChange(error)) return false;
     open = true;
     try {
         auto check = [&](bool ok) {
@@ -838,7 +838,7 @@ bool EpocContactSync::Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, st
         if (book.Changed() && !book.Save(out, error)) throw std::runtime_error(error);
     } catch (const std::runtime_error& e) {
         error = std::string("Contacts: ") + e.what();
-        profile.RollBackPimChange();
+        if (!shared) profile.RollBackPimChange();
         open = false;
         return false;
     }

@@ -1,12 +1,16 @@
-// EPOC Contacts.cdb on the host: synthetic databases written, read back and merged with a profile, and the
-// psion-sync session against a Psion kept in memory. With EPOC_CONTACTS set to a Contacts.cdb, it is also read
-// and written back unchanged in content.
+// EPOC Contacts.cdb and Agenda on the host: synthetic files written, read back and merged with a profile, and
+// the psion-sync session against a Psion kept in memory. With EPOC_CONTACTS set to a Contacts.cdb, it is also
+// read and written back unchanged in content. With EPOC_AGENDA set to a folder of Agenda files saved by the Revo
+// (*.agn), each is read and written back unchanged, and note1.agn and f1.agn are checked against Frond's notes
+// and formatted text.
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 
+#include "EpocAgenda.h"
 #include "EpocPim.h"
 #include "PsionSync.h"
 #include "SyncManager.h"
@@ -620,6 +624,552 @@ void Session(const std::filesystem::path& work) {
     SyncManager::Get().Configure({});
 }
 
+// ---- Agenda
+
+const std::string psionAgenda = "C:\\Documents\\Agenda";
+
+PimRecord Appointment(const std::string& summary, const std::string& date, const std::string& start,
+                      const std::string& end) {
+    PimRecord r;
+    r.kind = PimKind::calendar;
+    r.fields["summary"] = summary;
+    r.fields["date"] = date;
+    r.fields["startTime"] = start;
+    r.fields["endTime"] = end;
+    return r;
+}
+PimRecord Task(const std::string& summary, const std::string& due, int priority) {
+    PimRecord r;
+    r.kind = PimKind::tasks;
+    r.fields["summary"] = summary;
+    r.fields["dueDate"] = due;
+    r.fields["priority"] = std::to_string(priority);
+    r.fields["complete"] = "0";
+    return r;
+}
+
+// The first entry set's stream, or the stream with this id.
+Bytes AgendaStream(const Bytes& file, uint32_t id = 0) {
+    EpocStore store;
+    std::string error;
+    CHECK(store.Load(file, error));
+    if (!id) id = Le32(store.Stream(3), 1);
+    return store.Stream(id);
+}
+bool Contains(const Bytes& b, const Bytes& part) {
+    return std::search(b.begin(), b.end(), part.begin(), part.end()) != b.end();
+}
+std::map<uint32_t, EpocAgenda::Item> AgendaItems(const Bytes& file) {
+    EpocAgenda book;
+    std::string error;
+    CHECK(book.Load(file, error));
+    std::map<uint32_t, EpocAgenda::Item> items;
+    for (auto& i : book.Items()) items.emplace(i.uid, std::move(i));
+    return items;
+}
+PimRecord Mapped(const PimRecord& from) {
+    PimRecord to;
+    EpocAgenda::ApplyMapped(from, to);
+    return to;
+}
+
+void AgendaRoundTrip() {
+    EpocAgenda book;
+    std::string error, hash;
+    CHECK(book.Load(EpocAgenda::MakeEmpty(), error));
+    CHECK(book.Items().empty());
+    std::vector<PimRecord> records;
+    records.push_back(Appointment("Lunch", "2026-01-01", "09:00", "10:00"));
+    auto alarm = Appointment("Dentist", "2026-03-04", "14:30", "15:00");
+    alarm.fields["alarmAdvance"] = "15";
+    alarm.fields["alarmUnit"] = "0";
+    records.push_back(alarm);
+    records.push_back(Appointment("Holiday", "2026-07-01", "", ""));
+    auto weekly = Appointment("Gym", "2026-01-01", "18:00", "19:00");
+    weekly.fields["repeatType"] = "2";
+    weekly.fields["repeatOn"] = "20";  // Tuesday and Thursday
+    weekly.fields["repeatInterval"] = "1";
+    weekly.fields["repeatUntil"] = "2026-06-30";
+    weekly.fields["repeatWeekStart"] = "1";
+    weekly.fields["exceptions"] = "2026-01-08,2026-01-13";
+    records.push_back(weekly);
+    auto monthly = Appointment("Rent", "2026-01-31", "", "");
+    monthly.fields["repeatType"] = "4";
+    monthly.fields["repeatOn"] = "0";
+    monthly.fields["repeatInterval"] = "1";
+    monthly.fields["repeatUntil"] = "";
+    monthly.fields["repeatWeekStart"] = "0";
+    records.push_back(monthly);
+    auto lastFriday = Appointment("Review", "2026-01-30", "16:00", "17:00");
+    lastFriday.fields["repeatType"] = "3";
+    lastFriday.fields["repeatOn"] = "33";
+    lastFriday.fields["repeatInterval"] = "1";
+    lastFriday.fields["repeatUntil"] = "";
+    lastFriday.fields["repeatWeekStart"] = "0";
+    records.push_back(lastFriday);
+    auto noted = Appointment("Meeting", "2026-02-02", "11:00", "12:00");
+    noted.fields["note"] = "Bring the papers\nand the minutes";
+    noted.secret = true;
+    records.push_back(noted);
+    records.push_back(Task("Buy milk", "", 1));
+    auto rent = Task("Pay rent", "2026-02-01", 3);
+    rent.category = "Notes";
+    rent.fields["note"] = "By cheque";
+    records.push_back(rent);
+    std::vector<uint32_t> uids;
+    for (const auto& r : records) {
+        uint32_t uid = 0;
+        CHECK(book.Put(0, r, uid, hash, error) && uid);
+        uids.push_back(uid);
+    }
+    CHECK(uids.front() == 4 && book.LastUid() == 3 + records.size());
+    Bytes file;
+    CHECK(book.Save(file, error));
+    auto items = AgendaItems(file);
+    CHECK(items.size() == records.size());
+    for (size_t i = 0; i < records.size(); ++i) {
+        auto want = Mapped(records[i]);
+        if (records[i].kind == PimKind::tasks && want.category.empty()) want.category = "To-do list";
+        const auto& got = items.at(uids[i]).record;
+        if (got.fields != want.fields || got.category != want.category || got.secret != want.secret) {
+            for (const auto& [k, v] : got.fields) std::fprintf(stderr, "got %s=%s\n", k.c_str(), v.c_str());
+            for (const auto& [k, v] : want.fields) std::fprintf(stderr, "want %s=%s\n", k.c_str(), v.c_str());
+            CHECK(false);
+        }
+    }
+    // Putting the same records back changes nothing.
+    EpocAgenda again;
+    CHECK(again.Load(file, error));
+    for (size_t i = 0; i < records.size(); ++i) {
+        uint32_t uid;
+        CHECK(again.Put(uids[i], items.at(uids[i]).record, uid, hash, error) && uid == uids[i]);
+        CHECK(hash == items.at(uids[i]).hash);
+    }
+    CHECK(!again.Changed());
+
+    // A time change keeps the uid and the note's stream as it was.
+    auto moved = items.at(uids[6]).record;
+    moved.fields["startTime"] = "13:00";
+    moved.fields["endTime"] = "14:00";
+    uint32_t uid;
+    CHECK(again.Put(uids[6], moved, uid, hash, error) && uid == uids[6]);
+    // Adding a repeat moves the entry to a repeating set with the same uid.
+    auto lunch = items.at(uids[0]).record;
+    lunch.fields["repeatType"] = "1";
+    lunch.fields["repeatInterval"] = "2";
+    lunch.fields["repeatUntil"] = "2026-01-09";
+    CHECK(again.Put(uids[0], lunch, uid, hash, error) && uid == uids[0]);
+    // Completing a to-do crosses it out.
+    auto milk = items.at(uids[7]).record;
+    milk.fields["complete"] = "1";
+    CHECK(again.Put(uids[7], milk, uid, hash, error));
+    CHECK(again.Remove(uids[2]));
+    Bytes second;
+    CHECK(again.Save(second, error));
+    auto after = AgendaItems(second);
+    CHECK(after.size() == records.size() - 1 && !after.count(uids[2]));
+    CHECK(after.at(uids[6]).record.fields.at("startTime") == "13:00");
+    CHECK(after.at(uids[6]).record.fields.at("note") == "Bring the papers\nand the minutes");
+    CHECK(after.at(uids[0]).record.fields.at("repeatInterval") == "2");
+    CHECK(after.at(uids[7]).record.fields.at("complete") == "1");
+    // The note stream is the one written first, untouched.
+    EpocAgenda third;
+    CHECK(third.Load(second, error));
+    CHECK(third.Items().size() == after.size());
+}
+
+void AgendaSets() {
+    EpocAgenda book;
+    std::string error, hash;
+    CHECK(book.Load(EpocAgenda::MakeEmpty(), error));
+    std::vector<uint32_t> uids;
+    for (int i = 0; i < 18; ++i) {
+        uint32_t uid;
+        CHECK(book.Put(0, Appointment("E" + std::to_string(i), "2026-01-01", "09:00", "10:00"), uid, hash, error));
+        uids.push_back(uid);
+    }
+    Bytes file;
+    CHECK(book.Save(file, error));
+    EpocStore store;
+    CHECK(store.Load(file, error));
+    CHECK(store.Stream(3) == Bytes({4, 21, 0, 0, 0, 22, 0, 0, 0}));
+    CHECK(store.Stream(21)[0] == 2 && store.Stream(21)[1] == 16 && store.Stream(22)[1] == 2);
+    CHECK(Le32(store.Stream(8), 0) == 22);
+    // A deleted entry's slot is taken by the next new entry in the current set; an emptied set leaves the list.
+    CHECK(book.Load(file, error));
+    CHECK(book.Remove(uids[16]) && book.Remove(uids[17]));
+    uint32_t uid;
+    CHECK(book.Put(0, Appointment("New", "2026-01-02", "09:00", "10:00"), uid, hash, error));
+    CHECK(book.Save(file, error));
+    CHECK(store.Load(file, error));
+    CHECK(store.Stream(3) == Bytes({4, 21, 0, 0, 0, 23, 0, 0, 0}) && store.Stream(22) == Bytes({0}));
+    CHECK(Le32(store.Stream(8), 0) == 23);
+    CHECK(Le32(store.Stream(23), 3) == 23);
+    CHECK(AgendaItems(file).size() == 17);
+}
+
+// Formatted text as Agenda stores it: "Lun" plain, "ch" bold.
+const Bytes boldMarkup = {0, 0, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 0, 3, 0, 0, 0, 0,
+                          0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0x1e, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+
+void AgendaFormattedText() {
+    EpocAgenda book;
+    std::string error, hash;
+    CHECK(book.Load(EpocAgenda::MakeEmpty(), error));
+    uint32_t uid;
+    CHECK(book.Put(0, Appointment("Lunch", "2026-01-01", "09:00", "10:00"), uid, hash, error));
+    Bytes file;
+    CHECK(book.Save(file, error));
+    // Make the title bold as Agenda would.
+    const Bytes plain = {8, 0, 0, 0x0c, 'L', 'u', 'n', 'c', 'h', 6};
+    Bytes bold = {8, 0, 1};
+    bold.insert(bold.end(), boldMarkup.begin(), boldMarkup.end());
+    for (uint8_t c : Bytes{0x0c, 'L', 'u', 'n', 'c', 'h', 6}) bold.push_back(c);
+    EpocStore store;
+    CHECK(store.Load(file, error));
+    Bytes set = store.Stream(21);
+    auto at = std::search(set.begin(), set.end(), plain.begin(), plain.end());
+    CHECK(at != set.end());
+    set.erase(at, at + long(plain.size()));
+    set.insert(set.begin() + (at - set.begin()), bold.begin(), bold.end());
+    store.Set(21, set);
+    file = store.Save();
+    auto items = AgendaItems(file);
+    CHECK(items.at(uid).record.fields.at("summary") == "Lunch");
+    // Unchanged, and a time change, keep the formatting.
+    CHECK(book.Load(file, error));
+    CHECK(book.Put(uid, items.at(uid).record, uid, hash, error) && !book.Changed() && hash == items.at(uid).hash);
+    auto later = items.at(uid).record;
+    later.fields["startTime"] = "11:00";
+    later.fields["endTime"] = "12:00";
+    CHECK(book.Put(uid, later, uid, hash, error));
+    Bytes out;
+    CHECK(book.Save(out, error));
+    CHECK(Contains(AgendaStream(out), bold));
+    // A title change writes it plain.
+    CHECK(book.Load(out, error));
+    later.fields["summary"] = "Brunch";
+    CHECK(book.Put(uid, later, uid, hash, error));
+    CHECK(book.Save(out, error));
+    CHECK(Contains(AgendaStream(out), Bytes({8, 0, 0, 0x0e, 'B', 'r', 'u', 'n', 'c', 'h', 6})));
+    CHECK(AgendaItems(out).at(uid).record.fields.at("summary") == "Brunch");
+}
+
+void AgendaNotes() {
+    EpocAgenda book;
+    std::string error, hash;
+    CHECK(book.Load(EpocAgenda::MakeEmpty(), error));
+    auto lunch = Appointment("Lunch", "2026-01-01", "09:00", "10:00");
+    lunch.fields["note"] = "Bring the papers";
+    uint32_t uid;
+    CHECK(book.Put(0, lunch, uid, hash, error));
+    Bytes file;
+    CHECK(book.Save(file, error));
+    const Bytes note = AgendaStream(file, 22);
+    CHECK(!note.empty() && Contains(note, Bytes({'W', 'o', 'r', 'd', '.', 'a', 'p', 'p'})));
+    // A title change keeps the note document's bytes; the title and layout at the end are rewritten.
+    auto record = AgendaItems(file).at(uid).record;
+    record.fields["summary"] = "Late lunch";
+    CHECK(book.Load(file, error));
+    CHECK(book.Put(uid, record, uid, hash, error));
+    Bytes out;
+    CHECK(book.Save(out, error));
+    const Bytes renamed = AgendaStream(out, 22);
+    const size_t layout = Le32(note, Le32(note, 0) + 24);
+    CHECK(std::equal(note.begin() + 4, note.begin() + long(layout), renamed.begin() + 4));
+    auto items = AgendaItems(out);
+    CHECK(items.at(uid).record.fields.at("summary") == "Late lunch");
+    CHECK(items.at(uid).record.fields.at("note") == "Bring the papers");
+    // A note change writes a new plain note; removing it puts the title back in the entry.
+    record = items.at(uid).record;
+    record.fields["note"] = "Bring the papers\nand a pen";
+    CHECK(book.Load(out, error) && book.Put(uid, record, uid, hash, error) && book.Save(out, error));
+    CHECK(AgendaItems(out).at(uid).record.fields.at("note") == "Bring the papers\nand a pen");
+    record.fields.erase("note");
+    CHECK(book.Load(out, error) && book.Put(uid, record, uid, hash, error) && book.Save(out, error));
+    CHECK(!AgendaItems(out).at(uid).record.fields.count("note"));
+    CHECK(Contains(AgendaStream(out), Bytes({8, 0, 0, 0x16, 'L', 'a', 't', 'e'})));
+}
+
+// Merges inside one transaction, as the session does.
+Bytes AgendaSync(SyncProfile& profile, const Bytes& file, PimSyncCounts& counts) {
+    std::string error;
+    CHECK(profile.BeginPimChange(error));
+    EpocAgendaSync sync(profile, "machine:revo", "machine:revo/test");
+    Bytes out;
+    CHECK(sync.Run(file, out, counts, error));
+    CHECK(sync.Skipped().empty());
+    CHECK(profile.CommitPimChange(error) && sync.Finish(error));
+    return out.empty() ? file : out;
+}
+
+std::optional<PimRecord> Summary(SyncProfile& profile, PimKind kind, const std::string& summary) {
+    for (auto& r : profile.PimRecords(kind))
+        if (r.fields["summary"] == summary) return r;
+    return std::nullopt;
+}
+
+void AgendaMerge(const std::filesystem::path& work) {
+    Scratch s(work / "agenda-merge");
+    std::string error, hash;
+    EpocAgenda book;
+    CHECK(book.Load(EpocAgenda::MakeEmpty(), error));
+    uint32_t uid;
+    CHECK(book.Put(0, Appointment("Lunch", "2026-01-01", "12:00", "13:00"), uid, hash, error));
+    CHECK(book.Put(0, Task("Buy milk", "", 2), uid, hash, error));
+    CHECK(book.Put(0, Appointment("Not synced", "2026-01-02", "09:00", "10:00"), uid, hash, error));
+    Bytes psion;
+    CHECK(book.Save(psion, error));
+    // Mark the last entry not synchronised: its replication status byte.
+    {
+        EpocStore store;
+        CHECK(store.Load(psion, error));
+        Bytes set = store.Stream(21);
+        const Bytes text = {0x16, 'N', 'o', 't', ' ', 's', 'y', 'n', 'c', 'e', 'd'};
+        auto at = std::search(set.begin(), set.end(), text.begin(), text.end());
+        CHECK(at != set.end());
+        // The entry id, flags, unique id, two bytes, the status and the change date and time come before the
+        // text's three leading bytes.
+        const size_t entry = size_t(at - set.begin()) - 3 - 17;
+        CHECK(Le32(set, entry) == (21u | 1u << 28));
+        set[entry + 12] = 2;
+        store.Set(21, set);
+        psion = store.Save();
+    }
+    PimRecord dinner = Appointment("Dinner", "2026-01-03", "19:00", "21:00");
+    CHECK(s.profile.SavePimRecord(dinner, error));
+    PimRecord call = Task("Call Ada", "2026-01-05", 1);
+    CHECK(s.profile.SavePimRecord(call, error));
+    PimSyncCounts counts;
+    psion = AgendaSync(s.profile, psion, counts);
+    CHECK(counts.downloaded == 2 && counts.uploaded == 2 && counts.deleted == 0);
+    CHECK(s.profile.PimRecords(PimKind::calendar).size() == 2 && s.profile.PimRecords(PimKind::tasks).size() == 2);
+    CHECK(AgendaItems(psion).size() == 4);
+    CHECK(book.Load(psion, error) && book.Has(6));
+
+    // Nothing changed: nothing written.
+    counts = {};
+    {
+        CHECK(s.profile.BeginPimChange(error));
+        EpocAgendaSync sync(s.profile, "machine:revo", "machine:revo/test");
+        Bytes out;
+        CHECK(sync.Run(psion, out, counts, error) && out.empty());
+        CHECK(s.profile.CommitPimChange(error) && sync.Finish(error));
+    }
+    CHECK(counts.uploaded == 0 && counts.downloaded == 0);
+
+    // A profile edit goes over, a Psion deletion comes back, the unsynchronised entry stays.
+    auto lunch = *Summary(s.profile, PimKind::calendar, "Lunch");
+    lunch.fields["note"] = "At the cafe";
+    CHECK(s.profile.SavePimRecord(lunch, error));
+    CHECK(book.Load(psion, error));
+    for (const auto& item : book.Items())
+        if (item.record.fields.at("summary") == "Buy milk") CHECK(book.Remove(item.uid));
+    CHECK(book.Save(psion, error));
+    counts = {};
+    psion = AgendaSync(s.profile, psion, counts);
+    CHECK(counts.uploaded == 1 && counts.deleted == 1);
+    CHECK(!Summary(s.profile, PimKind::tasks, "Buy milk"));
+    CHECK(book.Load(psion, error) && book.Has(6));
+    bool noted = false;
+    for (const auto& item : book.Items()) noted |= item.record.fields.count("note") && item.record.fields.at("note") == "At the cafe";
+    CHECK(noted);
+
+    // Both sides change: the Psion's becomes a new profile record and the profile's a new entry.
+    lunch = *Summary(s.profile, PimKind::calendar, "Lunch");
+    lunch.fields["startTime"] = "12:30";
+    CHECK(s.profile.SavePimRecord(lunch, error));
+    for (auto item : book.Items())
+        if (item.record.fields.at("summary") == "Lunch") {
+            item.record.fields["endTime"] = "14:00";
+            uint32_t u;
+            CHECK(book.Put(item.uid, item.record, u, hash, error));
+        }
+    CHECK(book.Save(psion, error));
+    counts = {};
+    psion = AgendaSync(s.profile, psion, counts);
+    CHECK(counts.conflicts == 1);
+    CHECK(AgendaItems(psion).size() == 4);
+
+    // A new Agenda file (unique ids start again) drops the old links instead of deleting profile records.
+    CHECK(book.Load(EpocAgenda::MakeEmpty(), error));
+    Bytes fresh;
+    CHECK(book.Save(fresh, error));
+    const size_t before = s.profile.PimRecords(PimKind::calendar).size();
+    counts = {};
+    fresh = AgendaSync(s.profile, fresh, counts);
+    CHECK(counts.deleted == 0 && s.profile.PimRecords(PimKind::calendar).size() == before);
+    CHECK(AgendaItems(fresh).size() == before + 1);
+}
+
+std::set<std::string> PsionAgenda(const MemoryPsion& psion) {
+    std::set<std::string> names;
+    for (const auto& [uid, item] : AgendaItems(psion.files.at(psionAgenda))) names.insert(item.record.fields.at("summary"));
+    return names;
+}
+std::set<std::string> ProfileAgenda(const std::filesystem::path& root) {
+    SyncLibrary library;
+    std::string error;
+    CHECK(library.Open(root.u8string(), error));
+    SyncProfile profile;
+    CHECK(profile.Open(library.ProfilePath(*library.FindProfile("Default")), error));
+    std::set<std::string> names;
+    for (auto kind : {PimKind::calendar, PimKind::tasks})
+        for (auto& r : profile.PimRecords(kind)) names.insert(r.fields["summary"]);
+    return names;
+}
+
+void AgendaSession(const std::filesystem::path& work) {
+    const auto root = work / "agenda-session";
+    std::filesystem::remove_all(root);
+    SyncOptions options;
+    options.root = root.u8string();
+    options.machineKey = "revo-agenda";
+    SyncManager::Get().Configure(options);
+    MemoryPsion psion;
+    EpocContacts contacts;
+    EpocAgenda book;
+    std::string error, hash;
+    CHECK(contacts.Load(EpocContacts::MakeEmpty(0xe324fb56242e53), error));
+    int32_t id;
+    CHECK(contacts.Put(0, Person("Ada", "Lovelace"), id, hash, error));
+    CHECK(contacts.Save(psion.files[psionContacts], error));
+    CHECK(book.Load(EpocAgenda::MakeEmpty(), error));
+    uint32_t uid;
+    CHECK(book.Put(0, Appointment("Lunch", "2026-01-01", "12:00", "13:00"), uid, hash, error));
+    CHECK(book.Put(0, Task("Buy milk", "", 1), uid, hash, error));
+    CHECK(book.Save(psion.files[psionAgenda], error));
+    auto r = PsionSync(psion);
+    CHECK(r.ok() && r.message.find("Agenda synced: 0 to the Psion, 2 from it, 0 deleted") != std::string::npos);
+    CHECK(ProfileAgenda(root) == std::set<std::string>({"Lunch", "Buy milk"}));
+
+    // The profile drops Lunch and adds Dinner; the job is cancelled after both swaps and the checkpoint puts the
+    // old files back. Contacts and Agenda changes go back together.
+    {
+        SyncLibrary library;
+        CHECK(library.Open(root.u8string(), error));
+        SyncProfile profile;
+        CHECK(profile.Open(library.ProfilePath(*library.FindProfile("Default")), error));
+        auto lunch = *Summary(profile, PimKind::calendar, "Lunch");
+        CHECK(profile.DeletePimRecord(lunch.id, lunch.revision, error));
+        PimRecord dinner = Appointment("Dinner", "2026-01-03", "19:00", "21:00");
+        CHECK(profile.SavePimRecord(dinner, error));
+        PimRecord hopper = Person("Grace", "Hopper");
+        CHECK(profile.SavePimRecord(hopper, error));
+    }
+    const auto checkpoint = psion.files;
+    {
+        frondPlp::PsionPimSync sync;
+        psion.hangExec = true;
+        sync.Start(psion, [](frondPlp::JobResult) {});
+        CHECK(PsionAgenda(psion) == std::set<std::string>({"Dinner", "Buy milk"}));
+        CHECK(PsionNames(psion) == std::set<std::string>({"Lovelace", "Hopper"}));
+        CHECK(!psion.files.count("C:\\Documents\\Agenda.frond"));
+        psion.held.clear();
+        psion.hangExec = false;
+        psion.files = checkpoint;
+        std::string message = "Cancelled.";
+        CHECK(sync.Settle(false, message));
+    }
+    CHECK(ProfileAgenda(root) == std::set<std::string>({"Dinner", "Buy milk"}));
+    CHECK(PsionAgenda(psion) == std::set<std::string>({"Lunch", "Buy milk"}));
+    r = PsionSync(psion);
+    CHECK(r.ok() && r.message.find("Agenda synced: 1 to the Psion, 0 from it, 1 deleted") != std::string::npos);
+    CHECK(PsionAgenda(psion) == std::set<std::string>({"Dinner", "Buy milk"}));
+    CHECK(ProfileAgenda(root) == std::set<std::string>({"Dinner", "Buy milk"}));
+    CHECK(PsionNames(psion) == std::set<std::string>({"Lovelace", "Hopper"}));
+
+    // An Agenda Frond can't read is left alone, and the Contacts still sync.
+    Bytes broken = psion.files.at(psionAgenda);
+    {
+        EpocStore store;
+        CHECK(store.Load(broken, error));
+        Bytes set = AgendaStream(broken);
+        set.push_back(0);
+        store.Set(Le32(store.Stream(3), 1), set);
+        broken = store.Save();
+    }
+    psion.files[psionAgenda] = broken;
+    r = PsionSync(psion);
+    CHECK(r.ok() && r.message.find("Agenda left as it is") != std::string::npos);
+    CHECK(psion.files.at(psionAgenda) == broken);
+    SyncManager::Get().Configure({});
+}
+
+Bytes ReadFile(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return Bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// Agenda files the Revo saved: each read and written back unchanged; Frond's note and plain text compared with
+// Agenda's own.
+void AgendaSamples(const std::filesystem::path& folder) {
+    size_t files = 0, entries = 0;
+    std::string error, hash;
+    for (const auto& f : std::filesystem::directory_iterator(folder)) {
+        if (f.path().extension() != ".agn") continue;
+        const Bytes file = ReadFile(f.path());
+        EpocAgenda book;
+        if (!book.Load(file, error)) {
+            std::fprintf(stderr, "%s: %s\n", f.path().u8string().c_str(), error.c_str());
+            std::exit(1);
+        }
+        for (const auto& item : book.Items()) {
+            uint32_t uid;
+            CHECK(book.Put(item.uid, item.record, uid, hash, error) && uid == item.uid && hash == item.hash);
+            ++entries;
+        }
+        CHECK(!book.Changed());
+        ++files;
+    }
+    std::printf("samples: %zu Agenda files, %zu entries read and put back unchanged\n", files, entries);
+    // note1: Lunch 09:00-10:00 on 2026-01-01 with the note "Bring the papers", typed on the Revo.
+    const Bytes note1 = ReadFile(folder / "note1.agn");
+    if (!note1.empty()) {
+        EpocAgenda book;
+        CHECK(book.Load(EpocAgenda::MakeEmpty(), error));
+        auto lunch = Appointment("Lunch", "2026-01-01", "09:00", "10:00");
+        lunch.fields["note"] = "Bring the papers";
+        uint32_t uid;
+        CHECK(book.Put(0, lunch, uid, hash, error));
+        Bytes mine;
+        CHECK(book.Save(mine, error));
+        CHECK(AgendaStream(mine, 22) == AgendaStream(note1, 22));
+        // Only a time change keeps the note's stream byte for byte.
+        auto items = AgendaItems(note1);
+        CHECK(items.size() == 1);
+        auto record = items.begin()->second.record;
+        CHECK(record.fields.at("note") == "Bring the papers" && record.fields.at("summary") == "Lunch");
+        record.fields["startTime"] = "08:00";
+        CHECK(book.Load(note1, error) && book.Put(items.begin()->first, record, uid, hash, error) && book.Save(mine, error));
+        CHECK(AgendaStream(mine, 22) == AgendaStream(note1, 22));
+        CHECK(AgendaItems(mine).begin()->second.record.fields.at("startTime") == "08:00");
+    }
+    // f1: "Lunch" with "ch" bold.
+    const Bytes f1 = ReadFile(folder / "f1.agn");
+    if (!f1.empty()) {
+        Bytes bold = {8, 0, 1};
+        bold.insert(bold.end(), boldMarkup.begin(), boldMarkup.end());
+        CHECK(Contains(AgendaStream(f1), bold));
+        auto items = AgendaItems(f1);
+        CHECK(items.begin()->second.record.fields.at("summary") == "Lunch");
+    }
+    // t1: a plain "Lunch" 09:00-10:00 made by Frond matches Agenda's but for the change time.
+    const Bytes t1 = ReadFile(folder / "t1.agn");
+    if (!t1.empty()) {
+        EpocAgenda book;
+        CHECK(book.Load(EpocAgenda::MakeEmpty(), error));
+        uint32_t uid;
+        CHECK(book.Put(0, Appointment("Lunch", "2026-01-01", "09:00", "10:00"), uid, hash, error));
+        Bytes mine;
+        CHECK(book.Save(mine, error));
+        Bytes a = AgendaStream(mine), b = AgendaStream(t1);
+        CHECK(a.size() == b.size());
+        for (size_t i : {16, 17, 18, 19, 54, 55}) a[i] = b[i] = 0;  // change date and time, extension date
+        CHECK(a == b);
+    }
+}
+
 void Sample(const char* path) {
     std::ifstream in(path, std::ios::binary);
     const Bytes file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -656,7 +1206,14 @@ int main(int argc, char** argv) {
     DamagedIndexPage();
     Merge(work);
     Session(work);
+    AgendaRoundTrip();
+    AgendaSets();
+    AgendaFormattedText();
+    AgendaNotes();
+    AgendaMerge(work);
+    AgendaSession(work);
     if (const char* sample = std::getenv("EPOC_CONTACTS")) Sample(sample);
+    if (const char* folder = std::getenv("EPOC_AGENDA")) AgendaSamples(folder);
     std::filesystem::remove_all(work);
     std::printf("epoc-pim: all passed\n");
     return 0;

@@ -48,6 +48,7 @@ SOURCE_CXX = 						\
 	sync/PsionBackup.cpp		\
 	sync/EpocStore.cpp \
 	sync/EpocPim.cpp \
+	sync/EpocAgenda.cpp \
 	sync/PsionSync.cpp \
 	sync/PimRecord.cpp			\
 	sync/PimSync.cpp				\

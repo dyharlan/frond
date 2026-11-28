@@ -83,10 +83,12 @@ class EpocContacts {
 
 // Merges contacts with the profile inside one profile transaction that stays open until Commit, so the
 // profile only changes once the new file is on the Psion. out is empty when the Psion's file needs no change.
+// With shared set the caller begins, commits and rolls back the transaction, so Agenda can share it; Commit then
+// only marks the action done.
 class EpocContactSync {
    public:
-    EpocContactSync(SyncProfile& profile, std::string deviceKey, std::string scope)
-        : profile(profile), deviceKey(std::move(deviceKey)), scope(std::move(scope)) {}
+    EpocContactSync(SyncProfile& profile, std::string deviceKey, std::string scope, bool shared = false)
+        : profile(profile), deviceKey(std::move(deviceKey)), scope(std::move(scope)), shared(shared) {}
     ~EpocContactSync();
     bool Run(const Bytes& in, Bytes& out, PimSyncCounts& counts, std::string& error);
     bool Commit(std::string& error);
@@ -94,6 +96,7 @@ class EpocContactSync {
    private:
     SyncProfile& profile;
     std::string deviceKey, scope;
+    bool shared{false};
     bool open{false};
     PimAction action{PimAction::synchronize};
 };
