@@ -5284,7 +5284,8 @@ const RevoArt& revoArt(RevoLegends legends) {
         {"icon-jotter",S,{413,170,57,38},none,"Jotter","","",M::jotter,-1,-1},
         {"icon-extras",S,{470,170,57,38},none,"Extras","","",M::extras,-1,-1},
     };
-    // US caps differ on 2, 3, 4 and the key right of L, as MAME's revo_us inputs give them.
+    // US caps differ on 2, 3, 4, L, the key right of L, comma and full stop, as EPOC's US key map (EkData2)
+    // types them.
     static const auto us=[] {
         std::array<RevoKeyArt,std::size(uk)> keys{};
         std::copy(std::begin(uk),std::end(uk),keys.begin());
@@ -5293,7 +5294,10 @@ const RevoArt& revoArt(RevoLegends legends) {
             if(name=="2") {k.upper="@";k.fn="~";}
             if(name=="3") {k.upper="#";k.fn="\\";}
             if(name=="4") {k.upper="$";k.fn="/";}
+            if(name=="l") k.fn="|";
             if(name=="quote") {k.legend=":";k.upper="\"";k.fn=";";}
+            if(name=="comma") k.upper="?";
+            if(name=="dot") k.upper="'";
         }
         return keys;
     }();
