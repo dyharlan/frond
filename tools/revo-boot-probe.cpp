@@ -1,6 +1,6 @@
 // Boots a Psion Revo ROM on the Windermere machine and reports how far it gets.
 //
-//   revo-boot-probe --rom ROM.bin [--engine exact|fast] [--seconds S] [--ticks N] [--mmio-trace N]
+//   revo-boot-probe --rom ROM.bin [--model revo|revo-plus|mako|618c] [--ram MIB] [--locale N] [--engine exact|fast] [--seconds S] [--ticks N] [--mmio-trace N]
 //                   [--trace FILE] [--history N] [--history-from S] [--break PC] [--digest] [--every N]
 //                   [--any-rom] [--peek VA]... [--adc CH,VALUE]... [--screenshot PNG] [--shot T,PNG]...
 //                   [--key T,NAME[,MS]]... [--tap T,X,Y[,MS]]... [--contrast N]
@@ -9,6 +9,9 @@
 //                   [--battery SPEC] [--battery-at T,SPEC]... [--plp T,LOG [--plp-read PATH] [--plp-clip OUT] [--plp-paste TEXT] [--plp-print OUT]] [--modem] [--serial-printer OUT]
 //                   [--pcm FILE]
 //
+// --model picks the board (revoBoard::RevoModel; the Revo for an 8 MiB image, the 618c for 16 MiB), --ram
+// sets its DRAM in MiB and --locale the EEPROM's locale nibble (0 UK, 2 US), also over a --load, for trying
+// other boards.
 // The ROM is read from where it is and never copied. --seconds stops at that guest time (2 by default),
 // --ticks once EKern has taken that many 64 Hz ticks (TEOI writes). Every N ticks taken (--every, 16 by
 // default) a line gives the guest time, ticks raised and taken, the pc and the mode. --mmio-trace keeps the
@@ -228,6 +231,9 @@ int main(int argc, char** argv) {
     int plpPrintJob = 0;
     std::function<void()> plpPrintNext;
     std::deque<std::string> plpActions;
+    std::string modelName;
+    uint32_t ramMib = 0;
+    int localeSet = -1;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         // --peer-key, --peer-tap and --peer-shot parse as --key, --tap and --shot into the peer's lists.
@@ -240,6 +246,9 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--rom") romPath = next();
+        else if (a == "--model") modelName = next();
+        else if (a == "--ram") ramMib = uint32_t(std::strtoul(next(), nullptr, 0));
+        else if (a == "--locale") localeSet = int(std::strtol(next(), nullptr, 0));
         else if (a == "--engine") {
             const std::string e = next();
             if (e != "exact" && e != "fast") { std::fprintf(stderr, "--engine is exact or fast\n"); return 2; }
@@ -386,7 +395,23 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    WindermereOptions options = revoBoard::revo(rtcStart);
+    // The model: --model, else the Revo for an 8 MiB image and the 618c for a 16 MiB one.
+    revoBoard::RevoModel model = rom.size() == (16u << 20) ? revoBoard::RevoModel::r618c : revoBoard::RevoModel::revo;
+    if (modelName == "revo") model = revoBoard::RevoModel::revo;
+    else if (modelName == "revo-plus") model = revoBoard::RevoModel::revoPlus;
+    else if (modelName == "mako") model = revoBoard::RevoModel::mako;
+    else if (modelName == "618c") model = revoBoard::RevoModel::r618c;
+    else if (!modelName.empty()) { std::fprintf(stderr, "--model is revo, revo-plus, mako or 618c\n"); return 2; }
+    if (!anyRom && rom.size() != revoBoard::romBytes(model)) {
+        std::fprintf(stderr, "%s: the wrong ROM size for --model %s\n", romPath.c_str(), modelName.c_str());
+        return 1;
+    }
+    WindermereOptions options = revoBoard::options(model, rtcStart);
+    if (ramMib) options.ramBytes = ramMib << 20;
+    if (ramMib || localeSet >= 0) {
+        const uint8_t locale = localeSet >= 0 ? uint8_t(localeSet) : uint8_t(options.eeprom.bytes[0x3a] & 0xf);
+        options.eeprom = revoEeprom::make(options.ramBytes, "FROND0000000001", locale);
+    }
     options.keepClockOnColdStart = !guestClock;
     for (const auto& [ch, v] : adcSet) options.adc[ch] = v;
     std::string error;
@@ -406,6 +431,12 @@ int main(int argc, char** argv) {
         }
         std::printf("%.6f s: state loaded from %s\n", machine->nanoseconds() / 1e9, loadPath.c_str());
         if (forwardSeconds) machine->forwardClock(forwardSeconds);
+        // --locale over a loaded state: the EEPROM's locale changes, as the runner's --psion-model does.
+        if (localeSet >= 0) {
+            RevoEepromContents c = machine->eeprom.contents();
+            revoEeprom::setLocale(c, uint8_t(localeSet));
+            machine->eeprom.load(c);
+        }
     }
     // --pcm: the speaker's frames to a raw file, with the count and peak for the end.
     RevoSpeaker speaker;

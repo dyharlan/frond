@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "revo_board.h"
 #include "revo_eeprom.h"
 #include "revo_sound.h"
 #include "soc_Windermere.h"
@@ -475,6 +476,22 @@ void testEeprom() {
     assert(char(c.bytes[0x29] ^ 'P') == 'F');
     assert(c.bytes[0x22] == 0x6c && c.bytes[0x23] == 0x02 && c.bytes[0x27] == 0x1e && c.bytes[0x10] == 0xff);
     assert(revoEeprom::make(16u << 20, "", 0).bytes[3] == 1);
+    // A locale change keeps the checksum and the rest; the Mako's is the Revo Plus's with US.
+    RevoEepromContents us = revoEeprom::make(16u << 20, "FROND0000000001", 0);
+    revoEeprom::setLocale(us, 2);
+    assert(revoEeprom::valid(us) && revoEeprom::locale(us) == 2 && us.bytes[0x3a] == 0xf2 && us.bytes[0x3b] == 0xf2);
+    for (size_t i = 0; i < 0x7f; ++i)
+        if (i != 0x3a && i != 0x3b) assert(us.bytes[i] == revoEeprom::make(16u << 20, "FROND0000000001", 0).bytes[i]);
+    assert(us.bytes == revoEeprom::make(16u << 20, "FROND0000000001", 2).bytes);
+    // The models' boards: DRAM, the ROM split and the locale.
+    using revoBoard::RevoModel;
+    const auto revo = revoBoard::options(RevoModel::revo, 0), plus = revoBoard::options(RevoModel::revoPlus, 0),
+               mako = revoBoard::options(RevoModel::mako, 0), r618c = revoBoard::options(RevoModel::r618c, 0);
+    assert(revo.ramBytes == (8u << 20) && revo.romChipBytes == (4u << 20) && revo.eeprom.bytes == revoBoard::revo(0).eeprom.bytes);
+    assert(plus.ramBytes == (16u << 20) && plus.romChipBytes == (4u << 20) && revoEeprom::locale(plus.eeprom) == 0);
+    assert(mako.ramBytes == (16u << 20) && mako.romChipBytes == (4u << 20) && revoEeprom::locale(mako.eeprom) == 2);
+    assert(r618c.ramBytes == (16u << 20) && r618c.romChipBytes == (8u << 20) && revoEeprom::locale(r618c.eeprom) == 0);
+    assert(plus.eeprom.bytes[3] == 1 && revo.eeprom.bytes[3] == 0 && revoBoard::romBytes(RevoModel::r618c) == (16u << 20));
     Windermere w;
     w.reset(0);
     RevoEeprom e;

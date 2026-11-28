@@ -155,6 +155,7 @@ struct Options {
     optional<string> sd2CardIdentity;
     bool sd2CardProtected;
     optional<string> engine;
+    optional<string> psionModel;  // --psion-model: revo-plus or mako
     optional<string> spitzProm;
     optional<string> microdrive;
     bool microdriveWritable;
@@ -418,7 +419,7 @@ namespace {
         sd2Swapped = contents.sd2Swapped;
         msSwapped = contents.msSwapped;
         if (profile->detect == DeviceDetect5::epocRom) {
-            if (deviceProfileEpocRom5(static_cast<const uint8_t*>(nor.data), nor.size) != DeviceEpocRom5::revo) {
+            if (!deviceProfileTakesEpocRom5(sessionDevice, deviceProfileEpocRom5(static_cast<const uint8_t*>(nor.data), nor.size))) {
                 cerr << "session device profile does not match ROM" << endl;
                 return false;
             }
@@ -528,12 +529,15 @@ namespace {
             memcpy(nand.data, flash.data(), flash.size());
             return true;
         } else if (const auto epoc = deviceProfileEpocRom5(norOrSessionData.get(), norOrSessionLen);
-                   requestedDevice == deviceTypePsionRevo ||
+                   deviceTypeIsPsionRevo5(requestedDevice) ||
                    (requestedDevice == deviceTypeInvalid && epoc != DeviceEpocRom5::none)) {
-            // A Psion Revo ROM image, told by its EPOC header; the Revo has no NAND.
-            if (epoc != DeviceEpocRom5::revo) {
-                cerr << (epoc == DeviceEpocRom5::revoPlus ? "a 16 MiB Revo Plus ROM, which Frond doesn't run yet"
-                                                          : "Expected a Psion Revo ROM image (8 MiB, EPOC Release 5)")
+            // A Psion Revo family ROM image, told by its EPOC header: 8 MiB for the Revo and Revo Plus, 16 MiB
+            // for the 618c. None of them has NAND.
+            if (requestedDevice == deviceTypeInvalid) requestedDevice = deviceProfileEpocDevice5(epoc);
+            if (!deviceProfileTakesEpocRom5(requestedDevice, epoc)) {
+                cerr << (epoc == DeviceEpocRom5::revo618c ? "This is a Psion Revo 618c ROM image (16 MiB); choose the Psion Revo 618c"
+                         : epoc == DeviceEpocRom5::revo   ? "This is a Psion Revo ROM image (8 MiB); choose the Psion Revo or Revo Plus"
+                                                          : "Expected a Psion Revo ROM image (EPOC Release 5)")
                      << endl;
                 return false;
             }
@@ -541,7 +545,6 @@ namespace {
                 cerr << "The Psion Revo has no NAND" << endl;
                 return false;
             }
-            requestedDevice = deviceTypePsionRevo;
             ramSize = 0;
             nor = {norOrSessionLen, norOrSessionData.release()};
             nand = {0, nullptr};
@@ -746,7 +749,7 @@ namespace {
             ? sessionDevice : requestedDevice != deviceTypeInvalid ? requestedDevice
                                                                    : romInfo.GetDeviceType();
         const bool spitz = deviceType == deviceTypeSpitz;
-        const bool revo = deviceType == deviceTypePsionRevo;
+        const bool revo = deviceTypeIsPsionRevo5(deviceType);
         const bool fastEngine = options.engine.value_or(spitz || revo ? "fast" : "exact") == "fast";
         if ((!spitz && (options.spitzProm || options.microdrive || options.compactFlash)) ||
             (options.compactFlashProtected && !options.compactFlash) ||
@@ -1031,7 +1034,7 @@ namespace {
                                                      local.tm_hour, local.tm_min, local.tm_sec);
             }
             string why;
-            soc = SocRevo::Create(static_cast<const uint8_t*>(nor.data), nor.size,
+            soc = SocRevo::Create(static_cast<const uint8_t*>(nor.data), nor.size, deviceType,
                                   now <= 0 || now > int64_t(UINT32_MAX) ? 0 : uint32_t(now), fastEngine, why);
             if (!soc) {
                 cerr << "Psion Revo: " << why << endl;
@@ -1087,7 +1090,7 @@ namespace {
         }
         // The Revo's DRAM, C: with it, is only in the saved state: without one the next save would replace
         // C: with a fresh ROM boot's.
-        if (sessionDevice == deviceTypePsionRevo && !savestate.size) {
+        if (deviceTypeIsPsionRevo5(sessionDevice) && !savestate.size) {
             cerr << "Psion Revo session has no saved machine state" << endl;
             return false;
         }
@@ -1173,6 +1176,14 @@ namespace {
         if (!soc->Load(savestate.size, savestate.data)) {
             cerr << "failed to restore savestate" << endl;
             return false;
+        }
+        // The Revo Plus's model setting: the Diamond Mako is a Revo Plus with the US locale in its EEPROM.
+        if (options.psionModel) {
+            if (deviceType != deviceTypePsionRevoPlus) {
+                cerr << "--psion-model is for the Psion Revo Plus" << endl;
+                return false;
+            }
+            static_cast<SocRevo*>(soc)->SetLocale(*options.psionModel == "mako" ? 2 : 0);
         }
         if (spitz) {
             const auto& managed = frondNative::managedMicrodriveFolder();
@@ -1298,7 +1309,11 @@ namespace {
             ? deviceControlView(display.keyboard, display.jog) : DeviceControlView{};
         if (spitz) controlView.zaurus = spitzSwivelled ? ZaurusStyle::view : ZaurusStyle::clamshell;
         if (revo) {
-            controlView.revo = RevoVariant::revo;
+            const auto* socRevo = static_cast<SocRevo*>(soc);
+            controlView.revo = deviceType == deviceTypePsionRevo618c ? RevoVariant::psion618c
+                               : deviceType != deviceTypePsionRevoPlus ? RevoVariant::revo
+                               : socRevo->Locale() == 2                 ? RevoVariant::mako
+                                                                        : RevoVariant::revoPlus;
             controlView.keyboard = display.keyboard;
         }
         controlView.gamepad = display.gamepad;
@@ -2509,6 +2524,14 @@ int main(int argc, char** argv) {
             return value;
         });
 
+    program.add_argument("--psion-model")
+        .help("Psion Revo Plus model: revo-plus (UK) or mako (the Diamond Mako, US); a saved machine takes it from its next reset")
+        .metavar("<revo-plus|mako>")
+        .action([](const string& value) {
+            if (value != "revo-plus" && value != "mako") throw runtime_error("--psion-model is revo-plus or mako");
+            return value;
+        });
+
     program.add_argument("--view-turn")
         .help("what turns a device whose OS turns its screen (the Zodiac): program (upright for the running "
               "program) or window (upright for the window's shape)")
@@ -2860,6 +2883,7 @@ int main(int argc, char** argv) {
                        .sd2CardIdentity = program.present("--sd2-card-identity"),
                        .sd2CardProtected = program.get<bool>("--sd2-card-protected"),
                        .engine = program.present("--engine"),
+                       .psionModel = program.present("--psion-model"),
                        .spitzProm = program.present("--spitz-prom"),
                        .microdrive = program.present("--microdrive"),
                        .microdriveWritable = program.get<bool>("--microdrive-writable"),

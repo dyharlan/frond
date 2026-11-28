@@ -429,6 +429,26 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
      DeviceNorLayout5::any, 0, 0, false, 0, 0,
      {true, "revo", 480, 160, 50, 0, "", "power", -1, -1, -1, -1, false, false, false, "", "revo"},
      0, 0, 36864000},
+    // The Revo Plus: the Revo with 16 MB of DRAM, on the same ROMs. The Diamond Mako is a Revo Plus with the US
+    // locale in its EEPROM, a setting of this device rather than one of its own.
+    {deviceTypePsionRevoPlus, "psion-revo-plus", "Psion Revo Plus", DeviceGroup5::psion, 200006,
+     DeviceCohort5::epoc, DeviceSupport5::experimentalDesktop, DeviceDetect5::epocRom, 0, 0,
+     DeviceBoard5::windermereRevo, DeviceArt::revo,
+     {false, true, true, false, false, true, false, true, false, false, true, true, false, false, false, 2},
+     8u << 20, 0, 16u << 20, 16u << 20, DisplayMode::mode_480x160, 1u << 12, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "revo", 480, 160, 50, 0, "", "power", -1, -1, -1, -1, false, false, false, "", "revo"},
+     0, 0, 36864000},
+    // The Revo 618c: Traditional Chinese EPOC 1.08 on a 16 MB ROM, 8 MB on each chip select, with 16 MB of
+    // DRAM. Chinese text comes through EPOC's own input methods (UniFEP) on the keyboard.
+    {deviceTypePsionRevo618c, "psion-revo-618c", "Psion Revo 618c", DeviceGroup5::psion, 200106,
+     DeviceCohort5::epoc, DeviceSupport5::experimentalDesktop, DeviceDetect5::epocRom, 0, 0,
+     DeviceBoard5::windermereRevo, DeviceArt::revo,
+     {false, true, true, false, false, true, false, true, false, false, true, true, false, false, false, 2},
+     16u << 20, 0, 16u << 20, 16u << 20, DisplayMode::mode_480x160, 1u << 12, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "revo", 480, 160, 50, 0, "", "power", -1, -1, -1, -1, false, false, false, "", "revo"},
+     0, 0, 36864000},
     {deviceTypeInvalid, "hp-ipaq-h4350", "HP iPAQ h4350", DeviceGroup5::none, 0, DeviceCohort5::reserved, DeviceSupport5::reserved,
      DeviceDetect5::none, 0, 0, DeviceBoard5::none, DeviceArt::hpIpaqH4350, {},
      0, 0, 0, 0, DisplayMode::mode_240x320, 0, false},
@@ -506,6 +526,11 @@ inline int deviceProfilePickerRank5(int32_t deviceType) { return deviceType == d
 
 inline bool deviceTypeIsZodiac5(int32_t deviceType) {
     return deviceType == deviceTypeZodiac2 || deviceType == deviceTypeZodiac1;
+}
+
+// The Revo, Revo Plus and 618c: the Windermere board behind SocRevo.
+inline bool deviceTypeIsPsionRevo5(int32_t deviceType) {
+    return deviceType == deviceTypePsionRevo || deviceType == deviceTypePsionRevoPlus || deviceType == deviceTypePsionRevo618c;
 }
 
 // A shared ROM can identify the family. Sessions still check the exact device type.
@@ -783,8 +808,9 @@ inline Device68kRomInfo5 deviceProfileInspect68kRom5(uint64_t size, Reader read)
 }
 
 // A Psion Revo family ROM image (EPOC Release 5 on the Windermere): the reset and undefined branches at 0, the ROM
-// base 0x50000000 at 0x8c and the image size at 0x90. The 16 MiB images are the Revo Plus, not run yet.
-enum class DeviceEpocRom5 { none, revo, revoPlus };
+// base 0x50000000 at 0x8c and the image size at 0x90. The 8 MiB images run on the Revo and Revo Plus, the
+// 16 MiB ones on the 618c. Only the first 0x94 bytes are read; size is the whole image's.
+enum class DeviceEpocRom5 { none, revo, revo618c };
 inline DeviceEpocRom5 deviceProfileEpocRom5(const uint8_t* data, size_t size) {
     if (!data || (size != (8u << 20) && size != (16u << 20))) return DeviceEpocRom5::none;
     auto word = [&](size_t at) {
@@ -792,7 +818,18 @@ inline DeviceEpocRom5 deviceProfileEpocRom5(const uint8_t* data, size_t size) {
     };
     if (word(0) != 0xea00003e || word(4) != 0xea0003cc || word(0x8c) != 0x50000000 || word(0x90) != size)
         return DeviceEpocRom5::none;
-    return size == (8u << 20) ? DeviceEpocRom5::revo : DeviceEpocRom5::revoPlus;
+    return size == (8u << 20) ? DeviceEpocRom5::revo : DeviceEpocRom5::revo618c;
+}
+
+// The device an EPOC ROM image belongs to when none is chosen: the Revo for 8 MiB, the 618c for 16 MiB.
+// deviceProfileTakesEpocRom5 says which devices may run it.
+inline DeviceType5 deviceProfileEpocDevice5(DeviceEpocRom5 rom) {
+    return rom == DeviceEpocRom5::revo ? deviceTypePsionRevo
+           : rom == DeviceEpocRom5::revo618c ? deviceTypePsionRevo618c : deviceTypeInvalid;
+}
+inline bool deviceProfileTakesEpocRom5(int32_t deviceType, DeviceEpocRom5 rom) {
+    if (rom == DeviceEpocRom5::revo) return deviceType == deviceTypePsionRevo || deviceType == deviceTypePsionRevoPlus;
+    return rom == DeviceEpocRom5::revo618c && deviceType == deviceTypePsionRevo618c;
 }
 
 // Whether a chosen 68k device can take a ROM whose header named info.profile. The IIIx, IIIxe, V, Vx, IIIe,

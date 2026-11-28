@@ -119,7 +119,8 @@ class DeviceInputTest(unittest.TestCase):
                           'palm-m100', 'palm-m105', 'palm-m125', 'palm-m500', 'ibm-workpad-c500',
                           'palm-iiic', 'palm-m505', 'palm-m515', 'palm-m130', 'palm-m520',
                           'alphasmart-dana', 'alphasmart-dana-wireless', 'tapwave-zodiac-2', 'tapwave-zodiac-1', 'sony-clie-t415',
-                          'hp-ipaq-210', 'hp-ipaq-rx1950', 'sharp-zaurus-sl-c3000', 'psion-revo', 'hp-ipaq-h4350'])
+                          'hp-ipaq-210', 'hp-ipaq-rx1950', 'sharp-zaurus-sl-c3000', 'psion-revo', 'psion-revo-plus', 'psion-revo-618c',
+                          'hp-ipaq-h4350'])
         zire = data['profiles'][4]
         self.assertEqual((zire['cohort'], zire['status'], zire['nor_bytes'], zire['raw_nand_bytes']),
                          ('zire72-nor', 'zire72-desktop', ZIRE_SIZE, 0))

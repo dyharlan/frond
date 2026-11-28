@@ -20,18 +20,24 @@ constexpr auto runHostLimit = std::chrono::milliseconds(12);
 uint32_t abgr(uint8_t grey) { return 0xff000000u | uint32_t(grey) << 16 | uint32_t(grey) << 8 | grey; }
 }  // namespace
 
-SocRevo* SocRevo::Create(const uint8_t* data, size_t size, uint32_t rtcStart, bool fast, std::string& error) {
-    if (deviceProfileEpocRom5(data, size) != DeviceEpocRom5::revo) {
-        error = deviceProfileEpocRom5(data, size) == DeviceEpocRom5::revoPlus
-                    ? "a 16 MiB Revo Plus ROM, which Frond doesn't run yet"
-                    : "not a Psion Revo ROM image (8 MiB, EPOC Release 5)";
+SocRevo* SocRevo::Create(const uint8_t* data, size_t size, DeviceType5 device, uint32_t rtcStart, bool fast,
+                         std::string& error) {
+    const auto epoc = deviceProfileEpocRom5(data, size);
+    if (!deviceProfileTakesEpocRom5(device, epoc)) {
+        error = epoc == DeviceEpocRom5::revo618c ? "a Revo 618c ROM image (16 MiB); choose the Psion Revo 618c"
+                : epoc == DeviceEpocRom5::revo   ? "a Revo ROM image (8 MiB); choose the Psion Revo or Revo Plus"
+                                                 : "not a Psion Revo ROM image (EPOC Release 5)";
         return nullptr;
     }
+    const auto model = device == deviceTypePsionRevo618c ? revoBoard::RevoModel::r618c
+                       : device == deviceTypePsionRevoPlus ? revoBoard::RevoModel::revoPlus
+                                                           : revoBoard::RevoModel::revo;
     std::unique_ptr<SocRevo> soc(new SocRevo());
+    soc->device = device;
     soc->rom.assign(data, data + size);
-    soc->machine = WindermereMachine::create(revoBoard::revo(rtcStart), soc->rom, fast, error);
+    soc->machine = WindermereMachine::create(revoBoard::options(model, rtcStart), soc->rom, fast, error);
     if (!soc->machine) return nullptr;
-    soc->displayConfiguration = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
+    soc->displayConfiguration = deviceConfigurationDisplayConfigForDevice(device, DisplayMode::mode_480x160);
     soc->ramSize = soc->machine->dramBytes();
     soc->machine->setPower(revoPower::inputs(soc->battery));
     soc->speaker.out = [s = soc.get()](uint32_t frame) { s->PushFrame(frame); };
@@ -39,6 +45,14 @@ SocRevo* SocRevo::Create(const uint8_t* data, size_t size, uint32_t rtcStart, bo
     soc->StateChanged();
     // The owner keeps it for the life of the process, like the machine inside.
     return soc.release();
+}
+
+uint8_t SocRevo::Locale() const { return revoEeprom::locale(machine->eeprom.contents()); }
+
+void SocRevo::SetLocale(uint8_t locale) {
+    RevoEepromContents c = machine->eeprom.contents();
+    revoEeprom::setLocale(c, locale);
+    machine->eeprom.load(c);
 }
 
 // The clock PWRCNT picks; Run applies the speed setting on top of it.

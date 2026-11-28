@@ -157,6 +157,20 @@ inline WindermereOptions revo(uint32_t rtcStart) {
     o.rtcStart = rtcStart;
     return o;
 }
+
+// The Revo family Frond runs. The Revo Plus is the Revo board with 16 MiB of DRAM; the Diamond Mako is a
+// Revo Plus with the US locale in its EEPROM. The 618c has a 16 MiB ROM, 8 MiB on each chip select.
+enum class RevoModel : uint8_t { revo, revoPlus, mako, r618c };
+
+constexpr uint32_t romBytes(RevoModel model) { return model == RevoModel::r618c ? 16u << 20 : 8u << 20; }
+
+inline WindermereOptions options(RevoModel model, uint32_t rtcStart) {
+    WindermereOptions o = revo(rtcStart);
+    o.romChipBytes = romBytes(model) / 2;
+    o.ramBytes = model == RevoModel::revo ? 8u << 20 : 16u << 20;
+    o.eeprom = revoEeprom::make(o.ramBytes, "FROND0000000001", model == RevoModel::mako ? 2 : 0);
+    return o;
+}
 }
 
 #endif

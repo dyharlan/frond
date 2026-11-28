@@ -52,6 +52,15 @@ inline RevoEepromContents make(uint32_t ramBytes, const std::string& serial, uin
     c.bytes[0x7f] = uint8_t(x ^ checksum);
     return c;
 }
+// The locale nibble (bytes 0x3a and 0x3b) and a change to it that keeps the checksum.
+inline uint8_t locale(const RevoEepromContents& c) { return c.bytes[0x3a] & 0xf; }
+inline void setLocale(RevoEepromContents& c, uint8_t locale) {
+    for (size_t at : {size_t(0x3a), size_t(0x3b)}) {
+        const uint8_t was = c.bytes[at];
+        c.bytes[at] = uint8_t((was & 0xf0) | (locale & 0xf));
+        c.bytes[0x7f] ^= uint8_t(was ^ c.bytes[at]);
+    }
+}
 inline bool valid(const RevoEepromContents& c) {
     uint8_t x = 0;
     for (uint8_t b : c.bytes) x ^= b;

@@ -15,7 +15,7 @@
 bool InputReplay::Load(const std::string& path, const SoC* soc, int width, int height, std::string& error) {
     int left, top, right, bottom;
     // GetDeviceType only reads the board's type.
-    const bool revo = soc && const_cast<SoC*>(soc)->GetDeviceType() == deviceTypePsionRevo;
+    const bool revo = soc && deviceTypeIsPsionRevo5(const_cast<SoC*>(soc)->GetDeviceType());
     if (soc && soc->PenPanel(left, top, right, bottom)) return Load(path, right + 1, bottom + 1, error, left, top, revo);
     return Load(path, width, height, error);
 }

@@ -167,7 +167,7 @@ SdlEventHandler::SdlEventHandler(SoC* soc, const DeviceControlProfile& controls,
     : soc(soc), shownControls(&controls), inputControls(&controls), controlView(controlView), scale(scale),
       rotation(controlView.revo ? Rotation::portrait_0 : rotation) {
     if (const auto* profile = deviceProfile5(soc->GetDeviceType())) controllerMap = controllerDefaults(*profile);
-    revo = soc->GetDeviceType() == deviceTypePsionRevo;
+    revo = deviceTypeIsPsionRevo5(soc->GetDeviceType());
     padAttachedSeen = soc->GamepadAttached();
     width = deviceDisplayConfiguration.width;
     height = deviceDisplayConfiguration.height + deviceDisplayConfiguration.graffitiHeight;

@@ -21,11 +21,17 @@ class SocRevo : public SoC {
    public:
     static constexpr int penLeft = -46, penTop = -18, penRight = 512, penBottom = 210;
 
-    // rtcStart is the RTC's seconds at power on, from 2000-01-01 00:00 (EPOC's own cold start setting is
-    // dropped, WindermereOptions::keepClockOnColdStart). fast picks the Fast engine (FastEngine says whether it
-    // is on). nullptr with the reason in error for anything but a Revo ROM image.
-    static SocRevo* Create(const uint8_t* rom, size_t size, uint32_t rtcStart, bool fast, std::string& error);
+    // device is the Revo, Revo Plus or 618c. rtcStart is the RTC's seconds at power on, from 2000-01-01 00:00
+    // (EPOC's own cold start setting is dropped, WindermereOptions::keepClockOnColdStart). fast picks the Fast
+    // engine (FastEngine says whether it is on). nullptr with the reason in error for a ROM image the device
+    // doesn't take.
+    static SocRevo* Create(const uint8_t* rom, size_t size, DeviceType5 device, uint32_t rtcStart, bool fast,
+                           std::string& error);
     bool FastEngine() const { return machine->fastEngine(); }
+    // The EEPROM's locale: 0 UK, 2 US (a Revo Plus with US is the Diamond Mako). EPOC reads it as it boots,
+    // so a change shows after the next reset.
+    uint8_t Locale() const;
+    void SetLocale(uint8_t locale);
 
     // The reset button: a warm boot with C: kept.
     void Reset() override;
@@ -47,7 +53,7 @@ class SocRevo : public SoC {
     uint64_t GetTime() override { return machine->nanoseconds(); }
     uint32_t* GetPendingFrame(uint32_t& firstDirtyLine, uint32_t& lastDirtyLine) override;
     void ResetPendingFrame() override;
-    DeviceType5 GetDeviceType() override { return deviceTypePsionRevo; }
+    DeviceType5 GetDeviceType() override { return device; }
     DisplayMode GetDisplayMode() override { return DisplayMode::mode_480x160; }
     void SuspendTimerInterrupts(bool) override {}
     // Off in standby or with the panel off.
@@ -101,6 +107,7 @@ class SocRevo : public SoC {
     static bool KeySpot(KeyId key, unsigned& column, unsigned& row);
 
     std::vector<uint8_t> rom, saved;
+    DeviceType5 device{deviceTypePsionRevo};
     std::unique_ptr<WindermereMachine> machine;
     bool halted{false}, hostTimeLimit{true};
     // Guest time the pen and each key last went down: an up waits until it has been down minHoldNs, so a
