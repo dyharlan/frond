@@ -27,6 +27,8 @@ bool cp15MMUAlignmentEnabled(const struct ArmCP15MMU* cp15);
 uint32_t cp15MMUClockMode(const struct ArmCP15MMU* cp15);
 // Bootstrap subset, low vectors and caches/MMU disabled. Unknown operations raise undefined.
 void cp15MMUConfigureArm920Bootstrap(struct ArmCP15MMU* cp15);
+// ARM710T: its CP15 registers, low vectors, no FCSE, caches and MMU off. Unknown operations raise undefined.
+void cp15MMUConfigureArm710(struct ArmCP15MMU* cp15);
 
 template <typename T>
 void cp15MMUSave(struct ArmCP15MMU* cp15, T& savestate);

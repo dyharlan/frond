@@ -437,6 +437,12 @@ bool EndsBlock(uint32_t w, uint32_t pc, bool thumb) {
 // as the board steps each half), since its board counts both; budgets there are clocks << 32, so a
 // run still stops once its clocks reach the budget. With no cost model there a Thumb pair is 2 clocks
 // too, so clocks are instructions and a budget can be given in instructions.
+// The models that run Fast blocks (cpuArm920SetJit): the ARM920T and the ARM710T.
+inline bool jitPrvFastBlocksModel(const ArmCpu *cpu) {
+    const ArmCpuModel m = cpuGetModel(cpu);
+    return m == ArmCpuModel::arm920t || m == ArmCpuModel::arm710t;
+}
+
 struct TickModel {
     bool on = false;
     uint8_t core = 0;
@@ -456,7 +462,7 @@ TickModel jitPrvTickModel(ArmCpu *cpu) {
     uint8_t core = 0;
     m.on = cpuJitCostCore(cpu, &core);
     m.core = core;
-    m.shift = cpuGetModel(cpu) == ArmCpuModel::arm920t ? 32 : 0;
+    m.shift = jitPrvFastBlocksModel(cpu) ? 32 : 0;
     return m;
 }
 
@@ -2719,6 +2725,7 @@ struct FrondJit {
     std::vector<uint32_t> remaskPa;
     std::vector<uint8_t *> remaskHost;
     uint32_t lastInstructions = 0;  // the last run's (jitLastInstructions)
+    bool lastSwitched = false;  // the last run ended at a privilege change (jitLastSwitched)
     // ARM920T FCSE tags by PID >> 25 (Env::pidTags): 0 for PID 0 and PIDs not seen since the last
     // reassignment, then 1 to kPidTags - 1 in the order PIDs first run.
     uint8_t pidTags[128] = {};
@@ -2842,7 +2849,8 @@ static Level *jitPrvMakeLevel(FrondJit *j, bool privileged) {
 #endif
     A32::UserConfig conf;
     conf.callbacks = &e;
-    e.arm920 = cpuGetModel(j->cpu) == ArmCpuModel::arm920t;
+    // The ARM710T runs the ARM920T's Fast blocks (ARMv4T, the lean path's pages); its PID is always 0.
+    e.arm920 = jitPrvFastBlocksModel(j->cpu);
     e.lineBound = e.arm920 && j->singleStep;
     e.keepOn = e.arm920 && !e.lineBound && !getenv("FROND_JIT_NO_KEEP");
     conf.arch_version = e.arm920 ? A32::ArchVersion::v4T : A32::ArchVersion::v5TE;
@@ -2895,6 +2903,8 @@ static Level *jitPrvMakeLevel(FrondJit *j, bool privileged) {
     // An MSR CPSR that only masks or unmasks interrupts, with none waiting, runs in place.
     // User mode can't write the control byte, so its MSRs all take the callback.
     conf.psr_inline_interrupt_mask = privileged;
+    // The ARM710T (ARMv4T) has no Q flag; its interpreter leaves bit 27 out too.
+    conf.no_q_flag = cpuGetModel(j->cpu) == ArmCpuModel::arm710t;
     conf.coprocessors[15] = std::make_shared<Cp15Coprocessor>(&e);
     l->wmmx[0] = std::make_shared<WmmxCoprocessor>(&e, false);
     l->wmmx[1] = std::make_shared<WmmxCoprocessor>(&e, true);
@@ -2927,7 +2937,7 @@ FrondJit *jitCreate(ArmCpu *cpu, bool singleStep) {
     const char *branches = getenv("FROND_QUEUED_BRANCHES");
     if (branches && (strcmp(branches, "2") == 0 || strcmp(branches, "4") == 0))
         j->queuedBranches = unsigned(branches[0] - '0');
-    j->hot = cpuGetModel(cpu) == ArmCpuModel::arm920t && singleStep ? 1 : jitPrvHot();
+    j->hot = jitPrvFastBlocksModel(cpu) && singleStep ? 1 : jitPrvHot();
     j->mode = jitPrvCompileThread();
     j->ahead = jitPrvAhead(j->mode);
     jitPrvMakeLevel(j, true);
@@ -3267,6 +3277,7 @@ static uint32_t jitPrvRun(FrondJit *j, uint32_t *regs, uint32_t &cpsr, uint32_t 
              : e.queuedExit && j->queuedBranches > 1 && cpuJitWmmx(e.cpu) ? FROND_JIT_QUEUED : FROND_JIT_COLD;
     } else
         stop = FROND_JIT_BUDGET;
+    j->lastSwitched = stop == FROND_JIT_BUDGET && cpuJitPrivileged(j->cpu) != privileged;
     return clocks;
 }
 
@@ -3283,6 +3294,8 @@ uint32_t jitRun(FrondJit *j, uint32_t *regs, uint32_t &cpsr, uint32_t cycles, in
 }
 
 uint32_t jitLastInstructions(const FrondJit *j) { return j->lastInstructions; }
+
+bool jitLastSwitched(const FrondJit *j) { return j->lastSwitched; }
 
 unsigned jitPidTags(const FrondJit *j, uint64_t *restarts) {
     if (restarts) *restarts = j->tagRestarts;

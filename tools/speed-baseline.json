@@ -1,5 +1,5 @@
 {
-  "note": "Recipes for tools/speed-check.py --counts. A recipe runs in benchmark-replay, or in frond-68k with runner frond-68k; engines limits the engines it runs in. A cold boot without nand gets a blank NAND where the device has one. rom is under FROND_DEVICE_IMAGES, card (a Zodiac SD image) under ZODIAC_CARDS, session names the variable holding a session path, replay is in tests/fixtures. results are per engine; input is the start of the SHA-256 of the ROM or session they came from. Refresh with --update after a change that's meant to move them. A recipe with measure set runs and prints what it read (read: speedy takes Speedy 7.1's detail form from RAM) but has no results to compare.",
+  "note": "Recipes for tools/speed-check.py --counts. A recipe runs in benchmark-replay, or in frond-68k with runner frond-68k; engines limits the engines it runs in. A cold boot without nand gets a blank NAND where the device has one. rom is under FROND_DEVICE_IMAGES, card (a Zodiac SD image) under ZODIAC_CARDS, session names the variable holding a session path, replay is in tests/fixtures. results are per engine; input is the start of the SHA-256 of the ROM or session they came from. Refresh with --update after a change that's meant to move them. A recipe with measure set runs and prints what it read (read: speedy takes Speedy 7.1's detail form from RAM) but has no results to compare. Psion Revo recipes (revo-boot, revo-busy, revo-plus-busy and revo-618c-busy) run on guest time with the RTC at 2000-01-01; their rom is beside the Palm folder (../psion/...), cycles are CPU clocks with halted time and, as Exact doesn't count instructions, Exact's instructions are its busy clocks.",
   "recipes": {
     "tg50-boot": {
       "rom": "Sony/CLIE-TG50/Sony-Clie-TG50-nor.bin",
@@ -552,6 +552,134 @@
       "mips": "original",
       "measure": true,
       "read": "frondbench"
+    },
+    "revo-boot": {
+      "rom": "../psion/Psion/Revo/Revo_v1.06(390)_eng.bin",
+      "device": "psion-revo",
+      "ms": 28000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 28000760091,
+          "cycles": 1032219459,
+          "instructions": 509878541,
+          "jit_instructions": 0,
+          "lcd_frames": 41,
+          "changed_frames": 41,
+          "pcm_frames": 7851,
+          "frame_sequence_hash": "f25bc9e6a4e99eef",
+          "pcm_hash": "6cedbdbaf7908bd9",
+          "input": "f32d30f449d72f5d"
+        },
+        "fast": {
+          "guest_ns": 28000555527,
+          "cycles": 1032212203,
+          "instructions": 143046739,
+          "jit_instructions": 116975793,
+          "lcd_frames": 46,
+          "changed_frames": 46,
+          "pcm_frames": 7851,
+          "frame_sequence_hash": "f5344ed18db35450",
+          "pcm_hash": "8e4ef9c4a9a944d1",
+          "input": "f32d30f449d72f5d"
+        }
+      }
+    },
+    "revo-busy": {
+      "session": "REVO_SESSION",
+      "replay": "revo-busy.replay",
+      "ms": 22000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 22000147190,
+          "cycles": 811013426,
+          "instructions": 350899780,
+          "jit_instructions": 0,
+          "lcd_frames": 436,
+          "changed_frames": 436,
+          "pcm_frames": 150046,
+          "frame_sequence_hash": "3c224beac6206ddb",
+          "pcm_hash": "1879d7bb960c88c5",
+          "input": "82df93cec25e6e1f"
+        },
+        "fast": {
+          "guest_ns": 22000387885,
+          "cycles": 811022299,
+          "instructions": 100602854,
+          "jit_instructions": 75300926,
+          "lcd_frames": 455,
+          "changed_frames": 455,
+          "pcm_frames": 150065,
+          "frame_sequence_hash": "1677ff4bdd93d9db",
+          "pcm_hash": "c6ebac37df873b7d",
+          "input": "82df93cec25e6e1f"
+        }
+      }
+    },
+    "revo-plus-busy": {
+      "session": "REVO_PLUS_SESSION",
+      "replay": "revo-busy.replay",
+      "ms": 22000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 22000174994,
+          "cycles": 811014451,
+          "instructions": 350913555,
+          "jit_instructions": 0,
+          "lcd_frames": 438,
+          "changed_frames": 438,
+          "pcm_frames": 150046,
+          "frame_sequence_hash": "6220a92c94bb6797",
+          "pcm_hash": "62efb97bab1abf1d",
+          "input": "837b002b60a98d89"
+        },
+        "fast": {
+          "guest_ns": 22000387505,
+          "cycles": 811022285,
+          "instructions": 100494658,
+          "jit_instructions": 75274691,
+          "lcd_frames": 455,
+          "changed_frames": 455,
+          "pcm_frames": 150067,
+          "frame_sequence_hash": "66c613861c8285cc",
+          "pcm_hash": "da8d701ba37a3a49",
+          "input": "837b002b60a98d89"
+        }
+      }
+    },
+    "revo-618c-busy": {
+      "session": "REVO_618C_SESSION",
+      "replay": "revo-busy.replay",
+      "ms": 22000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 22000179009,
+          "cycles": 811014599,
+          "instructions": 369162536,
+          "jit_instructions": 0,
+          "lcd_frames": 434,
+          "changed_frames": 434,
+          "pcm_frames": 150044,
+          "frame_sequence_hash": "e60fb1e8376e1120",
+          "pcm_hash": "81b95119cc7c7e2d",
+          "input": "d373e558b12e7428"
+        },
+        "fast": {
+          "guest_ns": 22000401828,
+          "cycles": 811022813,
+          "instructions": 104829720,
+          "jit_instructions": 79058030,
+          "lcd_frames": 447,
+          "changed_frames": 447,
+          "pcm_frames": 150064,
+          "frame_sequence_hash": "cd2cc31671186859",
+          "pcm_hash": "bdedf2ed3d3c0d11",
+          "input": "d373e558b12e7428"
+        }
+      }
     }
   }
 }

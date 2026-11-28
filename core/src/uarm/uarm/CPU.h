@@ -12,7 +12,7 @@
 #include "pace_patch.h"
 
 struct ArmCpu;
-enum class ArmCpuModel { armv5te, arm920t };
+enum class ArmCpuModel { armv5te, arm920t, arm710t };
 ArmCpuModel cpuGetModel(const ArmCpu* cpu);
 // Contiguous physical mapping, inspected without filling the TLB or touching MMIO.
 bool cpuInspectMapping(ArmCpu*, uint32_t address, uint32_t size, uint32_t& physical);
@@ -68,9 +68,16 @@ void cpuSetEarlyAudioHook(ArmCpu*, EarlyAudioHook, void*, uint32_t readySite, ui
 // MMU and MPU kinds for the ARMv5TE cores and one for the ARM920T (with its MMU), so no copy checks the
 // CPU model as it runs. Callers pick the kind once, from the CPU they made (cpuInterpreterKind).
 #define ARM_MEMORY_SYSTEM_ARM920T 2
+// The ARM710T (ARMv4T with the ARM7 MMU and a unified cache): its own copy too.
+#define ARM_MEMORY_SYSTEM_ARM710T 3
 // The memory system an interpreter kind uses.
-constexpr int armMemorySystemOf(int kind) { return kind == ARM_MEMORY_SYSTEM_ARM920T ? ARM_MEMORY_SYSTEM_MMU : kind; }
+constexpr int armMemorySystemOf(int kind) {
+    return kind == ARM_MEMORY_SYSTEM_ARM920T || kind == ARM_MEMORY_SYSTEM_ARM710T ? ARM_MEMORY_SYSTEM_MMU : kind;
+}
 constexpr bool armKindIsArm920(int kind) { return kind == ARM_MEMORY_SYSTEM_ARM920T; }
+constexpr bool armKindIsArm710(int kind) { return kind == ARM_MEMORY_SYSTEM_ARM710T; }
+// ARMv4T decode: no v5 instructions, and no interworking on loads to the PC.
+constexpr bool armKindIsV4T(int kind) { return kind == ARM_MEMORY_SYSTEM_ARM920T || kind == ARM_MEMORY_SYSTEM_ARM710T; }
 
 typedef bool (*ArmCoprocRegXferF)(struct ArmCpu *cpu, void *userData, bool two /* MCR2/MRC2 ? */,
                                   bool MRC, uint8_t op1, uint8_t Rx, uint8_t CRn, uint8_t CRm,
@@ -223,6 +230,8 @@ void cpuSetCostClocks(struct ArmCpu *cpu, uint32_t coreKHz, uint32_t busKHz, uin
 void cpuSetCostSdramWidth(struct ArmCpu *cpu, bool sdram16);
 // A CP15 c7 write (crm, op2, the register's value) for the data cache model.
 void cpuCostCacheOp(struct ArmCpu *cpu, uint32_t crm, uint32_t op2, uint32_t va);
+// ARM710T: the guest's whole-cache invalidate (MCR p15 c7), for the cost model's tags.
+void cpuArm710CacheInvalidate(struct ArmCpu *cpu);
 // Host checkpoint repair preserves the separately serialized XScale fetch buffers.
 // Caller provides ICACHE_FETCH_STATE_WORDS words (see icache.h).
 void cpuGetInstructionFetchState(ArmCpu*, uint32_t*);
@@ -285,7 +294,7 @@ struct ArmMpu *cpuGetMPU(struct ArmCpu *cpu);
 struct ArmMem *cpuGetMem(struct ArmCpu *cpu);
 
 uint32_t cpuGetMemorySystemKind(struct ArmCpu *cpu);
-// The interpreter kind for this CPU: its memory system, or ARM_MEMORY_SYSTEM_ARM920T.
+// The interpreter kind for this CPU: its memory system, or ARM_MEMORY_SYSTEM_ARM920T or ARM710T.
 int cpuInterpreterKind(const struct ArmCpu *cpu);
 
 template <int memorySystemKind>
@@ -356,6 +365,10 @@ const Arm920DataGuard* cpuArm920DataGuardAt(ArmCpu*);
 // inside a native call. Apply takes a state that cpuArm920StateFits accepted, and leaves
 // translated code alone: drop it with cpuDropTranslatedCode.
 struct Arm920SavedState;
+struct Arm710CostState;
+// The ARM710T takes the same capture and apply (its caches are left empty); its cost model goes separately.
+bool cpuArm710CostCapture(const ArmCpu*, Arm710CostState&);
+void cpuArm710CostApply(ArmCpu*, const Arm710CostState&);
 bool cpuArm920CaptureState(const ArmCpu*, Arm920SavedState&);
 bool cpuArm920StateFits(const ArmCpu*, const Arm920SavedState&);
 void cpuArm920ApplyState(ArmCpu*, const Arm920SavedState&);

@@ -12,7 +12,16 @@
 #include "SdlRenderer.h"
 #include "SoC.h"
 
-bool InputReplay::Load(const std::string& path, int width, int height, std::string& error) {
+bool InputReplay::Load(const std::string& path, const SoC* soc, int width, int height, std::string& error) {
+    int left, top, right, bottom;
+    // GetDeviceType only reads the board's type.
+    const bool revo = soc && deviceTypeIsPsionRevo5(const_cast<SoC*>(soc)->GetDeviceType());
+    if (soc && soc->PenPanel(left, top, right, bottom)) return Load(path, right + 1, bottom + 1, error, left, top, revo);
+    return Load(path, width, height, error);
+}
+
+bool InputReplay::Load(const std::string& path, int width, int height, std::string& error, int left, int top,
+                       bool revoKeys) {
     static uint64_t loads = 0;
     id = ++loads;
     events.clear();
@@ -54,16 +63,18 @@ bool InputReplay::Load(const std::string& path, int width, int height, std::stri
         if (!events.empty() && event.at < events.back().at) return fail();
         if (command == "pen-down" || command == "pen-move") {
             event.kind = Kind::penDown;
-            if (!(tokens >> event.x >> event.y) || event.x < 0 || event.x >= width ||
-                event.y < 0 || event.y >= height) return fail();
+            if (!(tokens >> event.x >> event.y) || event.x < left || event.x >= width ||
+                event.y < top || event.y >= height) return fail();
         } else if (command == "pen-up") {
             event.kind = Kind::penUp;
         } else if (command == "key-down" || command == "key-up") {
             std::string key;
             if (!(tokens >> key)) return fail();
             const auto named = keys.find(key);
-            if (named != keys.end()) event.key = named->second;
-            else {
+            if (named != keys.end()) {
+                if (revoKeys && named->second != keyIdPower) return fail();
+                event.key = named->second;
+            } else {
                 if (key.empty() || !std::all_of(key.begin(), key.end(),
                     [](unsigned char c) { return std::isdigit(c); })) return fail();
                 uint64_t id{};

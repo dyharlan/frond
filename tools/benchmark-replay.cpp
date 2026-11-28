@@ -26,6 +26,7 @@
 #include "session/session_file5.h"
 #include "soc_IMX1.h"
 #include "soc_PXA.h"
+#include "soc_Revo.h"
 #include "device.h"
 #include "deviceSonyTG50.h"
 #include "device_configuration.h"
@@ -49,9 +50,10 @@ uint64_t number(const std::string& s, uint64_t maximum) {
 }
 struct Event { uint64_t ms; std::string kind; int x=0, y=0; KeyId key=keyInvalid; };
 // The runner's --input-replay pen, key and snapshot lines. Pen bounds are the screen with its
-// silkscreen. "-" is no input. The Zodiac also takes "stick X Y" (each -511 to 511) and
+// silkscreen (the Revo's panel round its LCD from left, top). "-" is no input. The Zodiac also takes "stick X Y" (each -511 to 511) and
 // "card-insert" (the --sd card goes in then, not at the start).
-std::vector<Event> replay(const char* path, uint64_t end, int width=320, int height=480, bool zodiac=false) {
+std::vector<Event> replay(const char* path, uint64_t end, int width=320, int height=480, bool zodiac=false,
+                          int left=0, int top=0) {
     std::vector<Event> events;
     if (std::string(path)=="-") return events;
     std::ifstream input(path);
@@ -74,7 +76,7 @@ std::vector<Event> replay(const char* path, uint64_t end, int width=320, int hei
         if (!events.empty() && e.ms < events.back().ms) throw std::runtime_error("unordered replay");
         if (!(tokens >> e.kind)) throw std::runtime_error("missing replay command");
         if (e.kind=="pen-down" || e.kind=="pen-move") {
-            if (!(tokens>>e.x>>e.y) || e.x<0 || e.x>=width || e.y<0 || e.y>=height)
+            if (!(tokens>>e.x>>e.y) || e.x<left || e.x>=width || e.y<top || e.y>=height)
                 throw std::runtime_error("invalid pen coordinates");
         } else if (e.kind=="key-down" || e.kind=="key-up") {
             if (!(tokens>>extra)) throw std::runtime_error("invalid key");
@@ -171,9 +173,16 @@ Machine loadSession(const char* path, const std::vector<uint8_t>& data, const st
     if (!frondSession::loadPath(std::filesystem::absolute(path),contents,folder,frondSession::msPhysicalBytes,work))
         throw std::runtime_error("session did not load");
     const auto* profile=deviceProfileNamed5(contents.deviceName.c_str());
-    if (!profile || !deviceProfileRunnerEligible5(profile->deviceType) || !pxaBoard(profile->board))
+    const bool revo=profile && deviceTypeIsPsionRevo5(profile->deviceType);
+    if (!profile || (!revo && (!deviceProfileRunnerEligible5(profile->deviceType) || !pxaBoard(profile->board))))
         throw std::runtime_error("this session's device runs in frond-68k or has no board: "+contents.deviceName);
     m.device=DeviceType5(profile->deviceType);
+    // A Revo's DRAM is in its saved state.
+    if (revo) {
+        m.nor=std::move(contents.nor); m.savestate=std::move(contents.savestate);
+        if (m.nor.empty() || m.savestate.empty()) throw std::runtime_error("Psion Revo session has no ROM or saved state");
+        return m;
+    }
     m.ramSize=contents.ramSize?contents.ramSize:ramSizeFromMemorySize(contents.memory.size());
     m.nor=std::move(contents.nor); m.nand=std::move(contents.nand);
     m.memory=std::move(contents.memory); m.savestate=std::move(contents.savestate);
@@ -493,6 +502,120 @@ void runZodiac(std::vector<uint8_t>& rom, DeviceType5 device, const char* replay
     SoC::SetEventClock(nullptr);
     clockSoc=nullptr;
 }
+// A Psion Revo, Revo Plus or 618c: a cold boot from its ROM (m.savestate empty) or a session. Counts and hashes
+// as for the PXA boards. The machine is on guest time only (no host time limit) and its RTC starts at
+// 2000-01-01 00:00 on a cold boot, so runs repeat. cycles are the CPU's clocks, halted time included; Fast
+// counts its instructions (blocks, lean path and interpreter, jit_instructions the blocks'), Exact doesn't
+// count them, so its instructions are its busy clocks (clocks less halted ones).
+// BENCH_REVO_SAVE=MS:FOLDER saves the machine as a session (a machine folder) at the first 1 ms slice
+// boundary at or after MS and stops there.
+void runRevo(Machine& m, bool coldBoot, const char* replayArg, uint64_t duration, const char* mipsArg, bool sound,
+             const std::filesystem::path& output) {
+    const DeviceType5 device=m.device;
+    const bool original=std::string(mipsArg)=="original";
+    const uint64_t mips=original?0:number(mipsArg,3000);
+    if (!original && !mips) throw std::runtime_error("MHz must be positive");
+    const auto events=replay(replayArg,duration,SocRevo::penRight+1,SocRevo::penBottom+1,false,SocRevo::penLeft,SocRevo::penTop);
+    for (const auto& e : events)
+        if (e.kind.rfind("keyboard-",0)==0) throw std::runtime_error("the Revo's keys are key-down and key-up with their key ids");
+    uint64_t saveAt=UINT64_MAX;
+    std::filesystem::path savePath;
+    if (const char* save=std::getenv("BENCH_REVO_SAVE")) {
+        const std::string text=save;
+        const auto colon=text.find(':');
+        if (colon==std::string::npos || colon+1==text.size()) throw std::runtime_error("BENCH_REVO_SAVE needs MS:FOLDER");
+        saveAt=number(text.substr(0,colon),UINT32_MAX)*1000000; savePath=text.substr(colon+1);
+    }
+    const char* jit=std::getenv("FROND_JIT");
+    const bool fast=jit && std::string(jit)=="1";
+    std::string why;
+    std::unique_ptr<SocRevo> soc(SocRevo::Create(m.nor.data(),m.nor.size(),device,0,fast,why));
+    if (!soc) throw std::runtime_error(std::string(deviceProfile5(device)->displayName)+": "+why);
+    if (fast && !soc->FastEngine()) throw std::runtime_error("the Revo's Fast engine isn't built in");
+    soc->SetHostTimeLimit(false);
+    soc->SetFollowCoreClock(original);
+    if (!coldBoot && !soc->Load(m.savestate.size(),m.savestate.data())) throw std::runtime_error("restore failed");
+    m.savestate={};
+    WindermereMachine& machine=soc->Machine();
+    const uint64_t cyclesStart=machine.cycles(), idleStart=machine.idleCycles();
+    const uint64_t retiredStart=machine.jitRetired()+machine.leanRetired()+machine.stepRetired(), jitStart=machine.jitRetired();
+    clockStart=soc->GetTime(); clockSoc=soc.get();
+    auto queue=audioQueueCreate(8192);
+    soc->SetAudioQueue(queue); soc->SetPcmOutputEnabled(sound); soc->SetPcmSuspended(false);
+    const int width=480, height=160;
+    std::vector<uint32_t> frame(size_t(width)*height);
+    uint64_t lastHash=hashInit, frameSequence=hashInit, pcmHash=hashInit, frameCount=0, changed=0, pcmFrames=0;
+    unsigned snapshots=0;
+    bool haveFrame=false;
+    size_t next=0;
+    const auto start=std::chrono::steady_clock::now();
+    // The LCD is read at 60 Hz of guest time, as a host display would, and before a snapshot: decoding it
+    // every 1 ms slice would take most of the run's time.
+    uint64_t frameAt=0, frameNumber=0;
+    for (;;) {
+        uint32_t first=0,last=0;
+        const bool snapshotDue=next<events.size() && events[next].kind=="snapshot" &&
+                               events[next].ms*1000000<=soc->GetTime()-clockStart;
+        const bool frameDue=soc->GetTime()-clockStart>=frameAt || snapshotDue;
+        while (soc->GetTime()-clockStart>=frameAt) frameAt=++frameNumber*1000000000ull/60;
+        if (auto pending=frameDue?soc->GetPendingFrame(first,last):nullptr) {
+            std::memcpy(frame.data(),pending,frame.size()*sizeof(uint32_t));
+            const auto hash=hashBytes(hashInit,frame.data(),frame.size()*sizeof(uint32_t));
+            const uint64_t guest=soc->GetTime()-clockStart;
+            frameSequence=hashBytes(frameSequence,&guest,sizeof(guest));
+            frameSequence=hashBytes(frameSequence,&hash,sizeof(hash));
+            changed+=!haveFrame || hash!=lastHash;
+            lastHash=hash; haveFrame=true; ++frameCount;
+            soc->ResetPendingFrame();
+        }
+        if (soc->Halted()) break;
+        const auto elapsed=soc->GetTime()-clockStart;
+        while (next<events.size() && events[next].ms*1000000<=elapsed) {
+            const auto& e=events[next++];
+            if (e.kind=="pen-down" || e.kind=="pen-move") soc->PenDown(e.x,e.y);
+            else if (e.kind=="pen-up") soc->PenUp();
+            else if (e.kind=="key-down") soc->KeyDown(e.key);
+            else if (e.kind=="key-up") soc->KeyUp(e.key);
+            else {
+                const auto path=output/("snapshot-"+std::to_string(++snapshots)+".png");
+                if (!savePng(path,frame,width,height)) throw std::runtime_error("snapshot failed");
+            }
+        }
+        if (elapsed>=saveAt) {
+            if (!frondNative::saveMachine(savePath,*soc)) throw std::runtime_error("BENCH_REVO_SAVE: save failed");
+            std::fprintf(stderr,"saved at %.3f s\n",elapsed/1e9);
+            break;
+        }
+        if (elapsed>=duration*1000000) break;
+        // 1 ms of guest time a call; Original at PWRCNT's clock as the guest sets it.
+        const uint64_t hz=original?soc->CoreHz():mips*1000000;
+        soc->Run(hz/1000,hz);
+        uint32_t pcm[8192];
+        const auto n=audioQueuePopChunk(queue,pcm,8192);
+        pcmHash=hashBytes(pcmHash,pcm,n*sizeof(uint32_t)); pcmFrames+=n;
+    }
+    const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+    if (soc->Halted()) std::fprintf(stderr,"stopped: %s\n",soc->StopText().c_str());
+    const uint64_t guestNs=soc->GetTime()-clockStart, cycles=machine.cycles()-cyclesStart;
+    const uint64_t busy=cycles-(machine.idleCycles()-idleStart);
+    const uint64_t instructions=fast?machine.jitRetired()+machine.leanRetired()+machine.stepRetired()-retiredStart:busy;
+    const uint64_t jitInstructions=fast?machine.jitRetired()-jitStart:0;
+    const uint64_t shownMips=original?soc->CoreHz()/1000000:mips;
+    std::ofstream result(output/"summary.json");
+    result << std::setprecision(12) << "{\"version\":1,\"device\":\"" << deviceName5(device) << "\",\"cold_boot\":" << (coldBoot?"true":"false")
+           << ",\"engine\":\"" << (fast?"fast":"exact") << "\",\"jit_async\":false,\"mips\":" << shownMips << ",\"sound\":" << (sound?"true":"false")
+           << ",\"guest_ns\":" << guestNs << ",\"cycles\":" << cycles << ",\"busy_cycles\":" << busy << ",\"instructions\":" << instructions
+           << ",\"jit_instructions\":" << jitInstructions << ",\"halted\":" << (soc->Halted()?"true":"false") << ",\"wall_seconds\":" << wall
+           << ",\"lcd_frames\":" << frameCount << ",\"changed_frames\":" << changed << ",\"pcm_frames\":" << pcmFrames
+           << ",\"frame_sequence_hash\":\"" << std::hex << frameSequence << "\",\"pcm_hash\":\"" << pcmHash << "\"}\n";
+    result.flush(); if (!result) throw std::runtime_error("summary write failed");
+    std::printf("%s %s: guest %.3f s, %llu cycles (%llu busy), wall %.3f s, %llu instructions (%llu in the JIT)%s, %llu frames, "
+                "frame hash %llx, %llu PCM frames, PCM hash %llx\n",deviceName5(device),coldBoot?"cold boot":"session",guestNs/1e9,
+                (unsigned long long)cycles,(unsigned long long)busy,wall,(unsigned long long)instructions,(unsigned long long)jitInstructions,
+                soc->Halted()?", stopped":"",(unsigned long long)frameCount,(unsigned long long)frameSequence,
+                (unsigned long long)pcmFrames,(unsigned long long)pcmHash);
+    clockSoc=nullptr;
+}
 }
 // This executable replaces timeutil.o: guest RTC is tied to restored virtual time.
 uint64_t palmEpochSeconds() {
@@ -512,6 +635,10 @@ int main(int argc, char** argv) {
             if (argc==5 && (!profile || profile->deviceType==deviceTypeInvalid)) throw std::runtime_error(std::string("unknown device ")+argv[4]);
             if (!profile) { replay(argv[2],number(argv[3],600000)); return 0; }
             const auto device=DeviceType5(profile->deviceType);
+            if (deviceTypeIsPsionRevo5(device)) {
+                replay(argv[2],number(argv[3],600000),SocRevo::penRight+1,SocRevo::penBottom+1,false,SocRevo::penLeft,SocRevo::penTop);
+                return 0;
+            }
             const auto display=deviceConfigurationDisplayConfigForDevice(device,deviceConfigurationDefaultDisplayMode(device));
             const bool zodiac=profile->board==DeviceBoard5::imx1Zodiac;
             replay(argv[2],number(argv[3],600000),display.width,display.height+(zodiac?0:display.graffitiHeight),zodiac);
@@ -550,6 +677,16 @@ int main(int argc, char** argv) {
                 return 0;
             }
         }
+        if (coldBoot && !deviceName.empty()) {
+            const auto* profile=deviceProfileNamed5(deviceName.c_str());
+            if (profile && deviceTypeIsPsionRevo5(profile->deviceType)) {
+                if (!nandPath.empty() || !sdPath.empty()) throw std::runtime_error("the Revo has no NAND or SD");
+                if (mkdir(output.c_str(),0700)) throw std::runtime_error("output must be a new directory in an existing parent");
+                m.device=DeviceType5(profile->deviceType); m.nor=std::move(data);
+                runRevo(m,true,arg[2],duration,arg[4],sound,output);
+                return 0;
+            }
+        }
         if (!sdPath.empty()) throw std::runtime_error("--sd is for a Zodiac cold boot only");
         if (coldBoot) { m=loadNor(std::move(data),deviceName,nandPath); data={}; }
         const auto checkInputs=[&](DeviceType5 device) {
@@ -564,6 +701,7 @@ int main(int argc, char** argv) {
         // Atomic exclusive mkdir, private from creation (unlike create_directory + chmod).
         if (mkdir(output.c_str(),0700)) throw std::runtime_error("output must be a new directory in an existing parent");
         if (!coldBoot) { m=loadSession(arg[1],data,output); data={}; }
+        if (deviceTypeIsPsionRevo5(m.device)) { runRevo(m,false,arg[2],duration,arg[4],sound,output); return 0; }
         const auto device=m.device;
         const auto [mips,events]=checkInputs(device);
         const auto display=deviceConfigurationDisplayConfigForDevice(device,deviceConfigurationDefaultDisplayMode(device));

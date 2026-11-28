@@ -124,6 +124,8 @@ struct Preferences {
     QString usbPort{"off"};
     // Dana Wireless: the built-in Wi-Fi module's radio.
     bool wifiModule{true};
+    // Psion Revo Plus: the Diamond Mako model (US locale) instead of the Revo Plus (UK).
+    bool mako{false};
     frondDana::Preferences danaView;
     // ARM devices: a MIPS readout in the corner of the Palm.
     bool showMips{false};
@@ -226,6 +228,7 @@ inline bool readPreferences(const QString& path, Preferences* result) {
     const auto port = object.value("usbPort").toString();
     result->usbPort = port == "printer" || port == "wifi" ? port : object.value("usbPrinter").toBool(false) ? "printer" : "off";
     result->wifiModule = object.value("wifiModule").toBool(true);
+    result->mako = object.value("psionModel").toString() == QLatin1String("mako");
     if (object.value("infrared").isString()) {
         result->infrared = object.value("infrared").toString();
         result->serial = object.value("serial").toString("off");
@@ -262,6 +265,7 @@ inline QString writePreferences(const QString& path, const Preferences& prefs) {
     if (prefs.usbPort != "off") object.insert("usbPort", prefs.usbPort);
     if (prefs.usbPort == "printer") object.insert("usbPrinter", true);
     if (!prefs.wifiModule) object.insert("wifiModule", false);
+    if (prefs.mako) object.insert("psionModel", "mako");
     if (prefs.contrastSet) object.insert("contrast", std::clamp(prefs.contrast, 0, 100));
     if (prefs.peripheralsSet) {
         object.insert("infrared", prefs.infrared);

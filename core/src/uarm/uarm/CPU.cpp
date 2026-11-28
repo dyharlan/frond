@@ -39,6 +39,7 @@
 #include <algorithm>
 #include "xscale_cost.h"
 #include "dcache_cost.h"
+#include "arm710_cost.h"
 #include "peephole_cost.h"
 #include "pxa270_WMMX.h"
 #include "savestate/savestateAll.h"
@@ -260,6 +261,7 @@ struct ArmCpu {
     uint32_t regionCharge[cost::regionCount][2];
     cost::CacheCosts cacheCosts[3];
     cost::DataCacheState dcache;
+    bool arm710Cost;
 #if defined(__x86_64__) && defined(__linux__) && !defined(__ANDROID__)
     cost::CacheWayIndex dcacheIndex;
 #endif
@@ -413,6 +415,10 @@ struct ArmCpu {
     uint32_t jitAccessPc;
     // Fast blocks: cycles of this run the board has charged already (cpuArm920JitCharge), taken off the hooks' ran.
     uint32_t jitCharged;
+    // ARM710T: the unified cache and write buffer charges (arm710_cost.h), kept while arm710Cost is set
+    // (Exact with memory charges). Not saved: a load or reset starts it empty. Last, so it doesn't move the
+    // hot fields above.
+    cost::Arm710Cache arm710Cache;
     const uint32_t *jitAccessPcs;
     uint32_t jitAccessPcCount;
     // Fast blocks: an SWI returning to this address ends the JIT run at the vector (cpuArm920SetJitSwiHalt), 0 for none.
@@ -685,6 +691,21 @@ static FORCE_INLINE void cpuPrvCostHostHit(struct ArmCpu *cpu, uint32_t va) {
     if constexpr (size == 8) cpuPrvCostAccess(cpu, va + 4, info, write);
 }
 
+// The ARM710T's charge for a fetch, load or store at va: cacheable with the page's C (info bit 0) and the
+// control register's C, bufferable with B (bit 1) and W. Only inside a batch, as cpuPrvCostAccess.
+static __attribute__((noinline)) void cpuPrvArm710CostAccess(struct ArmCpu *cpu, uint32_t va, uint8_t info,
+                                                              bool write) {
+    if (!cpu->cyclesInProgress) return;
+    const uint32_t ctl = *cpu->cp15ControlWord;
+    const uint64_t now = cpu->costClock + *cpu->cyclesInProgress + cpu->jitHint.pending;
+    cpu->jitHint.pending += write ? cpu->arm710Cache.write((ctl & 8) && (info & 2), now, cost::kArm710Charges)
+                                  : cpu->arm710Cache.read(va, (ctl & 4) && (info & 1), now, cost::kArm710Charges);
+}
+
+static void cpuPrvArm710Fetched(void *ctx, uint32_t va, bool cacheable) {
+    cpuPrvArm710CostAccess((struct ArmCpu *)ctx, va, cacheable ? 1 : 0, false);
+}
+
 static FORCE_INLINE uint32_t cpuPrvClz(uint32_t val) {
     if (!val) return 32;
 
@@ -710,6 +731,30 @@ static FORCE_INLINE bool cpuPrvArm920(const struct ArmCpu *cpu) {
         return cpu->model == ArmCpuModel::arm920t;
     else
         return armKindIsArm920(kind);
+}
+
+// Whether cpu is an ARM710T, the same way.
+template <int kind>
+static FORCE_INLINE bool cpuPrvArm710(const struct ArmCpu *cpu) {
+    if constexpr (kind == ARM_KIND_ANY)
+        return cpu->model == ArmCpuModel::arm710t;
+    else
+        return armKindIsArm710(kind);
+}
+
+// Whether cpu decodes ARMv4T (ARM920T or ARM710T), the same way.
+template <int kind>
+static FORCE_INLINE bool cpuPrvV4T(const struct ArmCpu *cpu) {
+    if constexpr (kind == ARM_KIND_ANY)
+        return cpu->model == ArmCpuModel::arm920t || cpu->model == ArmCpuModel::arm710t;
+    else
+        return armKindIsV4T(kind);
+}
+
+// The models with Fast blocks over the lean path (cpuArm920SetLean, cpuArm920SetJit): the ARM920T and the
+// ARM710T. The FCSE, the ARM920T's caches and its fetch model stay ARM920T only.
+static FORCE_INLINE bool cpuPrvFastBlocksModel(const struct ArmCpu *cpu) {
+    return cpu->model == ArmCpuModel::arm920t || cpu->model == ArmCpuModel::arm710t;
 }
 
 template <int kind = ARM_KIND_ANY>
@@ -749,7 +794,7 @@ static FORCE_INLINE void cpuPrvSetRegNotPC(struct ArmCpu *cpu, uint_fast8_t reg,
 template <int kind>
 static FORCE_INLINE void cpuPrvSetRegK(struct ArmCpu *cpu, uint_fast8_t reg, uint32_t val) {
     if (reg == REG_NO_PC) {
-        if (cpuPrvArm920<kind>(cpu)) val = (val & (cpu->T ? ~1u : ~3u)) | uint32_t(cpu->T);
+        if (cpuPrvV4T<kind>(cpu)) val = (val & (cpu->T ? ~1u : ~3u)) | uint32_t(cpu->T);
         cpuPrvSetPC<kind>(cpu, val);
     } else
         cpuPrvSetRegNotPC(cpu, reg, val);
@@ -762,7 +807,7 @@ static FORCE_INLINE void cpuPrvSetReg(struct ArmCpu *cpu, uint_fast8_t reg, uint
 template <bool pc, int kind = ARM_KIND_ANY>
 static FORCE_INLINE void cpuPrvSetReg(struct ArmCpu *cpu, uint_fast8_t reg, uint32_t val) {
     if constexpr (pc) {
-        if (cpuPrvArm920<kind>(cpu)) val = (val & (cpu->T ? ~1u : ~3u)) | uint32_t(cpu->T);
+        if (cpuPrvV4T<kind>(cpu)) val = (val & (cpu->T ? ~1u : ~3u)) | uint32_t(cpu->T);
         cpuPrvSetPC<kind>(cpu, val);
     } else
         cpuPrvSetRegNotPC(cpu, reg, val);
@@ -798,7 +843,7 @@ static FORCE_INLINE struct ArmBankedRegs *cpuPrvModeToBankedRegsPtr(struct ArmCp
 
 template <int kind = ARM_KIND_ANY>
 static void cpuUpdateSlowPath(struct ArmCpu *cpu) {
-    const bool separateMasks = cpuPrvArm920<kind>(cpu) || cpu->pxa270IrqMask;
+    const bool separateMasks = cpuPrvV4T<kind>(cpu) || cpu->pxa270IrqMask;
     if (separateMasks ? (cpu->waitingFiqs && !cpu->F) || (cpu->waitingIrqs && !cpu->I)
                       : cpu->waitingEventsTotal && !cpu->F) {
         cpuSetSlowPath(cpu, SLOW_PATH_REASON_EVENTS);
@@ -866,7 +911,8 @@ static FORCE_INLINE void cpuPrvSetPSRlo8(struct ArmCpu *cpu, uint_fast8_t val) {
 
 static FORCE_INLINE void cpuPrvSetPSRhi8(struct ArmCpu *cpu, uint32_t val) {
     cpu->flags = val & 0xf0000000UL;
-    cpu->Q = !!(val & ARM_SR_Q);
+    // ARMv4T has no Q flag; only the ARM710T leaves it out, so the ARM920T stays as it was.
+    cpu->Q = !!(val & ARM_SR_Q) && cpu->model != ArmCpuModel::arm710t;
 }
 
 static FORCE_INLINE uint32_t cpuPrvMaterializeCPSR(struct ArmCpu *cpu) {
@@ -937,8 +983,8 @@ static void cpuPrvException(struct ArmCpu *cpu, uint32_t vector_pc, uint32_t lr,
     uint32_t spsr = cpuPrvMaterializeCPSR(cpu);
 
     // ARM DDI0100I A2.6: only Reset and FIQ force F; other exceptions preserve it. Only on the
-    // ARM920T, so the other cores' timing and results stay as they were.
-    cpuPrvSetPSRlo8<kind>(cpu, cpuPrvArm920<kind>(cpu) ? newLowBits | (spsr & ARM_SR_F) : newLowBits);
+    // ARM920T and ARM710T, so the other cores' timing and results stay as they were.
+    cpuPrvSetPSRlo8<kind>(cpu, cpuPrvV4T<kind>(cpu) ? newLowBits | (spsr & ARM_SR_F) : newLowBits);
     cpu->SPSR = spsr;
     cpu->regs[REG_NO_LR] = lr;
     cpu->regs[REG_NO_PC] = vector_pc;
@@ -969,8 +1015,9 @@ static void cpuPrvHandleMemErr(struct ArmCpu *cpu, uint32_t addr, bool write, bo
     // FAR gets the MVA. Only the ARM920T path has the FCSE.
     if (cpuPrvArm920<kind>(cpu)) addr = cpuPrvMva(cpu, addr);
 
+    // The ARM710T keeps FSR and FAR for data aborts only.
     if (cpu->memorySystemKind == ARM_MEMORY_SYSTEM_MMU &&
-        !(instrFetch && cpuPrvArm920<kind>(cpu))) {
+        !(instrFetch && cpuPrvV4T<kind>(cpu))) {
         cp15MMUSetFaultStatus(cpu->cp15.cp15mmu, addr, fsr);
     } else if (instrFetch && cpuPrvArm920<kind>(cpu)) {
         // The ARM920T keeps a prefetch abort's status in its own FSR and leaves FSR and FAR as they were.
@@ -990,7 +1037,7 @@ static void cpuPrvHandleMemErr(struct ArmCpu *cpu, uint32_t addr, bool write, bo
 
 template <bool wasT>
 static FORCE_INLINE uint32_t cpuPrvArmAdrMode_1(struct ArmCpu *cpu, uint32_t instr,
-                                                bool *carryOutP) {
+                                                bool *carryOutP, uint32_t pcExtra = 0) {
     uint_fast8_t v, a;
     bool co = cpu->flags & ARM_SR_C;  // be default carry out = C flag
     uint32_t ret;
@@ -1008,6 +1055,7 @@ static FORCE_INLINE uint32_t cpuPrvArmAdrMode_1(struct ArmCpu *cpu, uint32_t ins
         ret = cpuPrvGetReg<wasT>(cpu, instr & 0x0F);  // get Rm
 
         if (instr & 0x00000010UL) {
+            if ((instr & 0x0F) == REG_NO_PC) ret += pcExtra;  // ARM710T: PC reads +12 with a register shift
             a = cpuPrvGetRegNotPC(cpu, (instr >> 8) & 0x0F);
             shift = table_immShiftReg + ((v << 8) | (a & 0xff));
 
@@ -1547,9 +1595,9 @@ static FORCE_INLINE bool cpuPrvLeanMemOp(struct ArmCpu *cpu, void *buf, uint32_t
     return cpuPrvLeanMemOpSlow<size, write>(cpu, buf, va, privileged);
 }
 
-// arm920 is the interpreter kind's model, from cpuPrvMemOpEx. jit: the Fast engine's callbacks,
-// which also note device pages (cpuPrvJitFill).
-template <int memorySystemKind, int size, bool write, bool arm920, bool jit = false>
+// arm920 and arm710 are the interpreter kind's model, from cpuPrvMemOpEx. jit: the Fast engine's
+// callbacks, which also note device pages (cpuPrvJitFill).
+template <int memorySystemKind, int size, bool write, bool arm920, bool jit = false, bool arm710 = false>
 static FORCE_INLINE bool cpuPrvMemOpExModel(struct ArmCpu *cpu, void *buf, uint32_t vaddr,
                                             bool priviledged, uint_fast8_t *fsrP) {
     if (unlikely(cpu->nativeCallDepth && cpu->nativeScratchData &&
@@ -1559,7 +1607,7 @@ static FORCE_INLINE bool cpuPrvMemOpExModel(struct ArmCpu *cpu, void *buf, uint3
         if constexpr (write) memcpy(scratch, buf, size); else memcpy(buf, scratch, size);
         return true;
     }
-    if constexpr (arm920 && armMemorySystemOf(memorySystemKind) == ARM_MEMORY_SYSTEM_MMU && size <= 4) {
+    if constexpr ((arm920 || arm710) && armMemorySystemOf(memorySystemKind) == ARM_MEMORY_SYSTEM_MMU && size <= 4) {
         if (unlikely(cpu->leanRun)) {
             const bool ok = cpuPrvLeanMemOp<size, write>(cpu, buf, vaddr, priviledged);
             // A lean exit retries the instruction without reporting a fault.
@@ -1587,23 +1635,32 @@ static FORCE_INLINE bool cpuPrvMemOpExModel(struct ArmCpu *cpu, void *buf, uint3
     // The ARM920T's FCSE: the TLB and the D-cache model below are keyed by MVA.
     if constexpr (arm920) vaddr = cpuPrvMva(cpu, vaddr);
 
+    // ARM710T in Fast: the host TLB holds the lean path's entries (host page addends), which the step doesn't use.
     if constexpr (armMemorySystemOf(memorySystemKind) == ARM_MEMORY_SYSTEM_MMU && size <= 8) {
+      if (!arm710 || likely(!cpu->leanPage)) {
       if constexpr (!arm920) {
         struct HostTlb &hostTlb = cpu->mem->hostTlb;
         if constexpr (write) {
             const struct HostTlbEntry &e = hostTlb.write[(vaddr >> 12) & (HOST_TLB_SIZE - 1)];
             if (likely(e.key == hostTlbKey(hostTlb.gen, vaddr, priviledged))) {
                 if (cpu->costMemory) cpuPrvCostHostHit<size, true>(cpu, vaddr);
+                if constexpr (arm710)
+                    if (cpu->arm710Cost)
+                        cpuPrvArm710CostAccess(cpu, vaddr, cpu->hostTlbInfo[1][(vaddr >> 12) & (HOST_TLB_SIZE - 1)], true);
                 return ramAccessInline<size, true>(hostTlb.ram, vaddr + uint32_t(e.addend), buf);
             }
         } else {
             const struct HostTlbEntry &e = hostTlb.read[(vaddr >> 12) & (HOST_TLB_SIZE - 1)];
             if (likely(e.key == hostTlbKey(hostTlb.gen, vaddr, priviledged))) {
                 if (cpu->costMemory) cpuPrvCostHostHit<size, false>(cpu, vaddr);
+                if constexpr (arm710)
+                    if (cpu->arm710Cost)
+                        cpuPrvArm710CostAccess(cpu, vaddr, cpu->hostTlbInfo[0][(vaddr >> 12) & (HOST_TLB_SIZE - 1)], false);
                 cpuPrvHostRead<size>((const uint8_t *)(e.addend + vaddr), buf);
                 return true;
             }
         }
+      }
       }
     }
 
@@ -1628,6 +1685,12 @@ static FORCE_INLINE bool cpuPrvMemOpExModel(struct ArmCpu *cpu, void *buf, uint3
                 cpuPrvCostAccess(cpu, vaddr, costInfo, write);
                 if constexpr (size == 8) cpuPrvCostAccess(cpu, vaddr + 4, costInfo, write);
             }
+        }
+        if constexpr (arm710) {
+            if (cpu->arm710Cost) cpuPrvArm710CostAccess(cpu, vaddr, costInfo, write);
+            // Fast: the step's stores drop translated code as the lean path's do (cpuPrvArm920Stored).
+            if constexpr (write && size <= 4)
+                if (unlikely(cpu->leanPage != nullptr)) cpuPrvArm920Stored(cpu, pa, size, buf);
         }
         if constexpr (arm920) {
             // Fast: the guarded step's stores drop translated and decoded code and the JIT's table watches, as the
@@ -1665,18 +1728,19 @@ static FORCE_INLINE bool cpuPrvMemOpExModel(struct ArmCpu *cpu, void *buf, uint3
             return true;
         }
 #endif
-        cpuPrvHostTlbFill<write>(cpu, vaddr, pa, priviledged, costInfo);
+        if (!arm710 || likely(!cpu->leanPage)) cpuPrvHostTlbFill<write>(cpu, vaddr, pa, priviledged, costInfo);
     }
 
     return true;
 }
 
-// The ARM920T's lean run, data cache model and missing host TLB are only in its own kind's copy.
+// The ARM920T's lean run, data cache model and missing host TLB are only in its own kind's copy, and the
+// ARM710T's cache charges in its own.
 template <int memorySystemKind, int size, bool write, bool jit = false>
 static FORCE_INLINE bool cpuPrvMemOpEx(struct ArmCpu *cpu, void *buf, uint32_t vaddr,
                                        bool priviledged, uint_fast8_t *fsrP) {
     return cpuPrvMemOpExModel<armMemorySystemOf(memorySystemKind), size, write, armKindIsArm920(memorySystemKind),
-                              jit>(cpu, buf, vaddr, priviledged, fsrP);
+                              jit, armKindIsArm710(memorySystemKind)>(cpu, buf, vaddr, priviledged, fsrP);
 }
 
 template <int size, bool write>
@@ -1684,6 +1748,8 @@ static FORCE_INLINE bool cpuPrvMemOpExGeneric(struct ArmCpu *cpu, void *buf, uin
                                               bool priviledged, uint_fast8_t *fsrP) {
     if (cpu->model == ArmCpuModel::arm920t)
         return cpuPrvMemOpEx<ARM_MEMORY_SYSTEM_ARM920T, size, write>(cpu, buf, vaddr, priviledged, fsrP);
+    if (cpu->model == ArmCpuModel::arm710t)
+        return cpuPrvMemOpEx<ARM_MEMORY_SYSTEM_ARM710T, size, write>(cpu, buf, vaddr, priviledged, fsrP);
     if (cpu->memorySystemKind == ARM_MEMORY_SYSTEM_MMU) {
         return cpuPrvMemOpEx<ARM_MEMORY_SYSTEM_MMU, size, write>(cpu, buf, vaddr, priviledged,
                                                                  fsrP);
@@ -1810,6 +1876,12 @@ static uint32_t cpuPrvMaxInstructionCharge(const struct ArmCpu *cpu) {
         for (const auto &r : cpu->regionCharge) access = std::max({access, r[0], r[1]});
         most += cost::writeBufferDepth(core) * drain + 16 * access;
     }
+    if (cpu->arm710Cost) {
+        // The fetch and up to 16 data accesses, each behind a full write buffer.
+        const cost::Arm710Charges &k = cost::kArm710Charges;
+        const uint32_t access = std::max({k.fill, k.uncachedLoad, k.store});
+        most += 17 * (access + cost::Arm710Cache::kBuffer * k.store);
+    }
     return most;
 }
 
@@ -1868,12 +1940,18 @@ static bool cpuPrvCostMemory(const struct ArmCpu *cpu) {
     fast = cpu->jit && !cpu->jitLoopOnly;
 #endif
     return cpu->ic->costOn && cpu->costMemoryAsked && (!fast || cpu->costJitMemory) &&
-           cpu->memorySystemKind == ARM_MEMORY_SYSTEM_MMU && cpu->model != ArmCpuModel::arm920t;
+           cpu->memorySystemKind == ARM_MEMORY_SYSTEM_MMU && cpu->model != ArmCpuModel::arm920t &&
+           cpu->model != ArmCpuModel::arm710t;
 }
 
 // Works out costMemory and costJitHint; the hint starts empty whenever it starts being kept.
 static void cpuPrvSetCostMemory(struct ArmCpu *cpu) {
     cpu->costMemory = cpuPrvCostMemory(cpu);
+    // The ARM710T's cache charges are Exact's (the cost model on); its Fast engine counts instructions.
+    const bool arm710 = cpu->model == ArmCpuModel::arm710t && cpu->ic->costOn && cpu->costMemoryAsked;
+    if (arm710 && !cpu->arm710Cost) cpu->arm710Cache.reset();
+    cpu->arm710Cost = arm710;
+    icacheSetArm710FetchHook(cpu->ic, arm710 ? cpuPrvArm710Fetched : nullptr, cpu);
     bool fast = false;
 #ifdef FROND_DYNARMIC
     fast = cpu->jit && !cpu->jitLoopOnly;
@@ -1885,6 +1963,7 @@ static void cpuPrvSetCostMemory(struct ArmCpu *cpu) {
 
 static void cpuPrvResetDataCache(struct ArmCpu* cpu) {
     cost::dataCacheReset(cpu->dcache, cost::Core(cpu->costCore), cpuPrvCacheIndex(cpu));
+    cpu->arm710Cache.reset();
     std::memset(cpu->dcacheHint, 0, sizeof(cpu->dcacheHint));
 }
 
@@ -1914,6 +1993,10 @@ void cpuSetCostModel(struct ArmCpu *cpu, bool on, uint8_t core, bool memory) {
     cpu->costClock = 0;
     cpu->jitHint.pending = 0;
     cpuSetCostClocks(cpu, cpu->costClocks.core, cpu->costClocks.bus, cpu->costClocks.memory);
+}
+
+void cpuArm710CacheInvalidate(struct ArmCpu *cpu) {
+    if (cpu->arm710Cost) cpu->arm710Cache.invalidate();
 }
 
 void cpuCostCacheOp(struct ArmCpu *cpu, uint32_t crm, uint32_t op2, uint32_t va) {
@@ -2399,7 +2482,7 @@ static void execFn_invalid(struct ArmCpu *cpu, uint32_t instr) {
 
 template <int memorySystemKind, bool wasT, bool align2>
 static void execFn_b2thumb(struct ArmCpu *cpu, uint32_t instr) {
-    if (armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
+    if (armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
 
     uint32_t ea;
 
@@ -2422,7 +2505,7 @@ static void execFn_cp_mem2reg(struct ArmCpu *cpu, uint32_t instr) {
     uint_fast8_t mode, cpNo;
     uint8_t memVal8;
 
-    if (two && armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
+    if (two && armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
     if (cpuPrvConditionFails(cpu, instr)) return;
 
     cpNo = (instr >> 8) & 0x0F;
@@ -2434,7 +2517,7 @@ static void execFn_cp_mem2reg(struct ArmCpu *cpu, uint32_t instr) {
         goto invalid_instr;
 
     if (mode & ARM_MODE_5_RR) {  // handle MCRR, MRCC
-        if (armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
+        if (armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
 
         if (!cpu->coproc[cpNo].twoRegF ||
             !cpu->coproc[cpNo].twoRegF(cpu, cpu->coproc[cpNo].userData, !!(instr & 0x00100000UL),
@@ -2461,7 +2544,7 @@ template <int memorySystemKind, bool wasT, bool two>
 static void execFn_cp_dp(struct ArmCpu *cpu, uint32_t instr) {
     uint_fast8_t cpNo;
 
-    if (two && armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
+    if (two && armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
     if (cpuPrvConditionFails(cpu, instr)) return;
 
     cpNo = (instr >> 8) & 0x0F;
@@ -2641,6 +2724,15 @@ static void execFn_mult(struct ArmCpu *cpu, uint32_t instr) {
     }
 }
 
+// The ARM710T's base-updated data abort model: an aborted load or store still writes its base back, before
+// the abort switches mode and bank. The other cores leave the base as it was.
+template <int memorySystemKind, bool addBefore, bool addAfter>
+static FORCE_INLINE void cpuPrvArm710AbortBase(struct ArmCpu *cpu, uint_fast8_t reg, uint32_t ea,
+                                               [[maybe_unused]] const uint32_t &increment) {
+    if constexpr (armKindIsArm710(memorySystemKind) && addAfter)
+        cpuPrvSetRegNotPC(cpu, reg, addBefore ? ea : ea + increment);
+}
+
 template <int memorySystemKind, bool wasT, int mode, bool pc, bool addBefore, bool addAfter,
           bool immediate, bool negate>
 static void execFn_load_store_1(struct ArmCpu *cpu, uint32_t instr) {
@@ -2652,7 +2744,7 @@ static void execFn_load_store_1(struct ArmCpu *cpu, uint32_t instr) {
     uint32_t doubleMem[2];
 
     if (cpuPrvConditionFails(cpu, instr)) return;
-    if ((mode & ARM_MODE_3_TYPE) == ARM_MODE_3_D && armKindIsArm920(memorySystemKind))
+    if ((mode & ARM_MODE_3_TYPE) == ARM_MODE_3_D && armKindIsV4T(memorySystemKind))
         return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
 
     reg = (instr >> 16) & 0x0F;
@@ -2674,6 +2766,7 @@ static void execFn_load_store_1(struct ArmCpu *cpu, uint32_t instr) {
                 ok = cpuPrvMemOp<memorySystemKind, 2, false>(cpu, &memVal16, ea, cpu->privileged,
                                                              &fsr);
                 if (!ok) {
+                    cpuPrvArm710AbortBase<memorySystemKind, addBefore, addAfter>(cpu, reg, ea, increment);
                     cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, false, false, fsr);
                     return;
                 }
@@ -2685,6 +2778,7 @@ static void execFn_load_store_1(struct ArmCpu *cpu, uint32_t instr) {
                 ok = cpuPrvMemOp<memorySystemKind, 2, false>(cpu, &memVal16, ea, cpu->privileged,
                                                              &fsr);
                 if (!ok) {
+                    cpuPrvArm710AbortBase<memorySystemKind, addBefore, addAfter>(cpu, reg, ea, increment);
                     cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, false, false, fsr);
                     return;
                 }
@@ -2696,6 +2790,7 @@ static void execFn_load_store_1(struct ArmCpu *cpu, uint32_t instr) {
                 ok = cpuPrvMemOp<memorySystemKind, 1, false>(cpu, &memVal8, ea, cpu->privileged,
                                                              &fsr);
                 if (!ok) {
+                    cpuPrvArm710AbortBase<memorySystemKind, addBefore, addAfter>(cpu, reg, ea, increment);
                     cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, false, false, fsr);
                     return;
                 }
@@ -2707,6 +2802,7 @@ static void execFn_load_store_1(struct ArmCpu *cpu, uint32_t instr) {
                 ok = cpuPrvMemOp<memorySystemKind, 8, false>(cpu, doubleMem, ea, cpu->privileged,
                                                              &fsr);
                 if (!ok) {
+                    cpuPrvArm710AbortBase<memorySystemKind, addBefore, addAfter>(cpu, reg, ea, increment);
                     cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, false, false, fsr);
                     return;
                 }
@@ -2724,6 +2820,7 @@ static void execFn_load_store_1(struct ArmCpu *cpu, uint32_t instr) {
                 ok = cpuPrvMemOp<memorySystemKind, 2, true>(cpu, &memVal16, ea, cpu->privileged,
                                                             &fsr);
                 if (!ok) {
+                    cpuPrvArm710AbortBase<memorySystemKind, addBefore, addAfter>(cpu, reg, ea, increment);
                     cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, true, false, fsr);
                     return;
                 }
@@ -2740,6 +2837,7 @@ static void execFn_load_store_1(struct ArmCpu *cpu, uint32_t instr) {
                 ok = cpuPrvMemOp<memorySystemKind, 8, true>(cpu, doubleMem, ea, cpu->privileged,
                                                             &fsr);
                 if (!ok) {
+                    cpuPrvArm710AbortBase<memorySystemKind, addBefore, addAfter>(cpu, reg, ea, increment);
                     cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, true, false, fsr);
                     return;
                 }
@@ -2758,7 +2856,7 @@ static void execFn_load_store_1(struct ArmCpu *cpu, uint32_t instr) {
 template <int memorySystemKind, bool wasT>
 static void execFn_clz(struct ArmCpu *cpu, uint32_t instr) {
     if (cpuPrvConditionFails(cpu, instr)) return;
-    if (armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
+    if (armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
 
     cpuPrvSetRegNotPC(cpu, (instr >> 12) & 0x0F, cpuPrvClz(cpuPrvGetRegNotPC(cpu, instr & 0xF)));
 }
@@ -2766,7 +2864,7 @@ static void execFn_clz(struct ArmCpu *cpu, uint32_t instr) {
 template <int memorySystemKind, bool wasT, bool link>
 static void execFn_bl_reg(struct ArmCpu *cpu, uint32_t instr) {
     if (cpuPrvConditionFails(cpu, instr)) return;
-    if (link && armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
+    if (link && armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
 
     cpuPrvSetPC<memorySystemKind>(cpu, cpuPrvGetReg<wasT>(cpu, instr & 0x0F));
 
@@ -2794,7 +2892,7 @@ static void execFn_dspadd(struct ArmCpu *cpu, uint32_t instr) {
     uint32_t op1, op2, res;
 
     if (cpuPrvConditionFails(cpu, instr)) return;
-    if (armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
+    if (armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
 
     op1 = cpuPrvGetRegNotPC(cpu, instr & 0x0F);          // Rm
     op2 = cpuPrvGetRegNotPC(cpu, (instr >> 16) & 0x0F);  // Rn
@@ -2859,7 +2957,7 @@ static void execFn_dspadd(struct ArmCpu *cpu, uint32_t instr) {
 template <int memorySystemKind, bool wasT>
 static void execFn_softbreak(struct ArmCpu *cpu, uint32_t instr) {
     if (cpuPrvConditionFails(cpu, instr)) return;
-    if (armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
+    if (armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
 
     cpuPrvException<memorySystemKind>(cpu, cpu->vectorBase + ARM_VECTOR_OFFT_P_ABT, cpu->curInstrPC + 4,
                     ARM_SR_MODE_ABT | ARM_SR_I);
@@ -2871,7 +2969,7 @@ static void execFn_dspmul(struct ArmCpu *cpu, uint32_t instr) {
     uint64_t res64;
 
     if (cpuPrvConditionFails(cpu, instr)) return;
-    if (armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
+    if (armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, wasT>(cpu, instr);
 
     op1 = cpuPrvGetRegNotPC(cpu, instr & 0x0F);         // Rm
     op2 = cpuPrvGetRegNotPC(cpu, (instr >> 8) & 0x0F);  // Rs
@@ -2960,21 +3058,25 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
 
     if (cpuPrvConditionFails(cpu, instr)) return;
 
-    op2 = cpuPrvArmAdrMode_1<wasT>(cpu, instr, &cOut);
+    // ARM710T: with a register-specified shift, R15 as an operand reads PC+12 (the shift takes a cycle).
+    uint32_t pcExtra = 0;
+    if constexpr (memorySystemKind == ARM_KIND_ANY || armKindIsArm710(memorySystemKind))
+        if ((instr & 0x02000010UL) == 0x10 && cpuPrvArm710<memorySystemKind>(cpu)) pcExtra = 4;
+    op2 = cpuPrvArmAdrMode_1<wasT>(cpu, instr, &cOut, pcExtra);
 
     switch (op) {
         case 0:  // AND
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 & op2;
             break;
 
         case 1:  // EOR
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 ^ op2;
             break;
 
         case 2:  // SUB
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 - op2;
             if (setFlags) {
                 cpu->flags &= ~ARM_SR_V;
@@ -2984,7 +3086,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 3:  // RSB
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op2 - op1;
             if (setFlags) {
                 cpu->flags &= ~ARM_SR_V;
@@ -2994,7 +3096,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 4:  // ADD
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 + op2;
             if (setFlags) {
                 cpu->flags &= ~ARM_SR_V;
@@ -3004,7 +3106,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 5:  // ADC
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = res64 = (uint64_t)op1 + op2 + ((cpu->flags & ARM_SR_C) >> 29);
             if (setFlags) {  // hard to get this right in C in 32 bits so go to 64...
                 cOut = res64 >> 32;
@@ -3015,7 +3117,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 6:  // SBC
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = res64 = (uint64_t)op1 - op2 - ((~cpu->flags & ARM_SR_C) >> 29);
             if (setFlags) {  // hard to get this right in C in 32 bits so go to 64...
                 cOut = !(res64 >> 32);
@@ -3026,7 +3128,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 7:  // RSC
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = res64 = (uint64_t)op2 - op1 - ((~cpu->flags & ARM_SR_C) >> 29);
             if (setFlags) {  // hard to get this right in C in 32 bits so go to 64...
                 cOut = !(res64 >> 32);
@@ -3038,7 +3140,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
 
         case 8:  // TST
             cpu->flags &= ~(ARM_SR_Z | ARM_SR_N | ARM_SR_C);
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 & op2;
             goto dp_flag_set;
 
@@ -3050,13 +3152,13 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
                 return;
             }
             cpu->flags &= ~(ARM_SR_Z | ARM_SR_N | ARM_SR_C);
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 ^ op2;
             goto dp_flag_set;
 
         case 10:  // CMP
             cpu->flags &= ~(ARM_SR_Z | ARM_SR_N | ARM_SR_C | ARM_SR_V);
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 - op2;
             if (cpuPrvSignedSubtractionOverflows(op1, op2, res)) cpu->flags |= ARM_SR_V;
             cOut = !__builtin_sub_overflow_u32(op1, op2, &res);
@@ -3070,7 +3172,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
                 return;
             }
             cpu->flags &= ~(ARM_SR_Z | ARM_SR_N | ARM_SR_C | ARM_SR_V);
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 + op2;
             cpu->flags &= ~ARM_SR_V;
             if (cpuPrvSignedAdditionOverflows(op1, op2, res)) cpu->flags |= ARM_SR_V;
@@ -3078,7 +3180,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             goto dp_flag_set;
 
         case 12:  // ORR
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 | op2;
             break;
 
@@ -3087,7 +3189,7 @@ static void execFn_dproc(struct ArmCpu *cpu, uint32_t instr) {
             break;
 
         case 14:  // BIC
-            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F);
+            op1 = cpuPrvGetReg<wasT, srcPc>(cpu, (instr >> 16) & 0x0F) + (srcPc ? pcExtra : 0);
             res = op1 & ~op2;
             break;
 
@@ -3174,6 +3276,7 @@ static void execFn_memop_load_store_2(struct ArmCpu *cpu, uint32_t instr) {
         if (mode & ARM_MODE_2_WORD) {
             ok = cpuPrvMemOp<memorySystemKind, 4, false>(cpu, &memVal32, ea, privileged, &fsr);
             if (!ok) {
+                cpuPrvArm710AbortBase<memorySystemKind, addBefore, addAfter>(cpu, sourceReg, ea, increment);
                 cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, false, false, fsr);
                 return;
             }
@@ -3203,6 +3306,7 @@ static void execFn_memop_load_store_2(struct ArmCpu *cpu, uint32_t instr) {
         } else {
             ok = cpuPrvMemOp<memorySystemKind, 1, false>(cpu, &memVal8, ea, privileged, &fsr);
             if (!ok) {
+                cpuPrvArm710AbortBase<memorySystemKind, addBefore, addAfter>(cpu, sourceReg, ea, increment);
                 cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, false, false, fsr);
                 return;
             }
@@ -3211,12 +3315,13 @@ static void execFn_memop_load_store_2(struct ArmCpu *cpu, uint32_t instr) {
     } else {
         op1 = cpuPrvGetReg<wasT, destPc>(cpu, (instr >> 12) & 0x0F);
         if constexpr (!wasT && destPc && (mode & ARM_MODE_2_WORD))
-            if (armKindIsArm920(memorySystemKind)) op1 = cpu->curInstrPC + 12;
+            if (armKindIsV4T(memorySystemKind)) op1 = cpu->curInstrPC + 12;
 
         if (mode & ARM_MODE_2_WORD) {
             memVal32 = op1;
             ok = cpuPrvMemOp<memorySystemKind, 4, true>(cpu, &memVal32, ea, privileged, &fsr);
             if (!ok) {
+                cpuPrvArm710AbortBase<memorySystemKind, addBefore, addAfter>(cpu, sourceReg, ea, increment);
                 cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, true, false, fsr);
                 return;
             }
@@ -3224,6 +3329,7 @@ static void execFn_memop_load_store_2(struct ArmCpu *cpu, uint32_t instr) {
             memVal8 = op1;
             ok = cpuPrvMemOp<memorySystemKind, 1, true>(cpu, &memVal8, ea, privileged, &fsr);
             if (!ok) {
+                cpuPrvArm710AbortBase<memorySystemKind, addBefore, addAfter>(cpu, sourceReg, ea, increment);
                 cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, true, false, fsr);
                 return;
             }
@@ -3272,7 +3378,7 @@ static void execFn_memop_load_store_multi(struct ArmCpu *cpu, uint32_t instr) {
                                                                                                    \
         if (!isLoad) {                                                                             \
             memVal32 = cpuPrvGetReg<wasT>(cpu, regNo);                                             \
-            if (!wasT && regNo == REG_NO_PC && armKindIsArm920(memorySystemKind))                  \
+            if (!wasT && regNo == REG_NO_PC && armKindIsV4T(memorySystemKind))                    \
                 memVal32 = cpu->curInstrPC + 12;                                                   \
             if (unlikely(userModeRegs)) {                                                          \
                 if (regNo >= 8 && regNo <= 12 && (cpu->M == ARM_SR_MODE_FIQ))                      \
@@ -3289,6 +3395,9 @@ static void execFn_memop_load_store_multi(struct ArmCpu *cpu, uint32_t instr) {
         if (!ok) {                                                                                 \
             /* Put a loaded base back before the abort switches mode and bank. */                 \
             if (regsList & (1 << reg)) cpuPrvSetRegK<memorySystemKind>(cpu, reg, origBaseRegVal);                     \
+            /* The ARM710T writes the base back all the same (base-updated abort model). */       \
+            if (armKindIsArm710(memorySystemKind) && (mode & ARM_MODE_4_WBK))                      \
+                cpuPrvSetRegNotPC(cpu, reg, up ? origBaseRegVal + 4 * uint32_t(__builtin_popcount(regsList)) : bottom); \
             cpuPrvHandleMemErr<memorySystemKind>(cpu, ea, !isLoad, false, fsr);                                      \
                                                                                                    \
             return;                                                                                \
@@ -3373,8 +3482,8 @@ static void execFn_swi(struct ArmCpu *cpu, uint32_t instr) {
 
     if (cpuPrvConditionFails(cpu, instr)) return;
 
-    // ARM920T always enters the guest SWI vector, for every immediate and operation.
-    if (!armKindIsArm920(memorySystemKind) &&
+    // The ARM920T and ARM710T always enter the guest SWI vector, for every immediate and operation.
+    if (!armKindIsV4T(memorySystemKind) &&
         ((wasT && (instr & 0x00fffffful) == 0xab) ||
          (!wasT && (instr & 0x00fffffful) == 0x123456ul))) {
         if (cpu->regs[0] == 4) {
@@ -3449,6 +3558,8 @@ static void execFn_peephole_ADC_sdivmod(struct ArmCpu *cpu, uint32_t instr) {
 template <int memorySystemKind, bool wasT>
 static ExecFn ATTR_EMCC_NOINLINE cpuPrvDecoderArm(uint32_t instr) {
     if ((instr >> 28) == 0x0f) {
+        // ARMv4 NV: never runs on the ARM710T, so BLX immediate and PLD do nothing there.
+        if constexpr (armKindIsArm710(memorySystemKind) && !wasT) return PREFIX_EXEC_FN(execFn_noop<memorySystemKind, wasT>);
         switch ((instr >> 24) & 0x0f) {
             case 5:
             case 7:
@@ -4048,7 +4159,7 @@ static void execFn_thumb_3_mov(struct ArmCpu *cpu, uint32_t instr) {
 
 template <int memorySystemKind, bool blx, bool pcS>
 static void execFn_thumb_bl_x(struct ArmCpu *cpu, uint32_t instr) {
-    if (blx && armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, true>(cpu, instr);
+    if (blx && armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, true>(cpu, instr);
 
     if constexpr (blx) cpu->regs[REG_NO_LR] = cpu->regs[REG_NO_PC] + 1;
 
@@ -4088,7 +4199,7 @@ static void execFn_thumb_bl_suffix(struct ArmCpu *cpu, uint32_t instr) {
 
 template <int memorySystemKind>
 static void execFn_thumb_blx_suffix(struct ArmCpu *cpu, uint32_t instr) {
-    if (armKindIsArm920(memorySystemKind)) return execFn_invalid<memorySystemKind, true>(cpu, instr);
+    if (armKindIsV4T(memorySystemKind)) return execFn_invalid<memorySystemKind, true>(cpu, instr);
 
     const uint32_t lr = cpu->regs[REG_NO_PC] | 1ul;
     const uint32_t offsetLo = instr & 0x7FF;
@@ -4189,6 +4300,7 @@ uint32_t cpuDecodeArm(uint32_t instr) {
 template uint32_t cpuDecodeArm<ARM_MEMORY_SYSTEM_MMU>(uint32_t instr);
 template uint32_t cpuDecodeArm<ARM_MEMORY_SYSTEM_MPU>(uint32_t instr);
 template uint32_t cpuDecodeArm<ARM_MEMORY_SYSTEM_ARM920T>(uint32_t instr);
+template uint32_t cpuDecodeArm<ARM_MEMORY_SYSTEM_ARM710T>(uint32_t instr);
 
 template <int memorySystemKind>
 uint32_t cpuDecodeThumb(uint16_t instr, uint32_t &translatedInstr) {
@@ -4205,6 +4317,7 @@ uint32_t cpuDecodeThumb(uint16_t instr, uint32_t &translatedInstr) {
 template uint32_t cpuDecodeThumb<ARM_MEMORY_SYSTEM_MMU>(uint16_t instr, uint32_t &translatedInstr);
 template uint32_t cpuDecodeThumb<ARM_MEMORY_SYSTEM_MPU>(uint16_t instr, uint32_t &translatedInstr);
 template uint32_t cpuDecodeThumb<ARM_MEMORY_SYSTEM_ARM920T>(uint16_t instr, uint32_t &translatedInstr);
+template uint32_t cpuDecodeThumb<ARM_MEMORY_SYSTEM_ARM710T>(uint16_t instr, uint32_t &translatedInstr);
 
 static uint32_t translateThumb(uint16_t instrT) {
     bool vB;
@@ -4631,6 +4744,7 @@ void cpuReset(struct ArmCpu *cpu, uint32_t pc) {
         case ARM_MEMORY_SYSTEM_MMU:
             mmuReset(cpu->memorySystem.mmu);
             if (cpu->model == ArmCpuModel::arm920t) cp15MMUConfigureArm920Bootstrap(cpu->cp15.cp15mmu);
+            if (cpu->model == ArmCpuModel::arm710t) cp15MMUConfigureArm710(cpu->cp15.cp15mmu);
             break;
 
         case ARM_MEMORY_SYSTEM_MPU:
@@ -4675,6 +4789,8 @@ struct ArmCpu *cpuInit(uint32_t pc, struct ArmMem *mem, uint8_t memorySystemKind
                        struct SystemState *systemState, ArmCpuModel model, bool jitSingleStep) {
     if (model == ArmCpuModel::arm920t && (xscale || omap || memorySystemKind != ARM_MEMORY_SYSTEM_MMU))
         ERR("ARM920T bootstrap requires the non-XScale MMU");
+    if (model == ArmCpuModel::arm710t && (xscale || omap || memorySystemKind != ARM_MEMORY_SYSTEM_MMU))
+        ERR("ARM710T requires the non-XScale MMU");
     initStatic();
 
     struct ArmCpu *cpu = (struct ArmCpu *)malloc(sizeof(*cpu));
@@ -5269,10 +5385,10 @@ static FORCE_INLINE void cpuPrvRememberLine(const struct icache* ic, uint32_t pc
 // each instruction leaves the PC at the next one, the epoch holds and the next slot is
 // decoded. Per instruction it keeps the general loop's order: curInstrPC and the cycle
 // count, then the PC, the execFn and the slow path check.
-// The ARM920T copy fetches every instruction through icacheFetch.
+// The ARM920T and ARM710T copies fetch every instruction through icacheFetch.
 template <int memorySystemKind, int size>
 ATTR_EMCC_NOINLINE static uint32_t cpuCycleLine(struct ArmCpu *cpu, uint32_t cycles) {
-    constexpr bool arm920 = armKindIsArm920(memorySystemKind);
+    constexpr bool alwaysFetch = armKindIsV4T(memorySystemKind);
     uint32_t cycleAcc = 0;
     uint32_t acc = 0;
     CycleProgress progress(cpu, &cycleAcc);
@@ -5287,7 +5403,7 @@ ATTR_EMCC_NOINLINE static uint32_t cpuCycleLine(struct ArmCpu *cpu, uint32_t cyc
         const struct icacheline *line = ic->cache + calculateIndex(pc);
         uint32_t offset = calculateLineIndex(pc);
         uint32_t cached = line->decoded[offset >> 1];
-        if (unlikely(arm920 || (pc & (size - 1)) || line->revision != ic->revision ||
+        if (unlikely(alwaysFetch || (pc & (size - 1)) || line->revision != ic->revision ||
                      line->tag != calculateTag(pc) || (cached & DECODED_BITS) != kind ||
                      line->fetchKey != icacheFetchKey(ic, cpu->privileged))) {
             uint32_t instr = 0, decoded = 0;
@@ -5372,7 +5488,7 @@ ATTR_EMCC_NOINLINE static uint32_t cpuCycleThumb(struct ArmCpu *cpu, uint32_t cy
 #endif
 
         const uint32_t pc = cpu->curInstrPC;
-        if constexpr (armKindIsArm920(memorySystemKind)) {
+        if constexpr (armKindIsV4T(memorySystemKind)) {
             ok = icacheFetch<memorySystemKind, 2, injected>(ic, pc, cpu->privileged, &fsr, translatedInstr, decoded);
             cost = ic->lastCost;
         } else {
@@ -5456,7 +5572,7 @@ ATTR_EMCC_NOINLINE static uint32_t cpuCycleArm(struct ArmCpu *cpu, uint32_t cycl
 #endif
 
         const uint32_t pc = cpu->curInstrPC;
-        if constexpr (armKindIsArm920(memorySystemKind)) {
+        if constexpr (armKindIsV4T(memorySystemKind)) {
             ok = icacheFetch<memorySystemKind, 4, injected>(ic, pc, cpu->privileged, &fsr, instr, decoded);
             cost = ic->lastCost;
         } else {
@@ -5660,7 +5776,17 @@ static void execFn_leanBlSuffix(struct ArmCpu *cpu, uint32_t instr) {
     execFn_thumb_bl_suffix<ARM_MEMORY_SYSTEM_ARM920T>(cpu, instr);
 }
 
-static uint32_t cpuPrvLeanDecodeArm(uint32_t instr) {
+// A data processing instruction with a register-specified shift and PC as Rm or Rn, which reads PC+12 on the
+// ARM710T (the ARM920T's interpreter copy and the JIT read PC+8). The misc space (BX and the like: TST to CMN
+// with S clear) isn't one.
+static bool cpuPrvArm710PcShift(uint32_t instr) {
+    return (instr & 0x0e000090) == 0x00000010 && (instr & 0x01900000) != 0x01000000 &&
+           ((instr & 15) == 15 || ((instr >> 16) & 15) == 15);
+}
+
+static uint32_t cpuPrvLeanDecodeArm(const struct icache *ic, uint32_t instr) {
+    // The ARM710T's PC+12 forms go to the step, which runs its own interpreter copy.
+    if (ic->arm710 && cpuPrvArm710PcShift(instr)) return cpuPrvCompressExecFn(execFn_leanExit);
     switch (cpuPrvLeanClassArm(instr)) {
         case LeanClass::plain: return cpuDecodeArm<ARM_MEMORY_SYSTEM_ARM920T>(instr);
         case LeanClass::check: return cpuPrvCompressExecFn(execFn_leanCheckArm);
@@ -5686,7 +5812,7 @@ static FORCE_INLINE void cpuPrvLeanDecodeSlot(struct icache *ic, struct icacheli
                                               uint32_t &instr, uint32_t &decoded, uint32_t &cost) {
     if constexpr (size == 4) {
         memcpy(&instr, line->data + offset, 4);
-        decoded = cpuPrvLeanDecodeArm(instr);
+        decoded = cpuPrvLeanDecodeArm(ic, instr);
         line->decoded[offset >> 1] = (decoded << DECODED_BITS_SHIFT) | DECODED_BITS_ARM;
         line->cost[offset >> 1] = icacheCostOf(ic, instr, false);
     } else {
@@ -5783,10 +5909,12 @@ static __attribute__((noinline)) bool cpuPrvLeanFetchSlow(struct ArmCpu *cpu, ui
     bool ram = false;
     const uint8_t *page = cpu->leanPage(cpu->leanContext, pa & ~0xfffu, false, &ram);
     if (!page) return false;
-    if (!ic->arm920Enabled || (mmuIsOn(mmu) && !MMU_TRANSLATE_RESULT_CACHEABLE(r))) {
+    // The ARM710T reads memory on every fetch, but keeps decoded lines here too: stores to their RAM lines drop
+    // them (cpuPrvLeanNoteCode), and so do its CP15 control, TTB, domain, cache and TLB writes in Fast.
+    if ((!ic->arm920Enabled && !ic->arm710) || (mmuIsOn(mmu) && !MMU_TRANSLATE_RESULT_CACHEABLE(r))) {
         if constexpr (size == 4) {
             memcpy(&instr, page + (pa & 0xfffu), 4);
-            decoded = cpuPrvLeanDecodeArm(instr);
+            decoded = cpuPrvLeanDecodeArm(ic, instr);
             cost = icacheCostOf(ic, instr, false);
         } else {
             uint16_t raw;
@@ -5873,7 +6001,7 @@ uint32_t cpuArm920RunLeanFor(ArmCpu *cpu, uint32_t budget, uint32_t count, uint3
     *blNext = ~0u;
     *busAccesses = 0;
     if (clocks) *clocks = 0;
-    if (cpu->model != ArmCpuModel::arm920t || !cpu->leanPage) return 0;
+    if (!cpuPrvFastBlocksModel(cpu) || !cpu->leanPage) return 0;
     cpuClearSlowPath(cpu, SLOW_PATH_REASON_INSTRUCTION_SET_CHANGE | SLOW_PATH_REASON_RESCHEDULE |
                               SLOW_PATH_REASON_PACE_SYSCALL_BREAK | SLOW_PATH_REASON_INJECTED_CALL_DONE);
     if (cpu->slowPath || cpu->arm920Waiting || cpu->modePace || cpu->nativeCallDepth || cpu->nativePc[0] ||
@@ -5904,11 +6032,11 @@ uint32_t cpuArm920RunLeanFor(ArmCpu *cpu, uint32_t budget, uint32_t count, uint3
 }
 
 bool cpuArm920AlignmentFaults(const ArmCpu *cpu) {
-    return cpu->model == ArmCpuModel::arm920t && (*cpu->cp15ControlWord & 2);
+    return cpuPrvFastBlocksModel(cpu) && (*cpu->cp15ControlWord & 2);
 }
 
 void cpuArm920SetLean(ArmCpu *cpu, Arm920LeanPage page, Arm920LeanGuard guard, void *context) {
-    if (cpu->model != ArmCpuModel::arm920t) return;
+    if (!cpuPrvFastBlocksModel(cpu)) return;
     for (auto &e : cpu->mem->hostTlb.leanDeviceWrite) e = {};
     cpu->leanPage = page;
     cpu->leanGuard = guard;
@@ -5922,7 +6050,7 @@ void cpuArm920SetLean(ArmCpu *cpu, Arm920LeanPage page, Arm920LeanGuard guard, v
 }
 
 void cpuArm920LeanReset(ArmCpu *cpu) {
-    if (cpu->model != ArmCpuModel::arm920t) return;
+    if (!cpuPrvFastBlocksModel(cpu)) return;
     auto *dc = cp15MMUArm920DataCache(cpu->cp15.cp15mmu);
     dc->mem = cpu->mem;
     for (auto &segment : dc->lines)
@@ -5999,7 +6127,7 @@ uint32_t cpuArm920JitInstructionsNow(const ArmCpu *cpu) {
 }
 
 bool cpuArm920SetCodeHooks(ArmCpu *cpu, const uint32_t *pcs, uint32_t count) {
-    if (cpu->model != ArmCpuModel::arm920t || count > ARM920_MAX_CODE_HOOKS) return false;
+    if (!cpuPrvFastBlocksModel(cpu) || count > ARM920_MAX_CODE_HOOKS) return false;
     bool same = count == cpu->codeHookCount;
     for (uint32_t i = 0; same && i < count; ++i) same = cpu->codeHooks[i] == (pcs[i] & ~1u);
     if (same) return true;
@@ -6038,6 +6166,8 @@ template <int size, bool write>
 static FORCE_INLINE bool cpuPrvJitMemOp(ArmCpu *cpu, void *buf, uint32_t va, uint_fast8_t *fsr) {
     if (cpu->model == ArmCpuModel::arm920t)
         return cpuPrvMemOpEx<ARM_MEMORY_SYSTEM_ARM920T, size, write>(cpu, buf, va, cpu->privileged, fsr);
+    if (cpu->model == ArmCpuModel::arm710t)
+        return cpuPrvMemOpEx<ARM_MEMORY_SYSTEM_ARM710T, size, write>(cpu, buf, va, cpu->privileged, fsr);
     return cpuPrvMemOpEx<ARM_MEMORY_SYSTEM_MMU, size, write, true>(cpu, buf, va, cpu->privileged, fsr);
 }
 
@@ -6055,7 +6185,7 @@ static inline uint64_t cpuPrvJitPageGen(const ArmCpu *cpu) {
 #endif
 template <bool write>
 static FORCE_INLINE int cpuPrvJitIo(ArmCpu *cpu, uint32_t va, unsigned size, void *buf, bool *ok, uint64_t gen) {
-    if ((va & (size - 1)) || cpu->nativeCallDepth || cpu->model == ArmCpuModel::arm920t) return 0;
+    if ((va & (size - 1)) || cpu->nativeCallDepth || cpuPrvFastBlocksModel(cpu)) return 0;
     const struct HostTlb &t = cpu->mem->hostTlb;
     const struct HostTlbIoEntry &e = (write ? t.ioWrite : t.ioRead)[hostTlbIoIndex(va)];
     if (e.key != hostTlbKey(t.gen, va, cpu->privileged)) return 0;
@@ -6168,7 +6298,7 @@ static uint8_t *cpuPrvJitArm920Page(ArmCpu *cpu, uint32_t va, bool write) {
 }
 
 uint8_t *cpuJitReadPage(ArmCpu *cpu, uint32_t va) {
-    if (cpu->model == ArmCpuModel::arm920t) return cpuPrvJitArm920Page(cpu, va, false);
+    if (cpuPrvFastBlocksModel(cpu)) return cpuPrvJitArm920Page(cpu, va, false);
     const struct HostTlb &t = cpu->mem->hostTlb;
     const struct HostTlbEntry &e = t.read[(va >> 12) & (HOST_TLB_SIZE - 1)];
     if (e.key != hostTlbKey(t.gen, va, cpu->privileged)) return nullptr;
@@ -6179,7 +6309,7 @@ uint8_t *cpuJitReadPage(ArmCpu *cpu, uint32_t va) {
 // fast path for the current privilege (so the MMU allows it in this mode with the current
 // domains), marked dirty as ramDirectWritePage does. Null for anything else.
 uint8_t *cpuJitWritePage(ArmCpu *cpu, uint32_t va) {
-    if (cpu->model == ArmCpuModel::arm920t) return cpuPrvJitArm920Page(cpu, va, true);
+    if (cpuPrvFastBlocksModel(cpu)) return cpuPrvJitArm920Page(cpu, va, true);
     if (cpu->nativeCallDepth) return nullptr;
     const struct HostTlb &t = cpu->mem->hostTlb;
     const struct HostTlbEntry &e = t.write[(va >> 12) & (HOST_TLB_SIZE - 1)];
@@ -6213,12 +6343,12 @@ static bool cpuPrvJitFetchMva(ArmCpu *cpu, uint32_t mva, uint32_t *word) {
 }
 
 bool cpuJitFetchMva(ArmCpu *cpu, uint32_t mva, uint32_t *word) {
-    if (cpu->model != ArmCpuModel::arm920t || !cpu->jitBlocks) return false;
+    if (!cpuPrvFastBlocksModel(cpu) || !cpu->jitBlocks) return false;
     return cpuPrvJitFetchMva(cpu, mva & ~3u, word);
 }
 
 bool cpuJitFetchPa(ArmCpu *cpu, uint32_t pa, uint32_t *word) {
-    if (cpu->model != ArmCpuModel::arm920t || !cpu->jitBlocks || !cpu->leanPage) return false;
+    if (!cpuPrvFastBlocksModel(cpu) || !cpu->jitBlocks || !cpu->leanPage) return false;
     bool counted;
     const uint8_t *page = cpu->leanPage(cpu->leanContext, pa & ~0xfffu, false, &counted);
     if (!page) return false;
@@ -6228,6 +6358,7 @@ bool cpuJitFetchPa(ArmCpu *cpu, uint32_t pa, uint32_t *word) {
 
 bool cpuJitFetch(ArmCpu *cpu, uint32_t va, uint32_t *word) {
     va &= ~3u;
+    if (cpu->model == ArmCpuModel::arm710t && cpu->jitBlocks) return cpuPrvJitFetchMva(cpu, va, word);
     if (cpu->model == ArmCpuModel::arm920t) {
         if (cpu->jitBlocks) return cpuPrvJitFetchMva(cpu, cpuPrvMva(cpu, va), word);  // the MMU sees the MVA
         uint_fast8_t fsr;
@@ -6279,7 +6410,7 @@ uint32_t cpuJitWatchedFills(ArmCpu *cpu, const uint32_t **pages) {
 }
 
 bool cpuJitCodePaMemo(ArmCpu *cpu, uint32_t va, uint32_t *pa, uint32_t *access, MmuCodeWalkMemo *memo) {
-    if (cpu->model != ArmCpuModel::arm920t || !cpu->jitBlocks || !cpu->leanPage) return cpuJitCodePa(cpu, va, pa, access);
+    if (!cpuPrvFastBlocksModel(cpu) || !cpu->jitBlocks || !cpu->leanPage) return cpuJitCodePa(cpu, va, pa, access);
     const MMUTranslateResult r =
         mmuTranslateCodeAccessMemo(cpu->memorySystem.mmu, va, access, memo, cpuPrvTableWord, cpu);
     // The table words by their first copy too, as stores report them (cpuPrvArm920Stored).
@@ -6292,7 +6423,7 @@ bool cpuJitCodePaMemo(ArmCpu *cpu, uint32_t va, uint32_t *pa, uint32_t *access, 
 
 int cpuJitPageWords(ArmCpu *cpu, uint32_t va, const uint8_t *hostPage, bool write, const uint8_t **words,
                     uint32_t *pas) {
-    if (cpu->model != ArmCpuModel::arm920t || !cpu->jitBlocks || !cpu->leanPage) return -1;
+    if (!cpuPrvFastBlocksModel(cpu) || !cpu->jitBlocks || !cpu->leanPage) return -1;
     ArmMmu *mmu = cpu->memorySystem.mmu;
     if (mmuGetTTP(mmu) == MMU_DISABLED_TTP) return 0;
     MmuCodeWalkMemo memo;
@@ -6381,7 +6512,7 @@ static const uint8_t *cpuPrvJitWatchFetch(void *ctx, uint32_t pa) {
 
 uint8_t *cpuJitWatchCode(ArmCpu *cpu, uint32_t pa, uint8_t **lines) {
     *lines = nullptr;
-    if (cpu->model == ArmCpuModel::arm920t && cpu->jitBlocks) {
+    if (cpuPrvFastBlocksModel(cpu) && cpu->jitBlocks) {
         // ARM920T Fast blocks: a RAM page gets its jitCode bit, and a newly marked one loses its lean TLB
         // entries (so the JIT's page table empties too), so every later store to it is checked against the
         // lines translation read (cpuJitNoteArm920Code).
@@ -6538,7 +6669,8 @@ uint32_t cpuJitExceptionReturn(ArmCpu *cpu, uint32_t *regs, uint32_t cpsr, uint3
 
 // ARM encodings (or Thumb ones Frond translates to ARM) that dynarmic would get wrong
 // for a privileged XScale, or that Frond gives special meaning.
-static bool cpuPrvJitPlainArm(uint32_t i, bool thumb) {
+// palmDispatch: Palm OS's syscall dispatch loads stay with the interpreter.
+static bool cpuPrvJitPlainArm(uint32_t i, bool thumb, bool palmDispatch = true) {
     const uint32_t cond = i >> 28;
     if (cond == 0xf) {
         const uint32_t op = (i >> 24) & 0xf;
@@ -6570,7 +6702,7 @@ static bool cpuPrvJitPlainArm(uint32_t i, bool thumb) {
     if ((i & 0x0c000000) == 0x0c000000) return false;                           // coprocessor
     if ((i & 0x0e000000) == 0x08000000 && (i & (1 << 22))) return false;        // LDM^, STM^
     if ((i & 0x0d200000) == 0x04200000 && !(i & (1 << 24))) return false;       // LDRT, STRT...
-    if ((i & 0x0c100000) == 0x04100000 && !(i & (1 << 22))) {                   // LDR word
+    if (palmDispatch && (i & 0x0c100000) == 0x04100000 && !(i & (1 << 22))) {   // LDR word
         const uint32_t rn = (i >> 16) & 15, rd = (i >> 12) & 15;
         if ((rn == 9 && rd == 12) || (rn == 12 && rd == 15)) return false;      // syscall dispatch
     }
@@ -6688,7 +6820,7 @@ static bool cpuPrvIdleWatch(ArmCpu *cpu, ArmCpu::IdleMatch &m, uint32_t va, uint
 // the loop's pages can't be watched.
 static const IdleLoop *cpuPrvIdleLoopAt(ArmCpu *cpu, uint32_t pc, uint32_t word, ArmCpu::IdleMatch **match = nullptr) {
     if (match) *match = nullptr;
-    if (!cpuPrvIdleSkipOn || cpu->model == ArmCpuModel::arm920t || !cpu->jit || (pc & 3)) return nullptr;
+    if (!cpuPrvIdleSkipOn || cpuPrvFastBlocksModel(cpu) || !cpu->jit || (pc & 3)) return nullptr;
     const uint32_t mapGen = mmuFlushCount(cpu->memorySystem.mmu);
     const uint64_t perm = cpuJitPermContext(cpu);
     for (auto &m : cpu->idleMatch)
@@ -6860,7 +6992,7 @@ static FORCE_INLINE bool cpuPrvDelayFirst(uint32_t pc, uint32_t word, bool thumb
 // null when the loop's pages can't be watched.
 static const DelayLoop *cpuPrvDelayLoopAt(ArmCpu *cpu, uint32_t pc, bool thumb, ArmCpu::IdleMatch **match = nullptr) {
     if (match) *match = nullptr;
-    if (!cpuPrvDelaySkipOn || !cpu->delayPeek || cpu->model == ArmCpuModel::arm920t || !cpu->jit ||
+    if (!cpuPrvDelaySkipOn || !cpu->delayPeek || cpuPrvFastBlocksModel(cpu) || !cpu->jit ||
         (pc & (thumb ? 1 : 3)))
         return nullptr;
     const uint32_t mapGen = mmuFlushCount(cpu->memorySystem.mmu);
@@ -7000,7 +7132,7 @@ static FORCE_INLINE bool cpuPrvPollFirst(uint32_t word, bool thumb) {
 // Kept per head (cpu->pollMatch) and dropped as the delay loop matches are (cpuPrvDelayLoopAt).
 static const PollLoop *cpuPrvPollLoopAt(ArmCpu *cpu, uint32_t pc, bool thumb, ArmCpu::IdleMatch **match = nullptr) {
     if (match) *match = nullptr;
-    if (!cpuPrvPollSkipOn || !cpu->pollPeek || cpu->model == ArmCpuModel::arm920t || !cpu->jit || thumb || (pc & 3))
+    if (!cpuPrvPollSkipOn || !cpu->pollPeek || cpuPrvFastBlocksModel(cpu) || !cpu->jit || thumb || (pc & 3))
         return nullptr;
     const uint32_t mapGen = mmuFlushCount(cpu->memorySystem.mmu);
     const uint64_t perm = cpuJitPermContext(cpu);
@@ -7108,21 +7240,27 @@ bool cpuJitPlain(ArmCpu *cpu, uint32_t pc, uint32_t word, bool thumb) {
         }
         return false;
     }
-    if (cpu->model == ArmCpuModel::arm920t) {
+    if (cpuPrvFastBlocksModel(cpu)) {
         // Fast blocks: MRC and MCR p15, 0, Rd, c3, c0, 0 (the domain access control register) run in the JIT's
         // p15 slot, which does what the ARM920T's coprocessor 15 does for them. So do the slot's other words
-        // (jitCp15SlotWord920: ID, control and table base reads, cache operations), through its handler.
+        // (jitCp15SlotWord920: ID, control and table base reads, cache operations), through its handler. The
+        // ARM710T's slot (jitCp15SlotWord710) leaves out the words its handler refuses.
         const bool dacr = cpu->jitBlocks && !thumb && (word & 0x0fef0fff) == 0x0e030f10 && ((word >> 12) & 15) != 15;
         if (cpu->jitBlocks && !thumb && !dacr && ((word >> 12) & 15) != 15 && (word >> 28) != 15 &&
-            jitCp15SlotWord920(word)) {
+            (cpu->model == ArmCpuModel::arm710t ? jitCp15SlotWord710(word) : jitCp15SlotWord920(word))) {
             // As below, a fetch buffer word other than memory's stays with the interpreter.
             uint32_t buffered;
             return !(icacheBufferedWord(cpu->ic, pc & ~3u, &buffered) && buffered != word);
         }
         if (!thumb) {
-            // ARM920T word stores use PC+12; the JIT uses the ARMv5 PC+8 value.
+            // ARM920T and ARM710T word stores use PC+12; the JIT uses the ARMv5 PC+8 value.
             if ((word & 0x0e108000) == 0x08008000 ||
                 (word & 0x0c50f000) == 0x0400f000) return false;
+            // ARM710T: a register-specified shift reads PC as Rm or Rn at PC+12 (the JIT has PC+8).
+            if (cpu->model == ArmCpuModel::arm710t && cpuPrvArm710PcShift(word)) return false;
+            // ARM710T: an unconditional SWI runs in blocks, through cpuJitSwi.
+            const bool swi710 = cpu->model == ArmCpuModel::arm710t && (word & 0x0f000000) == 0x0f000000 &&
+                                (word >> 28) == 14;
             // PLD, which never executes on the ARM920T (execFn_noop), is a no-op in the JIT too.
             if (((word >> 28) == 15 && (word & 0x0D70F000UL) != 0x0550F000UL) || (word & 0x0ffffff0) == 0x012fff30 ||
                 (word & 0x0fff0ff0) == 0x016f0f10 ||
@@ -7132,7 +7270,7 @@ bool cpuJitPlain(ArmCpu *cpu, uint32_t pc, uint32_t word, bool thumb) {
                 (word & 0x0ff000f0) == 0x01200070 ||
                 (word & 0x0fb00ff0) == 0x01000090 || // Swap shares the backing-range preflight.
 
-                ((word & 0x0c000000) == 0x0c000000 && !dacr)) return false;
+                ((word & 0x0c000000) == 0x0c000000 && !dacr && !swi710)) return false;
         } else {
             const uint16_t h = (pc & 2) ? word >> 16 : word;
             if ((h & 0xff80) == 0x4780 || (h & 0xf800) == 0xe800 ||
@@ -7186,6 +7324,9 @@ bool cpuJitPlain(ArmCpu *cpu, uint32_t pc, uint32_t word, bool thumb) {
     uint32_t buffered;
     if (icacheBufferedWord(cpu->ic, pc & ~3u, &buffered) && buffered != word) return false;
     if (!thumb) {
+        // The ARM710T runs EPOC, which has no Palm OS syscall dispatch: those loads are plain there.
+        if (cpu->model == ArmCpuModel::arm710t && (cpuPrvJitLdrWord(word, 9, 12) || cpuPrvJitLdrWord(word, 12, 15)))
+            return cpuPrvJitPlainArm(word, false, false);
         const int syscall = cpuPrvJitSyscallPlain(cpu, pc, word);
         return syscall >= 0 ? syscall : cpuPrvJitPlainArmMemo(word, false);
     }
@@ -7233,6 +7374,8 @@ static void cpuPrvJitInval(void *ctx, uint32_t va, uint32_t size, bool guest) {
 // it in place and run without its Fast blocks (cpuArm920SetJit).
 static bool cpuPrvJitWanted(ArmCpuModel model) {
     if (model == ArmCpuModel::arm920t) return cpuPrvFastEngine;
+    // The ARM710T's Fast engine is its machine's own (WindermereMachine::setFastEngine), with its block JIT.
+    if (model == ArmCpuModel::arm710t) return false;
     const char *v = getenv("FROND_JIT");
     if (v && *v) return strcmp(v, "0") != 0;
     return cpuPrvFastEngine;
@@ -7358,7 +7501,7 @@ static uint32_t cpuPrvCycleJit(struct ArmCpu *cpu, uint32_t cycles) {
 }
 
 bool cpuArm920SetJit(ArmCpu *cpu, bool on) {
-    if (cpu->model != ArmCpuModel::arm920t) return false;
+    if (!cpuPrvFastBlocksModel(cpu)) return false;
     if (!on) {
         cpu->jitBlocks = false;
         return true;
@@ -7434,20 +7577,36 @@ uint32_t cpuArm920RunJit(ArmCpu *cpu, uint32_t budget, int *stop, uint32_t span,
     cpu->leanDone = 0;
     // In a JIT run leanBudget only gives the access hooks their left.
     cpu->leanBudget = span ? span : budget;
-    cpu->jitAccessPc = 0;
-    cpu->jitCharged = 0;
-    uint32_t cpsr = cpuPrvMaterializeCPSR(cpu);
+    // ARM710T: a run that ends at a privilege change goes on at the other level here, as the board's next run would,
+    // with the budget and span less what it ran. Each part starts afresh for the access hooks (jitCharged, leanBudget).
+    const bool goOn = cpu->model == ArmCpuModel::arm710t && !cpu->jitSwiHalt;
+    uint32_t ran = 0, done = 0;
     int jitStop;
-    const uint32_t ran = jitRun(cpu->jit, cpu->regs, cpsr, budget, jitStop);
-    // A marked access that faulted, or ended the run, leaves its pc behind.
-    cpu->jitAccessPc = 0;
-    if (instructions) *instructions = jitLastInstructions(cpu->jit);
+    for (;;) {
+        cpu->jitAccessPc = 0;
+        cpu->jitCharged = 0;
+        uint32_t cpsr = cpuPrvMaterializeCPSR(cpu);
+        ran += jitRun(cpu->jit, cpu->regs, cpsr, budget, jitStop);
+        // A marked access that faulted, or ended the run, leaves its pc behind.
+        cpu->jitAccessPc = 0;
+        const uint32_t part = jitLastInstructions(cpu->jit);
+        done += part;
+        cpu->flags = cpsr & 0xf0000000UL;
+        cpu->Q = !!(cpsr & ARM_SR_Q);
+        cpu->T = !!(cpsr & ARM_SR_T);
+        if (!goOn || jitStop != FROND_JIT_BUDGET || !part || part >= budget || !jitLastSwitched(cpu->jit)) break;
+        budget -= part;
+        if (span) span -= std::min(span, part);
+        cpuClearSlowPath(cpu, arm920JitClearedSlowPath);
+        if (!cpuArm920JitCanRun(cpu)) break;
+        cpu->leanExit = false;
+        cpu->leanDone = 0;
+        cpu->leanBudget = span ? span : budget;
+    }
+    if (instructions) *instructions = done;
     *stop = jitStop == FROND_JIT_BUDGET ? arm920JitBudget :
             jitStop == FROND_JIT_HALT   ? arm920JitHalt :
             jitStop == FROND_JIT_COLD   ? arm920JitCold : arm920JitExit;
-    cpu->flags = cpsr & 0xf0000000UL;
-    cpu->Q = !!(cpsr & ARM_SR_Q);
-    cpu->T = !!(cpsr & ARM_SR_T);
     cpu->leanRun = false;
     cpu->leanJit = false;
     cpu->leanExit = false;
@@ -7560,10 +7719,13 @@ template uint32_t cpuCycle<ARM_MEMORY_SYSTEM_MMU, false>(struct ArmCpu *cpu, uin
 template uint32_t cpuCycle<ARM_MEMORY_SYSTEM_MPU, false>(struct ArmCpu *cpu, uint32_t cycles);
 template uint32_t cpuCycle<ARM_MEMORY_SYSTEM_ARM920T, true>(struct ArmCpu *cpu, uint32_t cycles);
 template uint32_t cpuCycle<ARM_MEMORY_SYSTEM_ARM920T, false>(struct ArmCpu *cpu, uint32_t cycles);
+template uint32_t cpuCycle<ARM_MEMORY_SYSTEM_ARM710T, true>(struct ArmCpu *cpu, uint32_t cycles);
+template uint32_t cpuCycle<ARM_MEMORY_SYSTEM_ARM710T, false>(struct ArmCpu *cpu, uint32_t cycles);
 
 uint32_t cpuCycleAnyKind(struct ArmCpu *cpu, uint32_t cycles) {
     switch (cpuInterpreterKind(cpu)) {
         case ARM_MEMORY_SYSTEM_ARM920T: return cpuCycle<ARM_MEMORY_SYSTEM_ARM920T, false>(cpu, cycles);
+        case ARM_MEMORY_SYSTEM_ARM710T: return cpuCycle<ARM_MEMORY_SYSTEM_ARM710T, false>(cpu, cycles);
         case ARM_MEMORY_SYSTEM_MMU: return cpuCycle<ARM_MEMORY_SYSTEM_MMU, false>(cpu, cycles);
         default: return cpuCycle<ARM_MEMORY_SYSTEM_MPU, false>(cpu, cycles);
     }
@@ -7589,6 +7751,9 @@ static uint32_t cpuPrvCyclePureBody(struct ArmCpu *cpu) {
 
     if (cpu->modePace)
         return cpuCyclePace(cpu, 1);
+    else if (cpu->model == ArmCpuModel::arm710t)
+        return cpu->T ? cpuPrvCycleOne<ARM_MEMORY_SYSTEM_ARM710T, true>(cpu)
+                      : cpuPrvCycleOne<ARM_MEMORY_SYSTEM_ARM710T, false>(cpu);
     else if (cpu->T)
         return arm920 ? cpuPrvCycleOne<ARM_MEMORY_SYSTEM_ARM920T, true>(cpu)
                : (cpu->memorySystemKind == ARM_MEMORY_SYSTEM_MMU)
@@ -7764,6 +7929,7 @@ struct ArmMem *cpuGetMem(struct ArmCpu *cpu) { return cpu->mem; }
 uint32_t cpuGetMemorySystemKind(struct ArmCpu *cpu) { return cpu->memorySystemKind; }
 
 int cpuInterpreterKind(const struct ArmCpu *cpu) {
+    if (cpu->model == ArmCpuModel::arm710t) return ARM_MEMORY_SYSTEM_ARM710T;
     return cpu->model == ArmCpuModel::arm920t ? ARM_MEMORY_SYSTEM_ARM920T : cpu->memorySystemKind;
 }
 
@@ -7966,10 +8132,25 @@ Arm920DataGuard cpuArm920DataGuard(ArmCpu* cpu) {
 }
 
 static bool cpuPrvArm920StateIdle(const ArmCpu* cpu) {
-    if (cpu->model != ArmCpuModel::arm920t || cpu->memorySystemKind != ARM_MEMORY_SYSTEM_MMU) return false;
+    if ((cpu->model != ArmCpuModel::arm920t && cpu->model != ArmCpuModel::arm710t) ||
+        cpu->memorySystemKind != ARM_MEMORY_SYSTEM_MMU)
+        return false;
     if (cpu->modePace || cpu->sleeping || cpu->earlyAudioHook) return false;
     if (cpu->nativePc[0] || cpu->nativePc[1] || cpu->nativeCallDepth || cpu->nativeSessionActive) return false;
     return true;
+}
+
+bool cpuArm710CostCapture(const ArmCpu* cpu, Arm710CostState& s) {
+    if (cpu->model != ArmCpuModel::arm710t || cpu->jitHint.pending) return false;
+    s.cache = cpu->arm710Cache;
+    s.clock = cpu->costClock;
+    return true;
+}
+
+void cpuArm710CostApply(ArmCpu* cpu, const Arm710CostState& s) {
+    cpu->arm710Cache = s.cache;
+    cpu->costClock = s.clock;
+    cpu->jitHint.pending = 0;
 }
 
 bool cpuArm920CaptureState(const ArmCpu* cpu, Arm920SavedState& s) {

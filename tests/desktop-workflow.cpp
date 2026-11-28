@@ -2385,13 +2385,17 @@ for line in s.makefile('rb'):
             emit menu->aboutToShow();
             QStringList top;
             for (auto* a : menu->actions()) top << a->text();
-            QCOMPARE(top, QStringList({"Detect from the NOR image", "Palm OS 5", "Palm classic", "Sony CLIÉ", "Tapwave", "HP", "AlphaSmart", "IBM"}));
+            QCOMPARE(top, QStringList({"Detect from the NOR image", "Palm OS 5", "Palm classic", "Sony CLIÉ", "Tapwave", "HP", "AlphaSmart", "IBM", "Psion"}));
             QStringList tapwave;
             QAction* zodiac1 = nullptr;
             for (auto* a : menu->actions())
                 if (a->text() == "Tapwave") for (auto* b : a->menu()->actions()) { tapwave << b->text(); if (b->data() == "tapwave-zodiac-1") zodiac1 = b; }
             QCOMPARE(tapwave, QStringList({"Tapwave Zodiac 1", "Tapwave Zodiac 2"}));
             QVERIFY(zodiac1);
+            QStringList psion;
+            for (auto* a : menu->actions())
+                if (a->text() == "Psion") for (auto* b : a->menu()->actions()) psion << b->text();
+            QCOMPARE(psion, QStringList({"Psion Revo", "Psion Revo Plus", "Psion Revo 618c"}));
             zodiac1->trigger();
             QCOMPARE(device->currentData().toString(), QString("tapwave-zodiac-1"));
             QCOMPARE(dialog.findChild<QPushButton*>("deviceButton")->text(), QString("Tapwave Zodiac 1"));
@@ -5505,6 +5509,62 @@ for line in s.makefile('rb'):
         QVERIFY(controls.jogControls->isHidden() && controls.jogControlsLabel->isHidden());
         QVERIFY(controls.jogLandscape->isHidden() && controls.jogLandscapeLabel->isHidden());
         QVERIFY(controls.values().microphone);
+    }
+    // The Psions: an 8 MiB EPOC ROM detects as the Revo and runs on the Revo or Revo Plus, a 16 MiB one on the
+    // 618c only. The Revo Plus's Model setting (Revo Plus or Diamond Mako) is kept and shown for it alone.
+    void psionRomsAndModel() {
+        QTemporaryDir root;
+        auto rom = [&](int mib) {
+            QByteArray bytes(mib << 20, '\0');
+            auto put = [&](int at, quint32 v) { for (int i = 0; i < 4; ++i) bytes[at + i] = char(v >> (8 * i)); };
+            put(0, 0xea00003e); put(4, 0xea0003cc); put(0x8c, 0x50000000); put(0x90, quint32(mib) << 20);
+            const auto path = root.filePath(QString("epoc%1.bin").arg(mib));
+            QFile f(path); f.open(QIODevice::WriteOnly); f.write(bytes);
+            return path;
+        };
+        const auto revo = frondFirmware::deviceFromId("psion-revo"), plus = frondFirmware::deviceFromId("psion-revo-plus"),
+                   r618c = frondFirmware::deviceFromId("psion-revo-618c");
+        QVERIFY(revo != frondFirmware::Device::automatic && plus != frondFirmware::Device::automatic &&
+                r618c != frondFirmware::Device::automatic);
+        const auto eight = rom(8), sixteen = rom(16);
+        QCOMPARE(frondFirmware::detectDevice(eight), revo);
+        QCOMPARE(frondFirmware::detectDevice(sixteen), r618c);
+        frondFirmware::Device resolved = frondFirmware::Device::automatic;
+        QVERIFY(frondFirmware::validateFiles(frondFirmware::Device::automatic, sixteen, {}, &resolved).isEmpty());
+        QCOMPARE(resolved, r618c);
+        for (auto d : {revo, plus}) {
+            QVERIFY(frondFirmware::validateFiles(d, eight, {}, &resolved).isEmpty());
+            QCOMPARE(resolved, d);
+            QCOMPARE(frondFirmware::validateFiles(d, sixteen, {}), QString("This is a Psion Revo 618c ROM image. Choose Psion Revo 618c."));
+        }
+        QCOMPARE(frondFirmware::validateFiles(r618c, eight, {}),
+                 QString("This is a Psion Revo ROM image. Choose Psion Revo or Psion Revo Plus."));
+        QCOMPARE(frondFirmware::validateFiles(frondFirmware::Device::tx, eight, {}),
+                 QString("This is a Psion Revo ROM image. Choose Psion Revo or Psion Revo Plus."));
+        QFile bad(root.filePath("plain.bin")); QVERIFY(bad.open(QIODevice::WriteOnly)); bad.write(QByteArray(8 << 20, '\0')); bad.close();
+        QCOMPARE(frondFirmware::validateFiles(plus, bad.fileName(), {}), QString("This file isn't a Psion Revo Plus ROM image."));
+
+        frondSessions::Preferences prefs;
+        QVERIFY(!prefs.mako);
+        MachineSettings controls(prefs, false);
+        controls.setDevice(plus);
+        QVERIFY(!controls.psionModel->isHidden() && !controls.psionModelLabel->isHidden());
+        QCOMPARE(controls.psionModel->currentText(), QString("Revo Plus"));
+        controls.psionModel->setCurrentIndex(1);
+        QCOMPARE(controls.psionModel->currentText(), QString("Diamond Mako"));
+        const auto mako = controls.values();
+        QVERIFY(mako.mako);
+        for (auto d : {revo, r618c, frondFirmware::Device::tx}) {
+            controls.setDevice(d);
+            QVERIFY(controls.psionModel->isHidden() && controls.psionModelLabel->isHidden());
+        }
+        const auto path = root.filePath("plus.frond");
+        QVERIFY(frondSessions::writePreferences(path, mako).isEmpty());
+        frondSessions::Preferences loaded;
+        QVERIFY(frondSessions::readPreferences(path, &loaded) && loaded.mako);
+        loaded.mako = false;
+        QVERIFY(frondSessions::writePreferences(path, loaded).isEmpty());
+        QVERIFY(frondSessions::readPreferences(path, &loaded) && !loaded.mako);
     }
     void legacyTg50KeepsJogBesideScreen() {
         QSettings().clear(); QSettings().setValue("resume", false);

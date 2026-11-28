@@ -264,7 +264,7 @@ open class FrondActivity : SDLActivity() {
         runningDevice = device.unresolvedFirmware()
         settings = machineSettings.applyTo(Settings.from(this, intent))
         sound = launchDevice().sound && settings.sound
-        display = machineSettings.displayArgument(tg50Controls = launchDevice().id == "sony-clie-tg50", jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd, touchHidden = launchTouchHidden())
+        display = machineSettings.displayArgument(tg50Controls = launchDevice().keyboardChoice, jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd, touchHidden = launchTouchHidden())
         requestedOrientation = orientationRequest()
         midiOutId = midiOutDevice()
         File(filesDir, START_ERROR).delete()
@@ -368,7 +368,7 @@ open class FrondActivity : SDLActivity() {
                     else if (infraredLink) IrLink.apply(applicationContext, link, machineSettings.infrared, name, launchDevice().label)
                         ?.let { Log.w(TAG, "infrared: $it") }
                     if (serialLink) SerialLink.apply(applicationContext, link, machineSettings.serial, name, launchDevice().label,
-                        modemSync = session != null)
+                        modemSync = session != null && launchDevice().runs68k)
                         ?.let { Log.w(TAG, "serial: $it") }
                     if (serialKeyboard) runOnUiThread { if (!leaving) readKeyboard() }
                     if (bluetoothLink) BluetoothLink.apply(applicationContext, link, machineSettings.bluetooth, name, launchDevice().label, session?.id)
@@ -423,10 +423,10 @@ open class FrondActivity : SDLActivity() {
         }
         if (device.zaurus && machineFolder != null) {
             arguments += listOf("--microdrive", File(machineFolder, ZaurusImages.CF).path, "--microdrive-writable")
-            if (machineSettings.engine == Engine.EXACT) arguments += listOf("--engine", "exact")
         }
+        if (device.coreDefaultsFast && machineSettings.engine == Engine.EXACT) arguments += listOf("--engine", "exact")
         arguments += machineSettings.arguments(soundSupported = launchDevice().sound,
-            tg50Controls = launchDevice().id == "sony-clie-tg50", jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd,
+            tg50Controls = launchDevice().keyboardChoice, jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd,
             touchHidden = launchTouchHidden(), headphonesSupported = launchDevice().headphonesSupported)
         if (launchDevice().isDana()) {
             arguments += listOf("--dana-view", machineSettings.danaView.argument() + " " + currentDanaEnvironment())
@@ -435,6 +435,7 @@ open class FrondActivity : SDLActivity() {
             arguments += listOf("--sync-folder", SyncNative.root(this).path, "--sync-machine", it.id)
         }
         arguments += listOf("--battery", battery.launchSpec())
+        arguments += machineSettings.psionModelArguments(launchDevice())
         if (launchDevice().zodiac) {
             arguments += machineSettings.musicArguments(File(machineSettings.soundFont).isFile, midiOutId)
             arguments += machineSettings.directStickArguments()
@@ -708,6 +709,13 @@ open class FrondActivity : SDLActivity() {
             if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) holdRecord(true)
             else if (event.action == android.view.KeyEvent.ACTION_UP) holdRecord(false)
             return true
+        }
+        // A phone key the Revo has no key for types its character on the Revo's keyboard instead.
+        if (launchDevice().epoc && !leaving && !ControllerMap.fromController(event)) {
+            RevoKeys.hardwareKey(event.keyCode, event.metaState, event.unicodeChar, RevoKeys.usKeyboard(launchDevice(), machineSettings.psionModel))?.let { key ->
+                if (event.action == android.view.KeyEvent.ACTION_DOWN) PalmKeyboard.press(key, RevoKeys.heldModifiers(event.metaState))
+                return true
+            }
         }
         // Controller keys go to the Palm here and never reach SDL, so they don't also arrive as
         // keyboard keys. Unused ones are swallowed too, or Android turns B into Back.
@@ -1063,7 +1071,8 @@ open class FrondActivity : SDLActivity() {
     private fun addKeyboard() {
         val layout = SDLActivity.getContentView() as? RelativeLayout ?: return
         if (!launchDevice().isDana()) {
-            val input = PalmKeyboard(this)
+            val us = RevoKeys.usKeyboard(launchDevice(), machineSettings.psionModel)
+            val input = if (launchDevice().epoc) PalmKeyboard(this) { RevoKeys.forText(it, us) } else PalmKeyboard(this)
             layout.addView(input, RelativeLayout.LayoutParams(1, 1))
             keyboard = input
         }
@@ -1147,7 +1156,7 @@ open class FrondActivity : SDLActivity() {
         if (launchDevice().isDana() && saved.danaView != (danaState?.view ?: machineSettings.danaView)) {
             changeDanaView(saved.danaView) { _, error -> if (error != null) Log.w(TAG, "dana-view: $error") }
         }
-        val wanted = saved.displayArgument(tg50Controls = launchDevice().id == "sony-clie-tg50", jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd, touchHidden = touchHidden)
+        val wanted = saved.displayArgument(tg50Controls = launchDevice().keyboardChoice, jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd, touchHidden = touchHidden)
         if (wanted == display) return
         display = wanted
         link.whenConnected {
@@ -1245,6 +1254,13 @@ open class FrondActivity : SDLActivity() {
     fun readKeyboard() {
         if (launchDevice().isDana()) {
             keyboardButton?.visibility = if (leaving || touchHidden) View.GONE else View.VISIBLE
+            return
+        }
+        // The Revo's keyboard is always there: the soft keyboard types on it.
+        if (launchDevice().epoc) {
+            keyboardAttached = true
+            bar.keyboardKey = true
+            syncCorner()
             return
         }
         if (!link.connectedOnce) {
@@ -1412,6 +1428,7 @@ open class FrondActivity : SDLActivity() {
         val scope = barOwner?.lifecycleScope ?: return
         if (bar.syncStarting || bar.syncRunning || menuModel?.busy != null || leaving) return
         bar.syncStarting = true
+        var linkJob = false
         val networkHotSync = protocol == SyncProtocol.HOT_SYNC && (menuModel?.device ?: launchDevice()).supportsNetworkHotSync()
         scope.launch {
             try {
@@ -1425,16 +1442,34 @@ open class FrondActivity : SDLActivity() {
                         link.request(protocol.startCommand, connection, timeoutSeconds = 10)
                     } else if (protocol == SyncProtocol.ACTIVE_SYNC) {
                         link.request(protocol.startCommand, PartnershipQuestion.START_ARGUMENT, timeoutSeconds = 10)
+                    } else if (protocol == SyncProtocol.PSION) {
+                        // The reply comes when the sync is over; Cancel in the busy dialog stops it.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            bar.syncStatus = "Syncing Contacts"
+                            linkJob = menuModel?.beginLinkJob("Syncing Contacts") { link.cancelFiles() } == true
+                        }
+                        link.request(protocol.startCommand, timeoutSeconds = 3600)
                     } else link.request(protocol.startCommand, timeoutSeconds = 10)
                 }
                 if (reply == null) bar.syncAssignment = true
-                else if (!reply.ok || reply.code == "network") menuModel?.note = reply.message
+                else if (protocol == SyncProtocol.PSION) {
+                    bar.syncStatus = null
+                    // No answer yet isn't a failure: the core may still finish, and its sync state says how it went.
+                    menuModel?.note = when {
+                        reply.ok -> "Sync complete. ${reply.message}"
+                        reply.code == "timeout" -> "The sync is still running. Its result shows when it ends."
+                        reply.code == "cancelled" -> "Sync cancelled. The Psion and the profile are as they were."
+                        else -> "Sync failed. ${reply.message}"
+                    }
+                    bar.syncRefresh++
+                } else if (!reply.ok || reply.code == "network") menuModel?.note = reply.message
                 else if (bar.syncStatus == null) bar.syncStatus = "Starting ${protocol.label}"
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 menuModel?.note = e.message ?: "Couldn't start ${protocol.label}."
             } finally {
+                if (linkJob) menuModel?.endLinkJob()
                 bar.syncStarting = false
             }
         }

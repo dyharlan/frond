@@ -65,6 +65,9 @@ enum KeyId {
 // reads sense bit (c == 0 ? 1 : c == 1 ? 0 : c). Column 0 holds the modifiers and Tab.
 constexpr KeyId tg50Key(int drive, int column) { return KeyId(keyIdKeyboard + (drive - 2) * 7 + column); }
 
+// Psion Revo keyboard key at its matrix column 0-7 and row 0-6 (revoBoard::revoKeys).
+constexpr KeyId revoKey(int column, int row) { return KeyId(keyIdKeyboard + column * 7 + row); }
+
 // Spitz sense and strobe are the row and column in the device's key art.
 constexpr KeyId spitzKey(int sense, int strobe) {
     constexpr uint16_t switches[] = {0x7ff, 0x7fe, 0xff, 0x2ff, 0x37f, 0x4bf, 0x1ff};

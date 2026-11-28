@@ -17,6 +17,8 @@
 #include "SerialHostRoute.h"
 
 class HostSerial;
+class SerialModem;
+class SerialPrinter;
 class HostInfrared;
 class UsbHostBridge;
 struct PxaUart;
@@ -47,6 +49,8 @@ namespace commands {
         PxaUart* serialUart{nullptr};     // TX FFUART for serial-mode changes
         HostUartPort* serialPort{nullptr};  // the board's serial port where it gives one (SoC::SerialHostPort)
         std::string serialError{};        // why the last endpoint could not open
+        SerialPrinter* serialPrinter{nullptr};  // Frond Printer on serialPort in the host's place
+        SerialModem* modem{nullptr};      // the modem on serialPort in the host's place (capabilities.modem)
         UsbHostBridge* usb{nullptr};      // live USB host bridge, never session state
         std::string usbError{};           // why the last USB endpoint could not open
         std::string sessionFolder{};      // machine folder, empty for a ROM start with no --work-folder

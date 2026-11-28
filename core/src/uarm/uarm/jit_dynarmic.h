@@ -51,6 +51,9 @@ uint32_t jitRun(FrondJit *jit, uint32_t *regs, uint32_t &cpsr, uint32_t cycles, 
 unsigned jitQueuedBranches(const FrondJit *jit);
 // The instructions the last jitRun ran, a Thumb pair counted 2 (ARM920T); its clocks elsewhere.
 uint32_t jitLastInstructions(const FrondJit *jit);
+// Whether the last jitRun ended with FROND_JIT_BUDGET at a privilege change (an exception return, MSR CPSR or
+// SWI), with the CPU now at the other level.
+bool jitLastSwitched(const FrondJit *jit);
 // ARM920T: FCSE PID tags handed out since the last restart, and the restarts (every tag taken, code dropped).
 unsigned jitPidTags(const FrondJit *jit, uint64_t *restarts);
 // Most instructions generated code runs between two budget checks: no block is longer and
@@ -283,6 +286,15 @@ inline bool jitCp15SlotWord920(uint32_t w) {
     if ((w & 0x0fff0f1f) != 0x0e070f15) return false;
     const uint32_t op2 = (w >> 5) & 7;
     return op2 == 0 || op2 == 2;
+}
+
+// The ARM710T's p15 slot: the ARM920T's words less the ones its coprocessor 15 makes undefined but the
+// slot's own callbacks would run: c3 with CRm or op2 not 0, and MCR c7, c5, 1. Those go to the interpreter.
+inline bool jitCp15SlotWord710(uint32_t w) {
+    if (!jitCp15SlotWord920(w)) return false;
+    const uint32_t crn = (w >> 16) & 15, crm = w & 15, op2 = (w >> 5) & 7;
+    if (crn == 3) return crm == 0 && op2 == 0;
+    return !(!(w & (1u << 20)) && crn == 7 && crm == 5 && op2 == 1);
 }
 
 #endif

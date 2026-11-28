@@ -193,6 +193,27 @@ class RunningModel(
         return waitingForGdb
     }
 
+    // A job on the link the core can cancel (psion-sync, a Psion backup, restore or copy): Busy shows label, and its
+    // Cancel runs cancel.
+    @Volatile private var linkCancel: (() -> Unit)? = null
+
+    fun beginLinkJob(label: String, cancel: () -> Unit): Boolean {
+        if (busy != null) return false
+        busy = label
+        progress = null
+        canCancelFiles = true
+        cancellingFiles = false
+        linkCancel = cancel
+        return true
+    }
+
+    fun endLinkJob() {
+        linkCancel = null
+        busy = null
+        canCancelFiles = false
+        cancellingFiles = false
+    }
+
     fun job(label: String, failTitle: String, cancellable: Boolean = false, work: (SdCard) -> Unit) {
         val c = card ?: return
         if (busy != null || waiting()) return
@@ -270,6 +291,11 @@ class RunningModel(
 
     fun cancelFiles() {
         if (!canCancelFiles || cancellingFiles) return
+        linkCancel?.let {
+            cancellingFiles = true
+            activity.lifecycleScope.launch(Dispatchers.IO) { it() }
+            return
+        }
         cardCancel?.let {
             it.set(true)
             cancellingFiles = true
@@ -1074,7 +1100,7 @@ class RunningModel(
             activity.runOnUiThread { settings = settings.copy(serial = choice) }
             if (InfraredChoice.linkId(choice) != null) FrondActivity.running?.askLocalNetwork()
             SerialLink.apply(activity.applicationContext, l, choice, name, device.label,
-                attachedSync = attachedSync, modemSync = sessionId != null)
+                attachedSync = attachedSync, modemSync = sessionId != null && device.runs68k)
                 .also { if (device.serialKeyboard) activity.runOnUiThread { FrondActivity.running?.readKeyboard() } }
         }
     }
@@ -1630,6 +1656,19 @@ class RunningModel(
     // Files… on Internal, while it's open.
     var internal by mutableStateOf<InternalFiles?>(null)
         private set
+
+    // A Psion's C: drive over the dock's PLP link: Files…, Install, Back up and Restore.
+    val psion: PsionFiles? = if (device.epoc && link != null) PsionFiles(activity, link, object : PsionFiles.Jobs {
+        override fun beginLinkJob(label: String, cancel: () -> Unit) = this@RunningModel.beginLinkJob(label, cancel)
+        override fun relabelLinkJob(label: String) { if (linkCancel != null) busy = label }
+        override fun endLinkJob() = this@RunningModel.endLinkJob()
+    }) {} else null
+
+    fun openPsion() {
+        val p = psion ?: return
+        if (busy != null || waiting() || p.path != null) return
+        p.show()
+    }
 
     fun openInternal() {
         val d = databases ?: return

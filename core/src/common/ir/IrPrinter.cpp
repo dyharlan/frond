@@ -85,7 +85,9 @@ void IrPrinter::End() {
 
 RawPrintJob::State IrPrinter::Save(RawPrintJob::Output output, void* context) {
     if (!held.size()) return RawPrintJob::State::rejected;
-    const auto result = held.finish(output, context);
+    // A rejected save wrote nothing and keeps the held output; anything else empties it.
+    const auto result = held.finishOrKeep(output, context);
+    if (result == RawPrintJob::State::rejected) return result;
     heldJobs = 0;
     held.begin();
     ++activity;

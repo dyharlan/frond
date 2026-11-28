@@ -1,0 +1,142 @@
+# Psion Revo busy workload from a desktop session: Agenda through its five views, Jotter typing, Contacts moves,
+# a Calc sum, a 10 s cycle 2 times from 1 s. Pen in LCD pixels (icon bar at y 195); keys are key ids.
+1000 pen-down 100 195
+1100 pen-up
+1500 pen-down 453 35
+1600 pen-up
+1800 pen-down 330 20
+1900 pen-up
+2200 key-down 66
+2300 key-up 66
+2400 key-down 66
+2500 key-up 66
+2700 pen-down 453 35
+2800 pen-up
+3000 pen-down 320 49
+3100 pen-up
+3400 pen-down 453 35
+3500 pen-up
+3700 pen-down 330 63
+3800 pen-up
+4100 pen-down 453 35
+4200 pen-up
+4400 pen-down 320 77
+4500 pen-up
+4800 pen-down 453 35
+4900 pen-up
+5100 pen-down 330 35
+5200 pen-up
+5500 key-down 66
+5600 key-up 66
+5800 pen-down 453 105
+5900 pen-up
+6200 pen-down 380 195
+6300 pen-up
+6600 key-down 46
+6700 key-up 46
+6800 key-down 33
+6900 key-up 33
+7000 key-down 41
+7100 key-up 41
+7200 key-down 59
+7300 key-up 59
+7400 key-down 47
+7500 key-up 47
+7600 key-down 38
+7700 key-up 38
+8000 pen-down 60 195
+8100 pen-up
+8400 key-down 52
+8500 key-up 52
+8600 key-down 52
+8700 key-up 52
+8800 key-down 69
+8900 key-up 69
+9000 pen-down 340 195
+9100 pen-up
+9300 key-down 22
+9400 key-up 22
+9500 key-down 21
+9600 key-up 21
+9700 key-down 20
+9800 key-up 20
+9900 key-down 65
+10000 key-down 28
+10100 key-up 28
+10200 key-down 19
+10200 key-up 65
+10300 key-up 19
+10400 key-down 18
+10500 key-up 18
+10600 key-down 38
+10700 key-up 38
+11000 pen-down 100 195
+11100 pen-up
+11500 pen-down 453 35
+11600 pen-up
+11800 pen-down 330 20
+11900 pen-up
+12200 key-down 66
+12300 key-up 66
+12400 key-down 66
+12500 key-up 66
+12700 pen-down 453 35
+12800 pen-up
+13000 pen-down 320 49
+13100 pen-up
+13400 pen-down 453 35
+13500 pen-up
+13700 pen-down 330 63
+13800 pen-up
+14100 pen-down 453 35
+14200 pen-up
+14400 pen-down 320 77
+14500 pen-up
+14800 pen-down 453 35
+14900 pen-up
+15100 pen-down 330 35
+15200 pen-up
+15500 key-down 66
+15600 key-up 66
+15800 pen-down 453 105
+15900 pen-up
+16200 pen-down 380 195
+16300 pen-up
+16600 key-down 46
+16700 key-up 46
+16800 key-down 33
+16900 key-up 33
+17000 key-down 41
+17100 key-up 41
+17200 key-down 59
+17300 key-up 59
+17400 key-down 47
+17500 key-up 47
+17600 key-down 38
+17700 key-up 38
+18000 pen-down 60 195
+18100 pen-up
+18400 key-down 52
+18500 key-up 52
+18600 key-down 52
+18700 key-up 52
+18800 key-down 69
+18900 key-up 69
+19000 pen-down 340 195
+19100 pen-up
+19300 key-down 22
+19400 key-up 22
+19500 key-down 21
+19600 key-up 21
+19700 key-down 20
+19800 key-up 20
+19900 key-down 65
+20000 key-down 28
+20100 key-up 28
+20200 key-down 19
+20200 key-up 65
+20300 key-up 19
+20400 key-down 18
+20500 key-up 18
+20600 key-down 38
+20700 key-up 38

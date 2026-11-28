@@ -13,27 +13,30 @@
 enum class DisplayMode {
     mode_160x160 = 1, mode_160x220 = 2, mode_240x240 = 3, mode_240x320 = 4,
     mode_320x320 = 5, mode_320x480 = 6, mode_480x480 = 7, mode_480x720 = 8, mode_560x160 = 9,
-    mode_480x320 = 10, mode_480x640 = 11
+    mode_480x320 = 10, mode_480x640 = 11, mode_480x160 = 12
 };
 
-enum class DeviceCohort5 { txNand, e2Nand, patchedE2, paravirtual, zire72Nor, tg50Nor, reserved, ez68k, vz68k, zodiacNor, rx1950Nand, spitzNand };
+enum class DeviceCohort5 { txNand, e2Nand, patchedE2, paravirtual, zire72Nor, tg50Nor, reserved, ez68k, vz68k, zodiacNor, rx1950Nand, spitzNand, epoc };
 enum class DeviceSupport5 { txDesktop, e2Desktop, zire72Desktop, inheritedUnverified, staged, reserved, experimentalDesktop };
 // How a device is told from its firmware: the card header's company and HAL IDs, the NOR size, or a
-// big-endian 68k card header (deviceProfileInspect68kRom5).
-enum class DeviceDetect5 { cardHeader, norSize, none, romHeader68k };
+// big-endian 68k card header (deviceProfileInspect68kRom5), or an EPOC ROM image (deviceProfileEpocRom5).
+enum class DeviceDetect5 { cardHeader, norSize, none, romHeader68k, epocRom };
 // Which board model runs it. ez328 and vz328 run in frond-68k, the others in frond. imx1Zodiac is the
-// guarded i.MX1 machine behind SocIMX1, s3c2442Rx1950 the S3C2442 machine behind SocS3C2442.
+// guarded i.MX1 machine behind SocIMX1, s3c2442Rx1950 the S3C2442 machine behind SocS3C2442, windermereRevo
+// the Windermere machine behind SocRevo.
 enum class DeviceBoard5 { pxa255E2, pxa270Tx, pxa270Zire72, paravirtual, none, pxa250SonyTG50, ez328, vz328, imx1Zodiac,
-                          s3c2442Rx1950, pxa270Spitz };
+                          s3c2442Rx1950, pxa270Spitz, windermereRevo };
 // Which button bar and silkscreen art a device gets (native/DeviceControls.h draws them).
 enum class DeviceArt { none, tx, e2, zire72, m515, iiix, tg50, zodiac, hpIpaq210, hpIpaqRx1950, hpIpaqH4350,
                        m125, iiie, iiixe, v, vx, m100, m105, m500, c500, iiic, m505, m130, m520, t415, iii,
                        // Art only, no device profile yet.
                        treo650, zire31, pilotProfessional,
-                       t615c, n710c, nx70v };
+                       t615c, n710c, nx70v,
+                       revo };
 // Settings and peripherals a device supports; the desktop and core gate on these.
 // backgroundPanel: the device menu keeps the machine running without drawing and fences its audio.
-// modem: a snap-on Hayes modem for the serial port (the core's own, through PPP to slirp).
+// modem: a Hayes modem for the serial port, snap-on on the Palms and on the dock cable on the Revo (the core's
+// own, through PPP to slirp).
 // irPhone: a mobile phone with a data modem on the infrared port (the core's IrDA peer, same PPP).
 struct DeviceCapabilities5 {
     bool network, keyboard, serial, usb, fastAudio, infrared, bluetooth; bool sound{false}; bool microphone{false};
@@ -78,10 +81,10 @@ struct DeviceFrontend5 {
     bool clieGamepad{false};
 };
 
-// The picker's groups, in the order it lists them.
-enum class DeviceGroup5 { none, palmOs5, palmClassic, sonyClie, tapwave, hp, alphaSmart, ibm, sharp };
+// The picker's groups, in the order it lists them. psion isn't listed until a Psion is offered.
+enum class DeviceGroup5 { none, palmOs5, palmClassic, sonyClie, tapwave, hp, alphaSmart, ibm, sharp, psion };
 inline constexpr DeviceGroup5 deviceGroups5[] = {DeviceGroup5::palmOs5, DeviceGroup5::palmClassic, DeviceGroup5::sonyClie,
-    DeviceGroup5::tapwave, DeviceGroup5::hp, DeviceGroup5::alphaSmart, DeviceGroup5::ibm, DeviceGroup5::sharp};
+    DeviceGroup5::tapwave, DeviceGroup5::hp, DeviceGroup5::alphaSmart, DeviceGroup5::ibm, DeviceGroup5::sharp, DeviceGroup5::psion};
 inline constexpr const char* deviceGroupName5(DeviceGroup5 group) {
     switch (group) {
         case DeviceGroup5::palmOs5: return "Palm OS 5";
@@ -92,6 +95,7 @@ inline constexpr const char* deviceGroupName5(DeviceGroup5 group) {
         case DeviceGroup5::alphaSmart: return "AlphaSmart";
         case DeviceGroup5::ibm: return "IBM";
         case DeviceGroup5::sharp: return "Sharp";
+        case DeviceGroup5::psion: return "Psion";
         case DeviceGroup5::none: break;
     }
     return "";
@@ -412,6 +416,39 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
       "app1|app2|app3|app4|up|down|left|right|centre|home|back|jog-up|jog-down|jog-press|power",
       -1, -1, -1, -1, false, true},
      0, 0, 416000000},
+    // Psion Revo (EPOC Release 5): a Cirrus Logic Windermere (ARM710T) at 36.864 MHz, 8 MB of DRAM, 8 MB of ROM,
+    // a 480x160 grey LCD with a touch panel that runs past it for the icon bar, and a keyboard. The core and
+    // runner start it from the ROM image; infrared (beaming and the IR phone), the dock's serial port with an
+    // external modem and sound (the codec and the buzzer). The keyboard is its own (capabilities.keyboard); the
+    // red light is the charge light.
+    {deviceTypePsionRevo, "psion-revo", "Psion Revo", DeviceGroup5::psion, 199909,
+     DeviceCohort5::epoc, DeviceSupport5::experimentalDesktop, DeviceDetect5::epocRom, 0, 0,
+     DeviceBoard5::windermereRevo, DeviceArt::revo,
+     {false, true, true, false, false, true, false, true, false, false, true, true, false, false, false, 2},
+     8u << 20, 0, 8u << 20, 8u << 20, DisplayMode::mode_480x160, 1u << 12, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "revo", 480, 160, 50, 0, "", "power", -1, -1, -1, -1, false, false, false, "", "revo"},
+     0, 0, 36864000},
+    // The Revo Plus: the Revo with 16 MB of DRAM, on the same ROMs. The Diamond Mako is a Revo Plus with the US
+    // locale in its EEPROM, a setting of this device rather than one of its own.
+    {deviceTypePsionRevoPlus, "psion-revo-plus", "Psion Revo Plus", DeviceGroup5::psion, 200006,
+     DeviceCohort5::epoc, DeviceSupport5::experimentalDesktop, DeviceDetect5::epocRom, 0, 0,
+     DeviceBoard5::windermereRevo, DeviceArt::revo,
+     {false, true, true, false, false, true, false, true, false, false, true, true, false, false, false, 2},
+     8u << 20, 0, 16u << 20, 16u << 20, DisplayMode::mode_480x160, 1u << 12, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "revo", 480, 160, 50, 0, "", "power", -1, -1, -1, -1, false, false, false, "", "revo"},
+     0, 0, 36864000},
+    // The Revo 618c: Traditional Chinese EPOC 1.08 on a 16 MB ROM, 8 MB on each chip select, with 16 MB of
+    // DRAM. Chinese text comes through EPOC's own input methods (UniFEP) on the keyboard.
+    {deviceTypePsionRevo618c, "psion-revo-618c", "Psion Revo 618c", DeviceGroup5::psion, 200106,
+     DeviceCohort5::epoc, DeviceSupport5::experimentalDesktop, DeviceDetect5::epocRom, 0, 0,
+     DeviceBoard5::windermereRevo, DeviceArt::revo,
+     {false, true, true, false, false, true, false, true, false, false, true, true, false, false, false, 2},
+     16u << 20, 0, 16u << 20, 16u << 20, DisplayMode::mode_480x160, 1u << 12, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "revo", 480, 160, 50, 0, "", "power", -1, -1, -1, -1, false, false, false, "", "revo"},
+     0, 0, 36864000},
     {deviceTypeInvalid, "hp-ipaq-h4350", "HP iPAQ h4350", DeviceGroup5::none, 0, DeviceCohort5::reserved, DeviceSupport5::reserved,
      DeviceDetect5::none, 0, 0, DeviceBoard5::none, DeviceArt::hpIpaqH4350, {},
      0, 0, 0, 0, DisplayMode::mode_240x320, 0, false},
@@ -491,6 +528,11 @@ inline bool deviceTypeIsZodiac5(int32_t deviceType) {
     return deviceType == deviceTypeZodiac2 || deviceType == deviceTypeZodiac1;
 }
 
+// The Revo, Revo Plus and 618c: the Windermere board behind SocRevo.
+inline bool deviceTypeIsPsionRevo5(int32_t deviceType) {
+    return deviceType == deviceTypePsionRevo || deviceType == deviceTypePsionRevoPlus || deviceType == deviceTypePsionRevo618c;
+}
+
 // A shared ROM can identify the family. Sessions still check the exact device type.
 inline bool deviceProfileTakesArmRom5(int32_t device, int32_t detected) {
     return detected >= 0 && (device == detected || (deviceTypeIsZodiac5(device) && deviceTypeIsZodiac5(detected)));
@@ -519,7 +561,8 @@ inline bool deviceProfileSdWriteProtection5(int32_t deviceType) {
 }
 
 inline bool deviceProfileNetworkHotSync5(const DeviceProfile5& profile) {
-    if (profile.deviceType == deviceTypeSpitz) return false;
+    // HotSync is Palm OS's; the Revo's IR phone is for EPOC's own internet.
+    if (profile.deviceType == deviceTypeSpitz || profile.cohort == DeviceCohort5::epoc) return false;
     const auto& caps = profile.capabilities;
     return profile.deviceType == deviceTypeTX || caps.modem || caps.irPhone || caps.usbWifi || caps.builtInWifi;
 }
@@ -764,6 +807,31 @@ inline Device68kRomInfo5 deviceProfileInspect68kRom5(uint64_t size, Reader read)
     return info;
 }
 
+// A Psion Revo family ROM image (EPOC Release 5 on the Windermere): the reset and undefined branches at 0, the ROM
+// base 0x50000000 at 0x8c and the image size at 0x90. The 8 MiB images run on the Revo and Revo Plus, the
+// 16 MiB ones on the 618c. Only the first 0x94 bytes are read; size is the whole image's.
+enum class DeviceEpocRom5 { none, revo, revo618c };
+inline DeviceEpocRom5 deviceProfileEpocRom5(const uint8_t* data, size_t size) {
+    if (!data || (size != (8u << 20) && size != (16u << 20))) return DeviceEpocRom5::none;
+    auto word = [&](size_t at) {
+        return uint32_t(data[at]) | uint32_t(data[at + 1]) << 8 | uint32_t(data[at + 2]) << 16 | uint32_t(data[at + 3]) << 24;
+    };
+    if (word(0) != 0xea00003e || word(4) != 0xea0003cc || word(0x8c) != 0x50000000 || word(0x90) != size)
+        return DeviceEpocRom5::none;
+    return size == (8u << 20) ? DeviceEpocRom5::revo : DeviceEpocRom5::revo618c;
+}
+
+// The device an EPOC ROM image belongs to when none is chosen: the Revo for 8 MiB, the 618c for 16 MiB.
+// deviceProfileTakesEpocRom5 says which devices may run it.
+inline DeviceType5 deviceProfileEpocDevice5(DeviceEpocRom5 rom) {
+    return rom == DeviceEpocRom5::revo ? deviceTypePsionRevo
+           : rom == DeviceEpocRom5::revo618c ? deviceTypePsionRevo618c : deviceTypeInvalid;
+}
+inline bool deviceProfileTakesEpocRom5(int32_t deviceType, DeviceEpocRom5 rom) {
+    if (rom == DeviceEpocRom5::revo) return deviceType == deviceTypePsionRevo || deviceType == deviceTypePsionRevoPlus;
+    return rom == DeviceEpocRom5::revo618c && deviceType == deviceTypePsionRevo618c;
+}
+
 // Whether a chosen 68k device can take a ROM whose header named info.profile. The IIIx, IIIxe, V, Vx, IIIe,
 // m100 and m105 share the EZ board and ROM format, and the header can't tell all of them apart (the IIIe has
 // no ROM of its own), so any of them may be chosen for their ROM and frond-68k's full check decides; the IIIc
@@ -809,14 +877,15 @@ inline bool deviceProfileRunnerEligible5(int32_t deviceType) {
     const auto* profile = deviceProfile5(deviceType);
     return profile && profile->board != DeviceBoard5::none && profile->board != DeviceBoard5::ez328 &&
            profile->board != DeviceBoard5::vz328 && profile->board != DeviceBoard5::s3c2442Rx1950 &&
-           profile->board != DeviceBoard5::pxa270Spitz;
+           profile->board != DeviceBoard5::pxa270Spitz && profile->board != DeviceBoard5::windermereRevo;
 }
 
 // The OS a device runs, from its board. Palm OS guest services (installing, the application list, hard reset)
 // only exist on Palm OS.
-enum class DeviceOs5 { palmOs, windowsCe, linuxOs };
+enum class DeviceOs5 { palmOs, windowsCe, linuxOs, epoc };
 inline DeviceOs5 deviceProfileOs5(const DeviceProfile5& profile) {
     if (profile.board == DeviceBoard5::pxa270Spitz) return DeviceOs5::linuxOs;
+    if (profile.board == DeviceBoard5::windermereRevo) return DeviceOs5::epoc;
     return profile.board == DeviceBoard5::s3c2442Rx1950 ? DeviceOs5::windowsCe : DeviceOs5::palmOs;
 }
 
@@ -950,7 +1019,7 @@ inline bool deviceProfileSupportsRam5(int32_t deviceType, uint32_t bytes) {
 
 inline bool deviceProfileSupportsDisplay5(int32_t deviceType, int32_t mode) {
     const auto* profile = deviceProfile5(deviceType);
-    return profile && mode >= 1 && mode <= 11 && (profile->displayModes & (1u << mode));
+    return profile && mode >= 1 && mode <= 12 && (profile->displayModes & (1u << mode));
 }
 
 enum class DeviceFirmwareError5 { none, unknownDevice, norSize, explicitNand, nandSize, norLayout };

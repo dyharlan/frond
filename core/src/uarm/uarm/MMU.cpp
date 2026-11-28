@@ -156,6 +156,8 @@ static FORCE_INLINE MMUTranslateResult translateAndCache(struct ArmMmu *mmu, uin
 
         case 3:  // fine page table
 
+            // Reserved on the ARM710T: a section translation fault.
+            if (mmu->arm710) return TRANSLATE_RESULT_FAULT(0x05);
             coarse = false;
             t &= 0xFFFFF000UL;
             t += (adr & 0x000FFC00UL) >> 8;
@@ -197,6 +199,8 @@ static FORCE_INLINE MMUTranslateResult translateAndCache(struct ArmMmu *mmu, uin
         case 3:  // 1K mapping
 
             if (coarse) {
+                // Reserved on the ARM710T: a page translation fault in the table's domain.
+                if (mmu->arm710) return TRANSLATE_RESULT_FAULT(0x07 | (dom << 4));
                 if (mmu->xscale) {
                     pxa_tex_page = true;
                     x = t & 0x40;
@@ -590,6 +594,8 @@ uint32_t mmuStaleTranslate(struct ArmMmu *mmu, uint32_t va) {
             return va;
     }
 }
+
+void mmuSetArm710(struct ArmMmu *mmu) { mmu->arm710 = 1; }
 
 void mmuSetTTPArm920(struct ArmMmu *mmu, uint32_t ttp) {
     if (mmu->transTablPA == ttp) return;

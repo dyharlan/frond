@@ -24,11 +24,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from palm_boot import DEVICES_68K, FRONTEND_DEVICES, png_rows, setup_device
 from firmware_variants import firmware_variant
 
-# out/frond runs the ARM devices only.
+# out/frond runs the ARM devices only, and these are its Palm OS ones (the Revo has tests/revo-control.py).
 # The Zodiac has no setup recipe, as nothing is injected into it: it runs from a saved session, or cold from
 # its ROM with no setup (with out/frond-zodiac-developer and FROND_ZODIAC_STATE, a bring-up state).
 DEVICES = {name: device for name, device in FRONTEND_DEVICES.items()
-           if name not in DEVICES_68K and (device['setup'] or device['cohort'] == 'zodiac-nor')}
+           if name not in DEVICES_68K and device['os'] != 'epoc' and (device['setup'] or device['cohort'] == 'zodiac-nor')}
 
 
 class RunError(Exception):

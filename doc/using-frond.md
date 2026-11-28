@@ -30,6 +30,7 @@ Which ROM each 68k device and the Zodiac take:
 - The CLIÉ T415 takes the retail T415 ROM, including the 8 MiB dump with two identical copies of its 4 MiB flash. The Sony T400 ROM from POSE also works.
 - Both Danas use the same ROM, so choose AlphaSmart Dana Wireless when you add one, as the ROM itself says Dana.
 - Zodiac 1 (32 MiB) and Zodiac 2 (128 MiB) use the same 1.1 ROM. Choose **Tapwave Zodiac 1** when adding that model. Automatic detection picks the Zodiac 2. For either model, pick Tapwave's `Zodiac_1.1_ROM_Update.zip` (or the `.prc` in it) as the NOR image and Frond takes the ROM out of it. `tools/zodiac-rom.py UPDATE OUT.rom` does the same on its own.
+- The Psion Revo and Revo Plus take an 8 MiB EPOC ROM file and the 618c a 16 MiB one. Frond picks the Revo for an 8 MiB ROM, so choose Psion Revo Plus yourself for that one. A ROM for another Psion is refused with the name of the right device.
 
 A session has your firmware, installed apps and personal data in it. Keep it to yourself.
 
@@ -353,6 +354,8 @@ A classic Memory Stick opens in Files only when its last write is finished; if n
 
 Internal lists the databases in the device's RAM by file name, with their type and creator, while the machine runs. Add files installs PRC and PDB files (on Linux a dropped folder installs the files in it), Export… writes the selected databases to a folder as PRC and PDB files, and Delete removes them. There are no folders, so Add folder, Cut, Copy, Paste, Rename and New folder aren't there. As in Applications, the Palm refuses a database that is open or in ROM.
 
+On a Psion Revo, Files opens its C: drive, headed **C: drive**, over the PLP link, see [Psion Revo](#psion-revo). It lists, adds files, exports, makes folders, renames and deletes, but has no Cut, Copy, Paste or Add folder. Delete takes files and empty folders.
+
 ## Connections
 
 Each device only gets the connections it really has. A control it doesn't have yet is greyed out, with "Not available on the <device> yet". The Zire 72 has no serial port, so that row isn't shown, and on the 68k Palm and Dana rows for hardware they don't have aren't shown.
@@ -600,6 +603,20 @@ The common USB host submits the next request in a direction 1 ms after completin
 the previous request. This limits transfers to roughly 8–64 kB/s per
 endpoint direction, depending on packet size, across all common-host devices.
 
+### Psion sync
+
+On a Psion Revo the top bar has a **Sync** button. Click it to sync the Revo's Contacts and Agenda with a Sync Manager profile, the same one a Palm or Windows Mobile device can use, so they share records. Frond asks for a profile the first time. Open **Sync settings**, in **Edit settings** or **Connections**, to change the profile or pick a direction for **Contacts**, **Calendar** and **Tasks**. The Agenda gives the Calendar and Tasks, and there are no Memos. A Revo has no connection choice and Sync Manager hides its Backups and Install queue.
+
+- Open Contacts on the Revo once first, so its file exists. The Agenda is C:\Documents\Agenda. If that doesn't exist yet, only Contacts sync.
+- Frond closes Contacts, Agenda and the other programs during the sync and starts them again. A new alarm only reaches the alarm server when Agenda is next opened.
+- The profile only keeps its changes once the whole sync has worked. If it fails or you cancel, the Revo and the profile both go back to how they were. Cancel is in the busy dialog on Android. On Linux the only way to stop it is to stop the machine.
+- The result line says how many went each way, for example "Contacts synced: 2 to the Psion, 5 from it, 1 deleted." A change made on both sides is kept as a copy. The Agenda line also says what it left alone.
+- Contacts map title, names, company, job title, web page, notes, both addresses and the phone and e-mail fields. The Birthday, the display name and fields Frond doesn't know stay on the Revo as they are.
+- The Agenda maps timed and untimed entries, events, anniversaries, repeats a Palm can hold (with their exceptions), alarms on timed entries, titles and notes, and private entries as secret. To-dos become tasks, with the to-do list as the category. Repeating entries a Palm can't express, entries over several days, repeating to-dos and alarms over 99 minutes, hours or days stay on the Revo, and the result line counts them.
+- Titles and notes with formatting are read as plain text. They are kept as they are until you change the text on the Palm side, then they're written plain.
+- The Contacts file grows a few kilobytes with each sync that changes something, as it isn't compacted.
+- An Agenda file kept somewhere else through Agenda.ini isn't found.
+
 ### Infrared
 
 Infrared beaming links two Frond machines through a connection, see Connections between Fronds above. Detach the infrared keyboard first, as they share the port. Set Infrared on each machine to the other install (or This computer for two windows on one computer) and use Palm OS's normal Beam command. Both Palms must be awake and the receiver needs Beam Receive on.
@@ -654,22 +671,22 @@ Tested: discovery, sending a Memo or file by Bluetooth (OPP), PIN and Trusted De
 
 What each device has, beyond the Devices table in the [README](../README.md#devices). The Zodiac and the Danas are under [Device notes](#device-notes). See [Sharp Zaurus SL-C3000](#sharp-zaurus-sl-c3000) for the Zaurus.
 
-| | T\|X | E2 | E3 | Zire 72 | TG50 | 68k Palms | rx1950 |
-|---|---|---|---|---|---|---|---|
-| Sound | yes | yes | yes | yes | yes, see below | yes, piezo | yes |
-| Low-latency audio | yes | yes | yes | yes | shorter queue | | shorter queue |
-| Microphone | | | | yes | yes | | yes |
-| Network | Virtual Wi-Fi, IR and Bluetooth dial-up | Virtual Wi-Fi card, IR and Bluetooth dial-up | | Virtual Wi-Fi card, IR and Bluetooth dial-up | IR and Bluetooth dial-up | Direct PPP, modem and IR dial-up where supported | Virtual Wi-Fi |
-| Serial port | yes | yes | yes | not offered | yes | yes | ActiveSync |
-| USB HotSync | yes | yes | yes | yes | yes | | ActiveSync |
-| Infrared beaming | yes | yes | yes | yes | yes | yes | yes |
-| Infrared keyboard | yes | yes | yes | yes | yes | | |
-| Mobile phone (infrared) | yes | yes | | yes | yes | yes | |
-| Dial-up modem | | | | | | yes, not m100, m105 | |
-| Bluetooth | yes | yes | | yes | yes | | |
-| Camera | | | | yes | | | |
-| Hold | | | | | yes | | |
-| Card | SD | SD | SD | SD | Memory Stick, Pro | SD or MMC on the m125, m130, m500, c500, m505, m515, m520, else none | SD |
+| | T\|X | E2 | E3 | Zire 72 | TG50 | 68k Palms | rx1950 | Psion Revo |
+|---|---|---|---|---|---|---|---|---|
+| Sound | yes | yes | yes | yes | yes, see below | yes, piezo | yes | yes |
+| Low-latency audio | yes | yes | yes | yes | shorter queue | | shorter queue |  |
+| Microphone | | | | yes | yes | | yes |  |
+| Network | Virtual Wi-Fi, IR and Bluetooth dial-up | Virtual Wi-Fi card, IR and Bluetooth dial-up | | Virtual Wi-Fi card, IR and Bluetooth dial-up | IR and Bluetooth dial-up | Direct PPP, modem and IR dial-up where supported | Virtual Wi-Fi | IR and dial-up modem |
+| Serial port | yes | yes | yes | not offered | yes | yes | ActiveSync | yes, the dock |
+| USB HotSync | yes | yes | yes | yes | yes | | ActiveSync |  |
+| Infrared beaming | yes | yes | yes | yes | yes | yes | yes | yes |
+| Infrared keyboard | yes | yes | yes | yes | yes | | |  |
+| Mobile phone (infrared) | yes | yes | | yes | yes | yes | | yes |
+| Dial-up modem | | | | | | yes, not m100, m105 | | yes |
+| Bluetooth | yes | yes | | yes | yes | | |  |
+| Camera | | | | yes | | | |  |
+| Hold | | | | | yes | | |  |
+| Card | SD | SD | SD | SD | Memory Stick, Pro | SD or MMC on the m125, m130, m500, c500, m505, m515, m520, else none | SD | none |
 
 ### Device notes
 
@@ -688,6 +705,30 @@ The AlphaSmart Dana has the wide screen, the built-in keyboard, sound, infrared 
 The HP iPAQ rx1950 runs Windows Mobile 5, with sound, the microphone and an SD card. Its Wi-Fi joins Frond's access point in the Virtual Wi-Fi network mode, and infrared beams files to another rx1950 or a Palm OS device. It connects to Sync Manager over USB or the serial cable. On Linux, it can also use SynCE. See [ActiveSync](#activesync). It has no Bluetooth, same as the real one. The installed program list isn't done yet.
 
 Microphone (Zire 72, TG50 and rx1950) is off each time it starts. Turn it on under Microphone in the ⋮ menu (Android) or the Machine menu (Linux) while the machine runs. Android asks for permission the first time and arms it when you return to the device. Saving, file work, stopping, reset, sleep and leaving the app turn it off again. On Linux, hiding the device window does too.
+
+### Psion Revo
+
+The Revo, Revo Plus and 618c run EPOC R5 from the ROM file, with no NAND and no card. They have sound (the speaker and the buzzer, no microphone), infrared, the dock's serial port, a battery and a red charge light, and no backlight, Bluetooth, USB or Wi-Fi. Fast is the default engine, and Exact is there too. The speed setting works as on the other ARM devices. The screen doesn't rotate.
+
+- Revo Plus: it has a Model setting, Revo Plus or Diamond Mako. The Mako has the US locale and key legends. A running machine takes a change at its next reset.
+- 618c: it starts in Chinese. Switch input with Fn+R English, Fn+H Zhuyin and Fn+J Cangjie, or tap the A icon at the bottom right of the screen. Zhuyin and Cangjie type. Pinyin isn't checked.
+- Desktop: the window draws the Revo with its icon bar and keyboard. Click the screen, the icons round it and the keys, or type. Esc is On and wakes it, Backspace and Delete are Del, Alt is Fn and Menu or F1 is Menu. Ctrl shortcuts go to the Revo.
+- Android: tap the screen and icons, or type on the phone's keyboard or an attached one. The letters, digits and the Revo's symbols are typed, with Shift or Fn for the ones on shifted keys. Characters the Revo has no key for are dropped. The Show keyboard row draws the Revo's keyboard.
+- Beam, on Android, and Infrared on Linux: Off, Mobile phone, Printer or a connection. See [Mobile phone over infrared](#mobile-phone-over-infrared) and [Printing over infrared](#printing-over-infrared).
+- Serial is the dock port: Off, Modem or a connection on Android, and on Linux also the endpoint choices.
+
+Install, files and backup run over the PLP link on the dock port, so the Revo has to be running, its Remote link on (the default), and Serial left on Off. A job that fails leaves C: as it was.
+
+- Install: Install on Linux and **Applications** on Android take a `.sis` file up to 16 MB. They read EPOC R5 `.sis` files with simple file lists. Ones with options, conditions or Unicode, and EPOC 6 ones, are refused. Files go to C:, and programs the `.sis` runs on install go last.
+- Files: see [Files](#files). On C: you work with paths like `/Documents/Notes`.
+- Back up…: in the Storage panel on Linux and the **C: drive** part of the Storage sheet on Android. Pick a folder. Frond closes the programs that have files open, copies every file on C: to it with a `backup.txt` and starts the programs again. Files still in use are listed in the message. On Android the backup goes in a new folder, named after the machine and the time, inside the one you pick.
+- Restore…: pick a folder with a `backup.txt`. It asks first, then writes the files back and restarts the programs.
+- Sync: see [Psion sync](#psion-sync).
+- PLP link: Frond answers the Revo's link on the dock port itself, for Files, Install, Backup and Sync. plptools' `ncpd` and `plpftp` should work too with Serial on a PTY, but that isn't tried yet. Frond's own jobs and Serial can't use the port together.
+- Online through an infrared phone: set Beam or Infrared to Mobile phone. In the Revo's Control panel turn smart dialling off in the dialling settings, dial any number from Email and Frond answers as a phone with a modem, with PPP to the network, as on the other devices.
+- Online through the dock modem: turn the Revo's Remote link off first, since it uses the same port. In its Control panel, Modems, make a new modem with Connect via Serial and make it the current one, turn smart dialling off, set Serial to Modem, then dial any number. See [Dial-up modem](#dial-up-modem).
+- Printing: Printer over infrared. Printer via PC isn't rendered yet.
+- Battery: the battery setting moves the Revo's level, which shows after about 16 seconds. Level 0 on battery switches it off, and On wakes it again.
 
 ## Troubleshooting
 

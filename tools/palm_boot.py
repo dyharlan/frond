@@ -15,10 +15,12 @@ from pathlib import Path
 
 PROFILES = json.loads((Path(__file__).with_name('device-profiles.json')).read_text())['profiles']
 def profile_devices(profiles, eligibility):
+    """Profiles by name where eligibility (a profile key, or a test on the profile) holds."""
+    keep = eligibility if callable(eligibility) else lambda p: p[eligibility]
     return {
         p['name']: dict(p, nor=p['nor_bytes'], nand=p['raw_nand_bytes'],
                        input_height=p['height'] + p['silkscreen_height'])
-        for p in profiles if p[eligibility]
+        for p in profiles if keep(p)
     }
 
 
@@ -34,12 +36,16 @@ DEVICES = runner_devices(PROFILES)
 FRONTEND_DEVICES = frontend_devices(PROFILES)
 # DragonBall devices, run by frond-68k.
 DEVICES_68K = profile_devices(PROFILES, 'runs_68k')
-ROM_DEVICES = {**DEVICES, **DEVICES_68K}
+# EPOC devices (the Psion Revo): run by frond from their ROM image, but not Palm OS runner devices.
+DEVICES_EPOC = profile_devices(PROFILES, lambda p: p['os'] == 'epoc' and p['device_type'] >= 0)
+ROM_DEVICES = {**DEVICES, **DEVICES_68K, **DEVICES_EPOC}
 
 
 def rom_device(device):
-    """The ARM or 68k profile entry; looked up each time so test fixtures added to DEVICES count."""
-    return DEVICES[device] if device in DEVICES else DEVICES_68K[device]
+    """The ARM, 68k or EPOC profile entry; looked up each time so test fixtures added to DEVICES count."""
+    if device in DEVICES:
+        return DEVICES[device]
+    return DEVICES_68K[device] if device in DEVICES_68K else DEVICES_EPOC[device]
 
 
 def palm_images():
@@ -728,6 +734,41 @@ def dana_reset(core, root, hard):
             core.wait_frame(root / 'reset-launcher.png', dana_launcher, 60)
 
 
+def revo_geometry(rows):
+    return rows is not None and len(rows) == 160 and all(len(row) == 480 * 4 for row in rows)
+
+
+def revo_desktop(rows):
+    """The Revo's System screen: the Documents tab down the left, the toolbar on the right with its title."""
+    if not revo_geometry(rows):
+        return False
+    # Red of each pixel; the LCD shows greys.
+    dark = lambda x, y: rows[y][4 * x] < 128
+    toolbar = sum(dark(x, y) for x in range(424, 480) for y in range(160))
+    tab = sum(dark(x, y) for x in range(0, 20) for y in range(160))
+    title = sum(dark(x, y) for x in range(430, 480) for y in range(0, 18))
+    return REVO_DESKTOP['tab'][0] <= tab <= REVO_DESKTOP['tab'][1] and \
+        REVO_DESKTOP['toolbar'][0] <= toolbar <= REVO_DESKTOP['toolbar'][1] and \
+        REVO_DESKTOP['title'][0] <= title <= REVO_DESKTOP['title'][1]
+
+
+# Dark pixel counts of the System screen's regions, measured from the 1.06 (390) English ROM's cold start.
+REVO_DESKTOP = {'tab': (400, 550), 'toolbar': (1750, 2250), 'title': (220, 265)}
+
+
+def revo_setup(core, root):
+    # A cold start shows the splash for about 28 s of guest time, then the System screen; no setup to tap through.
+    core.wait_frame(root / 'boot-frame.png', revo_desktop, 240)
+
+
+def revo_reset(core, root, hard):
+    # Soft: the reset button, a warm boot with C: kept. Hard: a cold start with DRAM cleared.
+    # frond prints nothing for either; both go through the splash screen before the desktop.
+    core.send('reset-hard' if hard else 'reset')
+    core.wait_frame(root / 'reset-splash.png', lambda rows: not revo_desktop(rows), 60)
+    core.wait_frame(root / 'reset-desktop.png', revo_desktop, 240)
+
+
 def variant_recipe(device, variant=None):
     if variant is None:
         return rom_device(device)['setup']
@@ -749,7 +790,7 @@ def setup_device(device, core, root, variant=None):
 
 SETUP_RECIPES = {'tx': tx_setup, 'e2': e2_setup, 'e2-denvfs': e2_denvfs_setup, 'e3': e3_setup,
                  'zire': zire_setup, 'tg50': tg50_setup, 'iiix': iiix_setup, 'iiix-hires': iiix_hires_setup,
-                 'iii': iii_setup, 'dana': dana_setup}
+                 'iii': iii_setup, 'dana': dana_setup, 'revo': revo_setup}
 
 
 def launcher_check(device, variant=None):
@@ -764,7 +805,7 @@ LAUNCHER_CHECKS = {'wallpaper': launcher_wallpaper,
                    'e2-denvfs': e2_denvfs_launcher,
                    'wallpaper-upper': upper_wallpaper_launcher, 'tg50-clie': tg50_launcher,
                    'iiix': iiix_launcher, 'iii': iii_launcher, 'iiix-hires': iiix_hires_launcher, 'dana': dana_launcher,
-                   'e3-stock': e3_launcher}
+                   'e3-stock': e3_launcher, 'revo': revo_desktop}
 
 
 def tg50_date_time_prefs(rows):
@@ -1056,7 +1097,7 @@ def iiix_hires_reset(core, root, hard):
 
 
 RESET_RECIPES = {'dana': dana_reset, 'tg50': tg50_reset, 'iiix': iiix_reset, 'iii': iii_reset, 'iiix-hires': iiix_hires_reset,
-                 'e3': e3_reset, 'e2-denvfs': e2_denvfs_reset}
+                 'e3': e3_reset, 'e2-denvfs': e2_denvfs_reset, 'revo': revo_reset}
 
 
 def reset_recipe(device, variant=None):

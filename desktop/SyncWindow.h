@@ -15,8 +15,9 @@ class QTableWidget;
 class QTabWidget;
 
 namespace frondDesktopSync {
-enum class Protocol { none, hotSync, activeSync };
-// HotSync on a Palm OS device with a cradle HotSync or infrared (IR HotSync), ActiveSync on the rx1950.
+enum class Protocol { none, hotSync, activeSync, psion };
+// HotSync on a Palm OS device with a cradle HotSync or infrared (IR HotSync), ActiveSync on the rx1950, the
+// Psion's Contacts and Agenda over its PLP link (psion-sync) on a Revo.
 Protocol protocol(frondFirmware::Device device);
 // HotSync over the serial or USB cradle, started with the HotSync button.
 bool cradleHotSync(frondFirmware::Device device);
@@ -35,7 +36,7 @@ class SyncWindow : public QDialog {
  public:
     explicit SyncWindow(QWidget* parent = nullptr);
     void refresh();
-    // The device the window is for: palm or winmo. Empty shows the whole profile.
+    // The device the window is for: palm, winmo or psion. Empty shows the whole profile.
     void setDeviceKind(const std::string& kind);
     QHash<QString, QString> machineNames;
 

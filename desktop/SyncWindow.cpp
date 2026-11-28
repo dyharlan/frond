@@ -307,6 +307,7 @@ namespace frondDesktopSync {
 Protocol protocol(frondFirmware::Device device) {
     if (device == frondFirmware::Device::automatic) return Protocol::none;
     if (int(device) == deviceTypeRx1950) return Protocol::activeSync;
+    if (frondFirmware::isPsion(device)) return Protocol::psion;
     const auto caps = frondFirmware::capabilities(device);
     // The Dana's ROM has no IR connection for HotSync.
     const bool irHotSync = frondFirmware::palmOs(device) && caps.infrared && !frondFirmware::isDana(device);
@@ -321,7 +322,7 @@ bool cradleHotSync(frondFirmware::Device device) {
 
 bool startsFromBar(frondFirmware::Device device) {
     const auto kind = protocol(device);
-    return kind == Protocol::activeSync || cradleHotSync(device);
+    return kind == Protocol::activeSync || kind == Protocol::psion || cradleHotSync(device);
 }
 
 bool available(Protocol protocol) {
@@ -385,8 +386,10 @@ bool editMachine(QWidget* parent, const QString& id, Protocol protocol, bool net
         profiles->setCurrentIndex(std::max(0, profiles->findData(QVariant::fromValue<qlonglong>(wanted))));
     };
     load(assignment ? assignment->profileId : 0);
+    // A Psion has Contacts, and Calendar and Tasks for its Agenda, but no Memos and no connection choice.
+    const bool psion = protocol == Protocol::psion;
     const bool palm = protocol != Protocol::activeSync;
-    auto* transport = !palm || networkHotSync ? new QComboBox(&dialog) : nullptr;
+    auto* transport = !palm || (networkHotSync && !psion) ? new QComboBox(&dialog) : nullptr;
     if (transport) {
         transport->setObjectName("syncConnection");
         if (palm) transport->addItems({QObject::tr("USB or serial"), QObject::tr("Network")});
@@ -394,7 +397,7 @@ bool editMachine(QWidget* parent, const QString& id, Protocol protocol, bool net
         layout->addRow(QObject::tr("Connection"), transport);
     }
     std::array<QComboBox*, 4> actions{};
-    for (int i = 0; i < int(actions.size()); ++i) {
+    for (int i = 0; i < (psion ? 3 : int(actions.size())); ++i) {
         if (!palm) break;
         actions[i] = new QComboBox(&dialog);
         for (const auto* label : actionNames) actions[i]->addItem(QCoreApplication::translate("SyncWindow", label));
@@ -469,7 +472,7 @@ bool editMachine(QWidget* parent, const QString& id, Protocol protocol, bool net
             }
             transport->setCurrentIndex(opened && profile.HotSyncUsesNetwork(device) ? 1 : 0);
         }
-        for (int i = 0; i < int(actions.size()); ++i) {
+        for (int i = 0; i < int(actions.size()) && actions[i]; ++i) {
             actions[i]->setEnabled(opened);
             actions[i]->setCurrentIndex(opened ? int(profile.GetPimAction(device, PimKind(i))) : 0);
         }
@@ -498,7 +501,7 @@ bool editMachine(QWidget* parent, const QString& id, Protocol protocol, bool net
             SyncProfile profile;
             if (!openProfile(library, profile, id, error)) { showError(&dialog, error); return; }
             if (palm && !profile.BeginPimChange(problem)) { showError(&dialog, text(problem)); return; }
-            for (int i = 0; palm && i < int(actions.size()); ++i)
+            for (int i = 0; palm && i < int(actions.size()) && actions[i]; ++i)
                 if (!profile.SetPimAction(device, PimKind(i), PimAction(actions[i]->currentIndex()), problem)) {
                     profile.RollBackPimChange();
                     showError(&dialog, text(problem));
@@ -534,7 +537,7 @@ bool editMachine(QWidget* parent, const QString& id, Protocol protocol, bool net
                     return;
                 }
             }
-            if (!library.Assign(device, id, problem, palm ? "palm" : "winmo")) { showError(&dialog, text(problem)); return; }
+            if (!library.Assign(device, id, problem, psion ? "psion" : palm ? "palm" : "winmo")) { showError(&dialog, text(problem)); return; }
         } else if (!library.Unassign(device, problem)) { showError(&dialog, text(problem)); return; }
         dialog.accept();
     });
@@ -654,7 +657,9 @@ SyncWindow::SyncWindow(QWidget* parent) : QDialog(parent) {
 
 void SyncWindow::setDeviceKind(const std::string& newKind) {
     deviceKind = newKind;
-    tabs->setTabVisible(1, deviceKind != "winmo");
+    // Backups and the install queue are HotSync's; the queue also holds ActiveSync's cabs.
+    tabs->setTabVisible(1, deviceKind != "winmo" && deviceKind != "psion");
+    tabs->setTabVisible(2, deviceKind != "psion");
     if (!tabs->isTabVisible(tabs->currentIndex())) tabs->setCurrentIndex(0);
     if (library.Root().empty()) return;
     showPalmConduits();
@@ -984,7 +989,7 @@ void SyncWindow::queueFiles() {
 void SyncWindow::showPalmConduits() {
     const QSignalBlocker blocked(palmConduits);
     const auto info = profile.IsOpen() ? library.FindProfile(profileId) : std::nullopt;
-    if (!info || deviceKind == "winmo") {
+    if (!info || deviceKind == "winmo" || deviceKind == "psion") {
         palmConduits->hide();
         return;
     }

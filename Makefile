@@ -285,6 +285,16 @@ test-sync-pim: $(COMMON_LIB)
 		-o $(OBJ_ROOT)/test-sync-pim
 	timeout 120 $(OBJ_ROOT)/test-sync-pim $(OBJ_ROOT)/sync-pim-scratch
 
+.PHONY: test-epoc-pim
+test: test-epoc-pim
+test-epoc-pim: $(COMMON_LIB)
+	mkdir -p $(OBJ_ROOT)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -D_GLIBCXX_ASSERTIONS -Icore/src/common -Icore/src/common/sync \
+		tests/epoc-pim.cpp core/src/common/sync/EpocStore.cpp core/src/common/sync/EpocPim.cpp \
+		core/src/common/sync/EpocAgenda.cpp \
+		core/src/common/sync/PsionSync.cpp $(COMMON_LIB) -lpthread -o $(OBJ_ROOT)/test-epoc-pim
+	timeout 120 $(OBJ_ROOT)/test-epoc-pim $(OBJ_ROOT)/epoc-pim-work
+
 .PHONY: test-sync-airsync
 test: test-sync-airsync
 test-sync-airsync: $(COMMON_LIB)
@@ -479,6 +489,17 @@ test-sony-candidate-art: prepare
 		tests/sony-candidate-art.cpp core/src/uarm/native/DeviceControls.cpp \
 		$(shell pkg-config --libs sdl2 SDL2_image) -o $(OBJ_ROOT)/test-sony-candidate-art
 	$(OBJ_ROOT)/test-sony-candidate-art $(SONY_CANDIDATE_ART_OUT)
+
+.PHONY: test-revo-art
+test: test-revo-art
+# REVO_ART_OUT=folder also writes preview PNGs there.
+test-revo-art: prepare
+	mkdir -p $(OBJ_ROOT)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra $(shell pkg-config --cflags sdl2 SDL2_image) \
+		-Icore/src/uarm/native -Icore/src/uarm/uarm -Icore/src/common \
+		tests/revo-art.cpp core/src/uarm/native/DeviceControls.cpp \
+		$(shell pkg-config --libs sdl2 SDL2_image) -o $(OBJ_ROOT)/test-revo-art
+	$(OBJ_ROOT)/test-revo-art $(REVO_ART_OUT)
 
 .PHONY: test-dana-view
 test: test-dana-view
@@ -1463,6 +1484,16 @@ $(OBJ_ROOT)/test-arm920-fcse: out/frond tests/arm920-fcse.cpp
 		tests/arm920-fcse.cpp @$(OBJ_ROOT)/arm920-fcse-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
 test-arm920-fcse: $(OBJ_ROOT)/test-arm920-fcse
 	$(OBJ_ROOT)/test-arm920-fcse
+
+# The ARM710T on the interpreter: v4T decode, CP15, the page walk and its faults, the abort model, cost hooks.
+.PHONY: test-arm710-cpu
+test: test-arm710-cpu
+$(OBJ_ROOT)/test-arm710-cpu: out/frond tests/arm710-cpu.cpp
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' > $(OBJ_ROOT)/arm710-cpu-core.rsp
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tests/arm710-cpu.cpp @$(OBJ_ROOT)/arm710-cpu-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
+test-arm710-cpu: $(OBJ_ROOT)/test-arm710-cpu
+	$(OBJ_ROOT)/test-arm710-cpu
 
 # The ARM920T in Fast against Exact when page table entries change under translated code, with and without a flush.
 .PHONY: test-arm920-jit-tables
@@ -3484,6 +3515,76 @@ test-acx100: prepare
 # The rx1950's bootloader and OS to the kernel's first serial lines, when the firmware is here.
 test-rx1950-boot: $(OBJ_ROOT)/rx1950-boot
 	python3 tests/rx1950-boot.py $(OBJ_ROOT)/rx1950-boot
+
+# The Windermere machine (the Psion Revo): its blocks and the boot probe, which runs a Revo ROM to EKern's
+# scheduler ticks. The core build has them too (SocRevo); the tools and tests take their own copies.
+WINDERMERE_SOURCES = core/src/uarm/uarm/soc_Windermere.cpp core/src/uarm/uarm/windermere_timers.cpp \
+	core/src/uarm/uarm/windermere_ssp.cpp core/src/uarm/uarm/windermere_lcd.cpp
+WINDERMERE_HEADERS = core/src/uarm/uarm/soc_Windermere.h core/src/uarm/uarm/windermere_machine.h \
+	core/src/uarm/uarm/revo_board.h core/src/uarm/uarm/revo_eeprom.h core/src/uarm/uarm/Microwire64x16.h \
+	core/src/uarm/uarm/revo_gauge.h core/src/uarm/uarm/revo_power.h core/src/uarm/uarm/SerialModem.h \
+	core/src/uarm/uarm/SerialPrinter.h core/src/uarm/uarm/revo_sound.h
+.PHONY: revo-boot-probe test-windermere-blocks test-windermere-machine
+revo-boot-probe: $(OBJ_ROOT)/revo-boot-probe
+$(OBJ_ROOT)/revo-boot-probe: out/frond tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp \
+		$(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' ! -name 'soc_Windermere*' ! -name 'windermere_*' ! -name 'soc_Revo*' > $(OBJ_ROOT)/revo-core.rsp
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp $(WINDERMERE_SOURCES) \
+		@$(OBJ_ROOT)/revo-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -lz -o $@
+
+# Each block's registers, timer underflows, the tick and its watchdog, the RTC, GPIO DDR sense, the ADC
+# replies, the EEPROM read through the pins, the codec FIFO and its interrupt, and the speaker's frames from the
+# codec and the buzzer.
+test: test-windermere-blocks
+test-windermere-blocks: prepare tests/windermere-blocks.cpp $(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm \
+		tests/windermere-blocks.cpp $(WINDERMERE_SOURCES) -o $(OBJ_ROOT)/test-windermere-blocks
+	$(OBJ_ROOT)/test-windermere-blocks
+
+# The machine with the Revo board and a hand-made ROM: LCD depths, palette and contrast, the keyboard
+# matrix, the On key, the pen and its readings, and standby.
+test: test-windermere-machine
+test-windermere-machine: $(OBJ_ROOT)/test-windermere-machine
+	$(OBJ_ROOT)/test-windermere-machine
+$(OBJ_ROOT)/test-windermere-machine: out/frond tests/windermere-machine.cpp core/src/uarm/uarm/windermere_machine.cpp \
+		$(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' ! -name 'soc_Windermere*' ! -name 'windermere_*' ! -name 'soc_Revo*' > $(OBJ_ROOT)/revo-machine-test.rsp
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tests/windermere-machine.cpp core/src/uarm/uarm/windermere_machine.cpp $(WINDERMERE_SOURCES) \
+		@$(OBJ_ROOT)/revo-machine-test.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
+
+# The Psion link (PLP): frames and their CRC, the link's connect, acks, window and resends, NCP's channels and
+# the RFSV32 and RPCS clients, against exchanges recorded from the Revo's ROM.
+PLP_SOURCES = core/src/common/plp/PlpLink.cpp core/src/common/plp/PlpNcp.cpp core/src/common/plp/PlpServices.cpp
+PLP_HEADERS = core/src/common/plp/PlpLink.h core/src/common/plp/PlpNcp.h core/src/common/plp/PlpServices.h
+PLP_JOB_SOURCES = $(PLP_SOURCES) core/src/common/plp/PlpSis.cpp core/src/common/sync/PsionBackup.cpp
+PLP_JOB_HEADERS = $(PLP_HEADERS) core/src/common/plp/PlpSis.h core/src/common/sync/PsionBackup.h
+.PHONY: test-plp
+test: test-plp
+test-plp: prepare tests/plp-link.cpp $(PLP_SOURCES) $(PLP_HEADERS)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/common/plp \
+		tests/plp-link.cpp $(PLP_SOURCES) -o $(OBJ_ROOT)/test-plp
+	$(OBJ_ROOT)/test-plp
+
+# The Psion jobs (install, launch, backup and restore) against a Psion kept in memory (tests/plp-jobs.cpp).
+.PHONY: test-plp-jobs
+test: test-plp-jobs
+test-plp-jobs: prepare tests/plp-jobs.cpp $(PLP_JOB_SOURCES) $(PLP_JOB_HEADERS)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/common -Icore/src/common/plp \
+		tests/plp-jobs.cpp $(PLP_JOB_SOURCES) -o $(OBJ_ROOT)/test-plp-jobs
+	$(OBJ_ROOT)/test-plp-jobs $(OBJ_ROOT)/plp-jobs-work
+
+# The saved state on the real Revo ROM (REVO_ROM, skipped without it): a Jotter note kept through a save and a
+# load in a fresh process, with the same digest as the run that went on.
+.PHONY: test-revo-session
+test-revo-session: $(OBJ_ROOT)/revo-boot-probe
+	python3 tests/revo-session.py
+
+# Revo runner commands on the control socket (tests/revo-control.py), REVO_ROM as for test-revo-session.
+.PHONY: test-revo-control
+test-revo-control: out/frond test-plp-jobs
+	PLP_JOBS=$(OBJ_ROOT)/test-plp-jobs python3 tests/revo-control.py
 
 .PHONY: test-linked-card-lock test-linked-card-lock-wine
 test-linked-card-lock:

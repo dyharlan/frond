@@ -104,32 +104,32 @@ A `DeviceProfile5` has these fields. The name is what sessions, settings, the co
 
 ### The devices
 
-| | Palm TX | Tungsten E2 | Zire 72 | Sony CLIÉ TG50 | Palm IIIx |
-|---|---|---|---|---|---|
-| `name` | `palm-tx` | `palm-e2` | `palm-zire-72` | `sony-clie-tg50` | `palm-iiix` |
-| `board` | `pxa270Tx` | `pxa255E2` | `pxa270Zire72` | `pxa250SonyTG50` | `ez328` |
-| `art` | `tx` | `e2` | `zire72` | `tg50` | `iiix` |
-| `detect` | NOR size | card header, Palm `hspr` | card header, Palm `aZ72` | card header, `sony` `vrna` | `romHeader68k` |
-| NOR | 16 MiB | 8 MiB, header at 0x20000 | 14,942,208 bytes, small and big cards | 13,041,664 bytes, small and big cards | one ROM, up to 2 MiB, header at 0 |
-| NAND (raw) | 138,412,032, given explicitly | 34,603,008 | none | none | none |
-| RAM | 32 MiB | 16 or 32 MiB | 32 MiB | 16 MiB | 4 MiB |
-| Screen | 320x480 | 320x320 | 320x320 | 320x320 | 160x160 |
-| Silkscreen, bar | 0, 84 | 120, 80 | 120, 96 | 0, 251, side panel 38 | 60, 44 |
-| Cards | SD 32 MiB to 2 GiB | SD 512 bytes to 1 GiB | SD 32 MiB to 2 GiB | Memory Stick 4 to 128 MB, Pro up to 1886 MiB | none |
-| `network` | yes | no | no | no | no |
-| `serial` | yes | no | no | yes | yes |
-| `keyboard`, `usb`, `bluetooth` | yes | yes | yes | yes | no |
-| `infrared`, `sound` | yes | yes | yes | yes | yes |
-| `fastAudio` | yes | yes | no | no | no |
-| `microphone`, `backgroundPanel` | no | no | no | yes | no |
-| `modem` | no | no | no | no | yes |
-| `irPhone` | yes | yes | yes | yes | yes |
-| Camera, Hold | no, no | no, no | camera present (no sensor, stays off), no | no, Hold switch works | no, no |
-| Home and Menu taps | Menu 54,466 | 27,351 and 27,405 | 23,352 and 23,412 | none (Home key F6) | none |
-| `setup`, `launcher` | `tx`, `wallpaper` | `e2`, `wallpaper-upper` | `zire`, `wallpaper` | `tg50`, `tg50-clie` | `iiix`, `iiix` |
-| Runner | `frond` | `frond` | `frond` | `frond` | `frond-68k` |
+| | Palm TX | Tungsten E2 | Zire 72 | Sony CLIÉ TG50 | Palm IIIx | Psion Revo |
+|---|---|---|---|---|---|---|
+| `name` | `palm-tx` | `palm-e2` | `palm-zire-72` | `sony-clie-tg50` | `palm-iiix` | `psion-revo` |
+| `board` | `pxa270Tx` | `pxa255E2` | `pxa270Zire72` | `pxa250SonyTG50` | `ez328` | `windermereRevo` |
+| `art` | `tx` | `e2` | `zire72` | `tg50` | `iiix` | `revo` |
+| `detect` | NOR size | card header, Palm `hspr` | card header, Palm `aZ72` | card header, `sony` `vrna` | `romHeader68k` | EPOC ROM header (`epocRom`) |
+| NOR | 16 MiB | 8 MiB, header at 0x20000 | 14,942,208 bytes, small and big cards | 13,041,664 bytes, small and big cards | one ROM, up to 2 MiB, header at 0 | 8 MiB (16 MiB for the 618c) |
+| NAND (raw) | 138,412,032, given explicitly | 34,603,008 | none | none | none | none |
+| RAM | 32 MiB | 16 or 32 MiB | 32 MiB | 16 MiB | 4 MiB | 8 MiB (16 MiB on the Revo Plus and 618c) |
+| Screen | 320x480 | 320x320 | 320x320 | 320x320 | 160x160 | 480x160 |
+| Silkscreen, bar | 0, 84 | 120, 80 | 120, 96 | 0, 251, side panel 38 | 60, 44 | 50, 0 |
+| Cards | SD 32 MiB to 2 GiB | SD 512 bytes to 1 GiB | SD 32 MiB to 2 GiB | Memory Stick 4 to 128 MB, Pro up to 1886 MiB | none | none |
+| `network` | yes | no | no | no | no | no |
+| `serial` | yes | no | no | yes | yes | yes, the dock port |
+| `keyboard`, `usb`, `bluetooth` | yes | yes | yes | yes | no | yes, no, no |
+| `infrared`, `sound` | yes | yes | yes | yes | yes | yes |
+| `fastAudio` | yes | yes | no | no | no | no |
+| `microphone`, `backgroundPanel` | no | no | no | yes | no | no |
+| `modem` | no | no | no | no | yes | yes |
+| `irPhone` | yes | yes | yes | yes | yes | yes |
+| Camera, Hold | no, no | no, no | camera present (no sensor, stays off), no | no, Hold switch works | no, no | no, no |
+| Home and Menu taps | Menu 54,466 | 27,351 and 27,405 | 23,352 and 23,412 | none (Home key F6) | none | none |
+| `setup`, `launcher` | `tx`, `wallpaper` | `e2`, `wallpaper-upper` | `zire`, `wallpaper` | `tg50`, `tg50-clie` | `iiix`, `iiix` | `revo`, `revo` |
+| Runner | `frond` | `frond` | `frond` | `frond` | `frond-68k` | `frond` |
 
-The IIIx also has `cpuHz` (16,580,608, the speed setting's Original) and `runs68k`.
+The IIIx also has `cpuHz` (16,580,608, the speed setting's Original) and `runs68k`. The Revo's `cpuHz` is 36,864,000. The Revo Plus (`psion-revo-plus`, 16 MiB RAM) and the 618c (`psion-revo-618c`, 16 MiB ROM and RAM) have the same profile otherwise. The Diamond Mako is a Revo Plus with the US locale in its EEPROM, it's a Model setting on the Revo Plus.
 
 `repalm` is an inherited model with no frontend. `palm-m515` is a reserved name with button bar art and no board, so the core refuses it.
 
@@ -148,6 +148,8 @@ Firmware variants live in `deviceFirmwareVariants5` beside the profile table. In
 The detection fields tell the desktop, the core and the Python tools which device a NOR file belongs to. `deviceProfileInspectNor5` looks for a Palm card header every 32 KiB and matches its company and HAL IDs against the profiles. For `smallAndBigCards` it also checks that both cards are there, agree and run to the end of the file. A TX NOR has an IPL and no card header, so TX firmware is picked by `--device palm-tx` and the explicit NAND.
 
 Checks only cover size, layout and identity where a header exists. They can't tell two dumps of the same size apart and don't show a file boots. Unknown names, firmware for another device, wrong sizes, a missing required NAND, bad RAM and display values, and damaged sessions are all refused before the machine is built, with no fallback to another device. Check these with sparse synthetic files in the tests; the repo never holds firmware.
+
+The Psion Revos have no Palm card header. `epocRom` reads the EPOC ROM header: branches at words 0 and 1 (`0xea00003e` and `0xea0003cc`), the ROM base `0x50000000` at 0x8c and the ROM size at 0x90. An 8 MiB ROM is the Revo (the Revo Plus takes the same ROM, so pick it yourself) and a 16 MiB ROM is the 618c. Each frontend and the runner refuse a ROM on the wrong device and name the right one.
 
 `tests/device-profiles.cpp` (`make test-device-profiles`) and `tests/firmware-input.cpp` cover the table. Rejection without firmware:
 
@@ -362,6 +364,20 @@ Keep firmware, sessions, installed Palm applications, raw PCM and captures out o
 ### Zire 72
 
 - Its small ROM clears RTC registers at the mistyped address 0x04090000, where nothing answers on chip select 1, so the bus takes the writes and reads zero. The USB cable detect is GPIO15, active high. The 5.2.8 ROM runs unpatched, and its PACE patch stays in NOR.
+
+### Windermere (Psion Revo)
+
+- The CPU is an ARM710T, ARMv4T with the ARM7 MMU, CP15 ID `0x41807100` and an 8 KB unified cache. There is no BLX or CLZ, and a load to PC doesn't switch to Thumb. The clock is the 3.6864 MHz crystal times 10, 36.864 MHz, and the Original speed. Exact runs the interpreter with the ARM710T cost model. Fast runs Dynarmic as ARMv4T with a flat 3.5 clocks an instruction, and gives the same results as Exact. Exact never gets a JIT.
+- Memory: ROM on chip select 0 and 1, the image split in halves (4 MiB each for the 8 MiB ROM, 8 MiB each for the 618c) with mirrors, which EPOC uses to size it. The Windermere registers are at 0x80000000 and DRAM from 0xC0000000, 8 MiB on the Revo and 16 MiB on the Revo Plus and 618c. With the MMU on the ROM runs at 0x50000000.
+- Blocks, from 0x80000000: memory configuration, LCD (0x200), power and standby (0x400), interrupts (0x500), two UARTs (0x600 and 0x700), LCD bias pump, codec (0xA00), the SSP to the touch and battery ADC (0xB00), two timers, buzzer, RTC and GPIO (0xE00) with the keyboard scan.
+- The LCD is 480x160 at 4 bits a pixel, 16 greys, with no backlight. The touch panel is 527x208 and runs past the LCD for the icon bar, with the LCD at (45,5) in it. The keyboard is an 8 column by 7 row matrix scanned through KSCAN, and Esc is On.
+- The serial EEPROM is 64 words, kept in each session, with a made-up serial number and a calibration for the touch panel. Its locale byte is 0 for UK and 2 for US, so the Diamond Mako is a Revo Plus with locale 2. A change goes into the EEPROM at the next reset.
+- UART1 is the infrared port when its CON register has SIR set and PC5 is high, and PC5 alone powers the transceiver. UART2 is the dock's serial port: PC3 powers the RS-232 driver, RTS and DTR are PC0 and PC1, and CTS, DSR and DCD come in on FLG. With no cable they read off.
+- The codec is 8 kHz A-law with an 8 byte FIFO. The buzzer has its own renderer. The speaker's volume steps and the buzzer's level against the codec are guesses.
+- Power comes from the ADC for the batteries and a BQ2018 fuel gauge on PD7 (HDQ). A battery level shows about 16 s after a change. Level 0 on battery switches the Revo off, and On wakes it again.
+- Speed skips (both engines, same results): HALT and standby idle, and the poll skip for the gauge's two HDQ waits and the TC2 wait, each only where the ROM holds its known code. `FROND_POLL_SKIP=0` turns it off.
+- The dock's PLP link (`core/src/common/plp/`) is Frond's own host side: framing with CRC-16, the NCP channels, RFSV32 for files and RPCS for machine and owner information. Install, backup, files and sync are jobs on it, see the developer reference.
+- Check a change with `make test-windermere-blocks test-windermere-machine test-arm710-cpu test-plp test-plp-jobs test-epoc-pim`, and the boot probe on a ROM: `revo-boot-probe --rom ROM --engine exact --digest` against `--engine fast`.
 
 ### DragonBall EZ (Palm IIIx)
 

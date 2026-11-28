@@ -57,6 +57,12 @@ SOURCE_CXX =		 					\
 	uarm/acx100.cpp					\
 	uarm/wifi_access_point.cpp			\
 	uarm/rx1950_nand_image.cpp			\
+	uarm/soc_Revo.cpp				\
+	uarm/windermere_machine.cpp			\
+	uarm/soc_Windermere.cpp			\
+	uarm/windermere_timers.cpp			\
+	uarm/windermere_ssp.cpp			\
+	uarm/windermere_lcd.cpp			\
 	uarm/pv_ic.cpp						\
 	uarm/pv_timer.cpp					\
 	uarm/pv_uart.cpp					\

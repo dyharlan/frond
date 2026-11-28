@@ -12,6 +12,9 @@ struct ArmRom;
 struct ArmRom *romInit(struct ArmMem *mem, uint32_t adr, void *data, uint32_t size, bool sharedCopy = false);
 // Complete flash bus writes without changing the read-only image.
 void romSetProtectedFlash(ArmRom* rom);
+// Sends writes to the ROM to hook instead of failing them; its result is the access's.
+using RomWriteHook = bool (*)(void *context, uint32_t pa, uint_fast8_t size, const void *data);
+void romSetWriteHook(ArmRom* rom, RomWriteHook hook, void *context);
 // The bus and its ROM callbacks must already be quiesced.
 void romRelease(struct ArmRom *rom);
 

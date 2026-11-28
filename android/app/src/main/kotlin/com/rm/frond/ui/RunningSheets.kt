@@ -56,6 +56,7 @@ import com.rm.frond.BatteryInfo
 import com.rm.frond.FrondActivity
 import com.rm.frond.InfraredChoice
 import com.rm.frond.NetRelay
+import com.rm.frond.PsionFiles
 import com.rm.frond.RunningModel
 import com.rm.frond.R
 import com.rm.frond.RunningBar
@@ -104,6 +105,7 @@ fun BoxScope.SheetLayer(sheet: Sheet, state: RunningBarState, actions: RunningBa
 @Composable
 private fun ApplicationsSheet(model: RunningModel, actions: RunningBarActions) {
     if (model.device.zaurus) { ZaurusApplications(model); return }
+    model.psion?.let { PsionApplications(it); return }
     if (!model.device.palmOs) { WindowsCeApplications(model); return }
     // While the list says the Palm is asleep, ask again every 2 s (a plain list never wakes it).
     LaunchedEffect(Unit) {
@@ -185,6 +187,46 @@ private fun ZaurusApplications(model: RunningModel) {
     if (ready.none { it }) EmptyNote("Eject a writable card to queue an IPK.")
 }
 
+// A Psion installs .sis files over the dock's PLP link, each in its own checkpoint.
+@Composable
+private fun PsionApplications(files: PsionFiles) {
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> files.install(uris) }
+    SheetAction("Install…", enabled = files.busy == null) { pick.launch(arrayOf("*/*")) }
+    files.busy?.let { label ->
+        EmptyNote(label)
+        Progress()
+    }
+}
+
+// The Revo's C: drive: Files…, Back up… into a new folder and Restore… from one.
+@Composable
+private fun PsionStorage(model: RunningModel, files: PsionFiles) {
+    var confirmRestore by remember { mutableStateOf<android.net.Uri?>(null) }
+    val backup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) files.backup(tree, RunningSheets.psionBackupName(model.name,
+            java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())))
+    }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree -> confirmRestore = tree }
+    Header("C: drive", Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
+    val free = files.busy == null && model.busy == null
+    SheetAction("Files…", R.drawable.ic_folder, enabled = free) { model.openPsion() }
+    SheetAction("Back up…", enabled = free) { backup.launch(null) }
+    SheetAction("Restore…", enabled = free) { restore.launch(null) }
+    if (files.path == null) files.busy?.let { label ->
+        EmptyNote(label)
+        Progress()
+    }
+    confirmRestore?.let { tree ->
+        AlertDialog(
+            onDismissRequest = { confirmRestore = null },
+            title = { Text("Restore C:?") },
+            text = { Text("The files on C: are replaced with the backup's.") },
+            confirmButton = { TextButton(onClick = { confirmRestore = null; files.restore(tree) }) { Text("Restore", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirmRestore = null }) { Text("Cancel") } },
+        )
+    }
+}
+
 // Windows CE installs from the SD card and reads the installed-program list over ActiveSync.
 @Composable
 private fun WindowsCeApplications(model: RunningModel) {
@@ -255,6 +297,7 @@ private fun CardSheet(model: RunningModel, actions: RunningBarActions) {
         model.readZaurusUsbDrive()
         if (model.device.zaurus) model.loadUsbCable()
     }
+    model.psion?.let { PsionStorage(model, it); return }
     for (n in 0 until if (model.twoSlots) 2 else 1) key(n) { CardSlotRows(model, n) }
     if (model.device.zaurus) {
         val pickUsb = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

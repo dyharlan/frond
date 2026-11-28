@@ -115,6 +115,53 @@ CardFilesWindow::CardFilesWindow(Databases databases, const QString& title, QWid
     source.list();
 }
 
+CardFilesWindow::CardFilesWindow(Drive commands, const QString& title, QWidget* parent) : QDialog(parent), drive(std::move(commands)) {
+    build(title);
+    // Each step is a command to the core: no clipboard of its own, and folders come in file by file.
+    list->setDragEnabled(false);
+    for (QWidget* w : std::initializer_list<QWidget*>{cutButton, copyButton, pasteButton, addFolderButton}) w->hide();
+    open(QStringLiteral("/"));
+}
+
+void CardFilesWindow::setDriveFiles(const QString& path, const std::vector<Entry>& entries, qint64 used, qint64 total) {
+    if (!remote()) return;
+    const auto keep = path == current ? selectedNames() : QStringList();
+    current = path;
+    list->clear();
+    const QLocale locale;
+    for (const auto& e : entries) {
+        auto* item = new FileItem(list);
+        item->entry = e;
+        item->setText(NameColumn, e.name);
+        item->setText(SizeColumn, e.directory ? tr("Folder") : locale.formattedDataSize(e.size));
+        item->setTextAlignment(SizeColumn, Qt::AlignRight | Qt::AlignVCenter);
+        item->setIcon(NameColumn, style()->standardIcon(e.directory ? QStyle::SP_DirIcon : QStyle::SP_FileIcon));
+        if (keep.contains(e.name)) item->setSelected(true);
+    }
+    header->setText(tr("%1 free of %2").arg(locale.formattedDataSize(std::max<qint64>(0, total - used)), locale.formattedDataSize(total)));
+    pathBar->setText(current);
+    list->resizeColumnToContents(SizeColumn);
+    waiting = false;
+    listed = true;
+    updateButtons();
+}
+
+void CardFilesWindow::driveFailed(const QString& message) {
+    if (!remote()) return;
+    note->setText(message);
+    pathBar->setText(current);
+    waiting = false;
+    updateButtons();
+}
+
+void CardFilesWindow::driveDone(const QString& message) {
+    if (!remote()) return;
+    note->setText(message);
+    waiting = true;
+    updateButtons();
+    drive.list(current);
+}
+
 void CardFilesWindow::setDatabases(const std::vector<runningRules::Database>& all) {
     if (!internal()) return;
     const auto keep = selectedNames();
@@ -316,8 +363,9 @@ void CardFilesWindow::deleteWhenSafe() {
 }
 
 void CardFilesWindow::closeCard() {
-    if (internal()) {
+    if (internal() || remote()) {
         source = {};
+        drive = {};
         waiting = false;
         updateButtons();
         return;
@@ -333,6 +381,13 @@ void CardFilesWindow::closeCard() {
 }
 
 void CardFilesWindow::open(const QString& path) {
+    if (remote()) {
+        if (waiting) return;
+        waiting = true;
+        updateButtons();
+        drive.list(FatImage::parts(path).isEmpty() ? QStringLiteral("/") : '/' + FatImage::parts(path).join('/'));
+        return;
+    }
     if (!card) return;
     const auto normal = FatImage::parts(path).isEmpty() ? QStringLiteral("/") : '/' + FatImage::parts(path).join('/');
     try {
@@ -391,6 +446,20 @@ void CardFilesWindow::relist() {
 
 void CardFilesWindow::updateButtons() {
     const int picked = int(list->selectedItems().size());
+    if (remote()) {
+        const bool ready = !waiting;
+        upButton->setEnabled(ready && current != "/");
+        deleteButton->setEnabled(ready && picked > 0);
+        renameButton->setEnabled(ready && picked == 1);
+        bool files = picked > 0;
+        for (auto* item : list->selectedItems()) files = files && !static_cast<FileItem*>(item)->entry.directory;
+        exportButton->setEnabled(ready && files);
+        for (auto* b : {newFolderButton, addFilesButton}) b->setEnabled(ready);
+        selectAllButton->setEnabled(ready && list->topLevelItemCount() > 0);
+        pathBar->setEnabled(ready);
+        list->setEnabled(true);
+        return;
+    }
     if (internal()) {
         const bool ready = internal() && !waiting;
         deleteButton->setEnabled(ready && picked > 0);
@@ -446,6 +515,15 @@ void CardFilesWindow::activated(QTreeWidgetItem* item) {
         return;
     }
     if (e.directory) return open(FatImage::joined(current, e.name));
+    if (remote()) {
+        if (waiting) return;
+        const auto folder = QFileDialog::getExistingDirectory(this, tr("Export to folder"));
+        if (folder.isEmpty() || !remote()) return;
+        waiting = true;
+        updateButtons();
+        drive.exportTo({FatImage::joined(current, e.name)}, folder);
+        return;
+    }
     const auto to = QFileDialog::getSaveFileName(this, tr("Export file"), QDir::homePath() + '/' + e.name);
     if (!to.isEmpty()) exportFile(e.name, to);
 }
@@ -523,6 +601,20 @@ void CardFilesWindow::addPaths(const QStringList& hostPaths) {
         source.install(files);
         return;
     }
+    if (remote()) {
+        // A folder adds the files in it, not its subfolders.
+        QStringList files;
+        for (const auto& p : hostPaths) {
+            if (QFileInfo(p).isDir()) {
+                for (const auto& f : QDir(p).entryInfoList(QDir::Files, QDir::Name)) files << f.absoluteFilePath();
+            } else files << QFileInfo(p).absoluteFilePath();
+        }
+        if (files.isEmpty() || waiting) return;
+        waiting = true;
+        updateButtons();
+        drive.add(files, current);
+        return;
+    }
     const auto at = current;
     job(tr("Copying…"), tr("Couldn't add the files"), [&](FatImage& fat, const cf::Cancelled& stop, const cf::Bytes& bytes, qint64& total) {
         QString problem;
@@ -544,6 +636,16 @@ void CardFilesWindow::exportSelected(const QString& hostFolder) {
         waiting = true;
         updateButtons();
         source.exportTo(names, hostFolder);
+        return;
+    }
+    if (remote()) {
+        QStringList paths;
+        for (auto* item : list->selectedItems())
+            if (!static_cast<FileItem*>(item)->entry.directory) paths << FatImage::joined(current, static_cast<FileItem*>(item)->entry.name);
+        if (paths.isEmpty() || waiting) return;
+        waiting = true;
+        updateButtons();
+        drive.exportTo(paths, hostFolder);
         return;
     }
     const auto paths = selectedPaths();
@@ -575,6 +677,13 @@ void CardFilesWindow::exportFile(const QString& name, const QString& hostFile) {
 }
 
 void CardFilesWindow::makeFolder(const QString& name) {
+    if (remote()) {
+        if (waiting || name.trimmed().isEmpty()) return;
+        waiting = true;
+        updateButtons();
+        drive.makeFolder(FatImage::joined(current, name.trimmed()));
+        return;
+    }
     const auto at = current;
     job(tr("Copying…"), tr("Couldn't make the folder"), [&](FatImage& fat, const cf::Cancelled&, const cf::Bytes&, qint64&) {
         fat.makeFolder(at, name.trimmed());
@@ -585,6 +694,13 @@ void CardFilesWindow::makeFolder(const QString& name) {
 void CardFilesWindow::renameSelected(const QString& name) {
     const auto paths = selectedPaths();
     if (paths.size() != 1) return;
+    if (remote()) {
+        if (waiting || name.trimmed().isEmpty()) return;
+        waiting = true;
+        updateButtons();
+        drive.rename(paths.first(), name.trimmed());
+        return;
+    }
     job(tr("Renaming…"), tr("Couldn't rename"), [&](FatImage& fat, const cf::Cancelled&, const cf::Bytes&, qint64&) {
         cf::rename(fat, paths.first(), name);
         return QString();
@@ -601,7 +717,7 @@ void CardFilesWindow::deleteSelected(bool ask) {
         QMessageBox box(QMessageBox::Question, tr("Delete"),
                         names.size() == 1 ? tr("Delete %1?").arg(names.first()) : tr("Delete %1 items?").arg(names.size()),
                         QMessageBox::Cancel, this);
-        if (folders) box.setInformativeText(tr("Folders go with everything in them."));
+        if (folders) box.setInformativeText(remote() ? tr("Only empty folders can be deleted.") : tr("Folders go with everything in them."));
         auto* yes = box.addButton(tr("Delete"), QMessageBox::DestructiveRole);
         box.setDefaultButton(QMessageBox::Cancel);
         box.exec();
@@ -614,6 +730,13 @@ void CardFilesWindow::deleteSelected(bool ask) {
         waiting = true;
         updateButtons();
         source.remove(databases);
+        return;
+    }
+    if (remote()) {
+        if (waiting) return;
+        waiting = true;
+        updateButtons();
+        drive.remove(selectedPaths());
         return;
     }
     const auto paths = selectedPaths();
@@ -680,11 +803,12 @@ QStringList CardFilesWindow::dragOut() {
 }
 
 void CardFilesWindow::dragEnterEvent(QDragEnterEvent* event) {
-    if (event->source() != list && ((writable && card) || (internal() && !waiting)) && event->mimeData()->hasUrls()) event->acceptProposedAction();
+    if (event->source() != list && ((writable && card) || ((internal() || remote()) && !waiting)) && event->mimeData()->hasUrls())
+        event->acceptProposedAction();
     else event->ignore();
 }
 void CardFilesWindow::dropEvent(QDropEvent* event) {
-    if (event->source() == list || !((writable && card) || internal())) return event->ignore();
+    if (event->source() == list || !((writable && card) || internal() || remote())) return event->ignore();
     QStringList paths;
     for (const auto& url : event->mimeData()->urls())
         if (url.isLocalFile()) paths << url.toLocalFile();
