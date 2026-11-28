@@ -172,6 +172,13 @@ struct Options {
 };
 
 namespace {
+// The art for a Revo: the Revo Plus shows the Mako's legends while EPOC runs with the US locale.
+RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
+    if (device == deviceTypePsionRevo618c) return RevoVariant::psion618c;
+    if (device != deviceTypePsionRevoPlus) return RevoVariant::revo;
+    return soc.Locale() == 2 ? RevoVariant::mako : RevoVariant::revoPlus;
+}
+
 
     // The session has a Memory Stick Pro, opened into the SD card store by applySession.
     bool msProCard = false;
@@ -1309,11 +1316,7 @@ namespace {
             ? deviceControlView(display.keyboard, display.jog) : DeviceControlView{};
         if (spitz) controlView.zaurus = spitzSwivelled ? ZaurusStyle::view : ZaurusStyle::clamshell;
         if (revo) {
-            const auto* socRevo = static_cast<SocRevo*>(soc);
-            controlView.revo = deviceType == deviceTypePsionRevo618c ? RevoVariant::psion618c
-                               : deviceType != deviceTypePsionRevoPlus ? RevoVariant::revo
-                               : socRevo->Locale() == 2                 ? RevoVariant::mako
-                                                                        : RevoVariant::revoPlus;
+            controlView.revo = revoVariant(deviceType, *static_cast<SocRevo*>(soc));
             controlView.keyboard = display.keyboard;
         }
         controlView.gamepad = display.gamepad;
@@ -1807,6 +1810,10 @@ namespace {
 #endif
                 }
             }
+            if (draw.revo && controlView.revo != *draw.revo) {
+                controlView.revo = *draw.revo;
+                rebuild = !newRenderer(shownRotation);
+            }
             if (!taken && !redraw && !redrawAll) return;
             if (!taken) {
                 draw.buttons = shownButtons;
@@ -1860,6 +1867,7 @@ namespace {
             // Hands the frame to the SDL thread; it uploads and presents it.
             ZaurusSwivel swivel(spitzSwivelled, displayConfiguration.width, displayConfiguration.height);
             const uint32_t* lastSpitzFrame = nullptr;
+            optional<RevoVariant> revoShown = controlView.revo;
             auto handOff = [&](bool headless) {
                 if (headless) return;
                 const uint64_t handoffStart = zodiacSpeed ? timestampUsec() : 0;
@@ -1867,6 +1875,10 @@ namespace {
                 uint32_t firstDirtyLine = 0, lastDirtyLine = 0;
                 const uint32_t* frame = soc->GetPendingFrame(firstDirtyLine, lastDirtyLine);
                 optional<ZaurusViewState> zaurus;
+                // A reset that takes a new locale changes the Revo Plus's legends.
+                optional<RevoVariant> revoArt;
+                if (revo && revoVariant(deviceType, *static_cast<SocRevo*>(soc)) != revoShown)
+                    revoArt = revoVariant(deviceType, *static_cast<SocRevo*>(soc));
                 if (spitz) {
                     if (frame) lastSpitzFrame = frame;
                     const bool wasHolding = swivel.HoldFrame();
@@ -1890,9 +1902,10 @@ namespace {
                     static_cast<SocPXA*>(soc)->GetSpitzPower(power);
                     stick.lamp = uint8_t(power.chargeLed) | (uint8_t(power.diskLed) << 1);
                 }
-                const bool redrawRequested = sdlEventHandler.RedrawRequested() || zaurus.has_value();
+                const bool redrawRequested = sdlEventHandler.RedrawRequested() || zaurus.has_value() || revoArt.has_value();
                 if (gate.Pass(frame != nullptr, redrawRequested, buttons, lcdEnabled, stick)) {
-                    link.Publish(frame, firstDirtyLine, lastDirtyLine, lcdEnabled, buttons, redrawRequested, stick, zaurus);
+                    link.Publish(frame, firstDirtyLine, lastDirtyLine, lcdEnabled, buttons, redrawRequested, stick, zaurus, revoArt);
+                    if (revoArt) revoShown = revoArt;
                     if (frame) inputTrace::published();
                     if (frame && frameTrace)
                         fprintf(frameTrace, "%llu %llu %llu\n", (unsigned long long)timestampUsec(),

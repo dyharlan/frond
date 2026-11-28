@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 # The desktop app doesn't list the Revo yet; its runner takes the control socket for tests.
@@ -113,6 +114,32 @@ def check_psion_jobs(c, root):
     c.ok('serial-mode', 'off', code='serial')
 
 
+def check_model(rom, engine, root):
+    """A Revo Plus switched to the Mako on a saved session keeps the UK locale, and the art with it, until
+    the guest's next reset."""
+    session = root / 'plus.frond'
+    args = ['--device', 'psion-revo-plus', '--engine', engine, '--speed', 'uncapped']
+    c = core_control.Client(CORE, [rom, *args, '--psion-model', 'revo-plus'], root, 'plus')
+    time.sleep(5)
+    c.ok('save', session, code='saved')
+    c.quit()
+    # A lone .frond saves into a folder of its own name.
+    session = next(root.glob('plus/*.frond'), session)
+    c = core_control.Client(CORE, [session, '--engine', engine, '--speed', 'uncapped', '--psion-model', 'mako'],
+                            root, 'mako')
+    try:
+        log = root / 'mako.log'
+        time.sleep(2)
+        assert 'locale 2 at the next reset' in log.read_text(errors='replace'), 'Mako taken at once'
+        assert 'locale 2 from this reset' not in log.read_text(errors='replace')
+        c.ok('reset')
+        time.sleep(1)
+        assert 'locale 2 from this reset' in log.read_text(errors='replace'), 'Mako not taken at the reset'
+        c.quit()
+    finally:
+        c.close()
+
+
 def main():
     rom = os.environ.get('REVO_ROM')
     if not rom or not Path(rom).is_file():
@@ -127,9 +154,11 @@ def main():
             check_serial_restore(c)
             check_psion_jobs(c, root)
             c.quit()
+            check_model(rom, engine, root)
         except AssertionError as error:
             print(f'revo-control: FAIL, {error}')
-            print((root / 'revo.log').read_text(errors='replace')[-2000:])
+            for log in sorted(root.glob('*.log')):
+                print(log.name, log.read_text(errors='replace')[-2000:])
             return 1
     print('revo-control: ok')
     return 0

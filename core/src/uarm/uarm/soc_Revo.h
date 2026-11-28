@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,8 +29,9 @@ class SocRevo : public SoC {
     static SocRevo* Create(const uint8_t* rom, size_t size, DeviceType5 device, uint32_t rtcStart, bool fast,
                            std::string& error);
     bool FastEngine() const { return machine->fastEngine(); }
-    // The EEPROM's locale: 0 UK, 2 US (a Revo Plus with US is the Diamond Mako). EPOC reads it as it boots,
-    // so a change shows after the next reset.
+    // The locale EPOC booted with, from the EEPROM: 0 UK, 2 US (a Revo Plus with US is the Diamond Mako).
+    // EPOC reads it only as it boots, so SetLocale on a machine that has run or loaded a state keeps the new
+    // one until the next Reset or HardReset, and Locale stays the running one until then.
     uint8_t Locale() const;
     void SetLocale(uint8_t locale);
 
@@ -110,6 +112,11 @@ class SocRevo : public SoC {
     DeviceType5 device{deviceTypePsionRevo};
     std::unique_ptr<WindermereMachine> machine;
     bool halted{false}, hostTimeLimit{true};
+    // Run or a state load has started EPOC; a locale set after that waits in resetLocale.
+    bool booted{false};
+    std::optional<uint8_t> resetLocale;
+    // A reset puts resetLocale in the EEPROM before EPOC boots again.
+    void TakeResetLocale();
     // Guest time the pen and each key last went down: an up waits until it has been down minHoldNs, so a
     // quick host click still reaches EKeyb's scan and Exyin's readings.
     static constexpr uint64_t minHoldNs = 80000000;

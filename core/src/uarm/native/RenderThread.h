@@ -86,6 +86,7 @@ struct RenderDrawState {
     DeviceKeyMask buttons{0};
     DeviceStick stick{};
     std::optional<ZaurusViewState> zaurus;
+    std::optional<RevoVariant> revo;  // the Revo's art changed
     bool redraw{false};  // the guest asked for a redraw, e.g. after an expose or a new layout
 };
 
@@ -209,7 +210,8 @@ class RenderLink {
 
     // Guest thread: one draw. frame is the SoC's whole LCD frame or null.
     void Publish(const uint32_t* frame, uint32_t firstDirtyLine, uint32_t lastDirtyLine, bool lcdEnabled,
-                 DeviceKeyMask buttons, bool redraw, DeviceStick stick = {}, std::optional<ZaurusViewState> zaurus = {}) {
+                 DeviceKeyMask buttons, bool redraw, DeviceStick stick = {}, std::optional<ZaurusViewState> zaurus = {},
+                 std::optional<RevoVariant> revo = {}) {
         if (frame) {
             lastDirtyLine = std::min<uint32_t>(lastDirtyLine, height - 1);
             // The back buffer last held the frame from a few draws ago: bring the rows
@@ -244,6 +246,7 @@ class RenderLink {
             pending.buttons = buttons;
             pending.stick = stick;
             if (zaurus) pending.zaurus = zaurus;
+            if (revo) pending.revo = revo;
             pending.redraw = pending.redraw || redraw;
             pendingDraw = true;
             woken = true;
@@ -260,6 +263,7 @@ class RenderLink {
         out.pixels = nullptr;
         pending.redraw = false;
         pending.zaurus.reset();
+        pending.revo.reset();
         if (pendingFrame) {
             std::swap(front, middle);
             out.pixels = buffers[front].data();

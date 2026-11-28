@@ -47,9 +47,22 @@ SocRevo* SocRevo::Create(const uint8_t* data, size_t size, DeviceType5 device, u
     return soc.release();
 }
 
+void SocRevo::TakeResetLocale() {
+    if (!resetLocale) return;
+    booted = false;
+    if (*resetLocale != Locale()) std::cerr << "Psion Revo: locale " << int(*resetLocale) << " from this reset" << std::endl;
+    SetLocale(*resetLocale);
+    resetLocale.reset();
+}
+
 uint8_t SocRevo::Locale() const { return revoEeprom::locale(machine->eeprom.contents()); }
 
 void SocRevo::SetLocale(uint8_t locale) {
+    if (booted) {
+        if (locale != Locale()) std::cerr << "Psion Revo: locale " << int(locale) << " at the next reset" << std::endl;
+        resetLocale = locale;
+        return;
+    }
     RevoEepromContents c = machine->eeprom.contents();
     revoEeprom::setLocale(c, locale);
     machine->eeprom.load(c);
@@ -127,12 +140,14 @@ std::string SocRevo::PcmCaptureSummary() const {
 
 void SocRevo::Reset() {
     SoC::Reset();
+    TakeResetLocale();
     machine->softReset();
     StateChanged();
 }
 
 void SocRevo::HardReset() {
     SoC::Reset();
+    TakeResetLocale();
     // The RTC runs on through it, as its own battery would keep it.
     machine->hardReset(machine->soc.rtc.seconds);
     StateChanged();
@@ -155,6 +170,7 @@ bool SocRevo::Load(size_t savestateSize, void* savestateData) {
         std::cerr << "Psion Revo: saved state refused: " << why << std::endl;
         return false;
     }
+    booted = true;
     // The gauge's counts take the change from the saved charge to the setting's.
     machine->setPower(revoPower::inputs(battery));
     StateChanged();
@@ -233,6 +249,7 @@ uint64_t SocRevo::Run(uint64_t maxCycles, uint64_t cyclesPerSecond) {
         penEventQueue->Clear();
         return maxCycles;
     }
+    booted = true;
     const uint64_t before = machine->nanoseconds();
     const uint64_t wanted = std::max<uint64_t>(1, uint64_t(__uint128_t(maxCycles) * 1000000000 / cyclesPerSecond));
     // Original and Faster run the CPU at PWRCNT's clock times the multiplier. Uncapped (and --mips) give it
