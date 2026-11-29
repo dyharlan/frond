@@ -89,11 +89,14 @@ Dan
 | Psion Revo | EPOC R5 | 480×160 grey | | yes | yes | | IR phone or modem | PLP link |
 | Psion Revo Plus, Diamond Mako | EPOC R5 | 480×160 grey | | yes | yes | | IR phone or modem | PLP link |
 | Psion Revo 618c | EPOC R5, Chinese | 480×160 grey | | yes | yes | | IR phone or modem | PLP link |
+| **Linux, ARM** | | | | | | | | |
+| Sharp Zaurus SL-C3000 | Sharp Qtopia (Linux) | 640×480 colour | CF and SD | yes | yes | | CF network card, IR phone | USB |
 
 - The ARM devices have two engines. Exact runs the device exactly and Fast is a JIT that runs quicker on a slow computer or phone. Pick one in each machine's [Settings](doc/using-frond.md#settings).
 - The 68k devices, from the Palm III to the m520, the Danas and the CLIÉ T415, run in their own runner, `frond-68k`, with the Exact engine only. Their networking is PPP over serial or the dial-up modem, see [68k Palm serial and PPP](doc/using-frond.md#68k-palm-serial-and-ppp).
 - The iPAQ rx1950 runs Windows Mobile 5. It installs CABs from its SD card and syncs over [ActiveSync](doc/using-frond.md#activesync).
 - The Psion Revos run EPOC R5. They install `.sis` files, back up and restore their C: drive and sync Contacts and Agenda over the PLP link, see [Psion Revo](doc/using-frond.md#psion-revo).
+- The Zaurus SL-C3000 runs Sharp's Qtopia on Linux. It needs its NAND backup and an internal CF disk, which Frond can build from Sharp's HDD1 archive, see [Sharp Zaurus SL-C3000](doc/using-frond.md#sharp-zaurus-sl-c3000).
 
 What each device has, and what isn't done yet, is in [Availability and limits](doc/using-frond.md#availability-and-limits) and its [Device notes](doc/using-frond.md#device-notes).
 
@@ -145,6 +148,7 @@ These builds are made as is and I haven't tried them. Get them from [Releases](h
 | HP iPAQ rx1950 | `CEBL.nbf` from HP's WM5 ROM 1.01.00 ENG (264,794 bytes) | OS image: `CEOS.nbf` from the same ROM (67,095,130 bytes), or another OS `.nbf` |
 | Psion Revo and Revo Plus | one 8 MiB EPOC ROM file | none |
 | Psion Revo 618c | one 16 MiB EPOC ROM file | none |
+| Sharp Zaurus SL-C3000 | optional CS0 boot PROM dump | `SYSTC300.DBK` backup or raw NAND dump with spare bytes, plus a CF image or Sharp's HDD1 archive |
 
 Frond works out the device from the NOR and never changes your files. Which ROM each 68k device and the Zodiac take is in [Firmware and machines](doc/using-frond.md#firmware-and-machines).
 
