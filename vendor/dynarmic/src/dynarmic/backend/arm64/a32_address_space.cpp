@@ -196,6 +196,7 @@ static void* EmitExclusiveWriteCallTrampoline(oaknut::CodeGenerator& code, const
 A32AddressSpace::A32AddressSpace(const A32::UserConfig& conf)
         : AddressSpace(conf.code_cache_size, conf.fastmem_pointer.has_value())
         , conf(conf) {
+    block_entries = decltype(block_entries)(0, IR::BlockKeyHash{conf.frond_mixed_block_keys});
     EmitPrelude();
     code_space_remaining.store(GetRemainingSize(), std::memory_order_relaxed);
 }

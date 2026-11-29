@@ -84,6 +84,7 @@ FP::FPCR A32EmitContext::FPCR(bool fpcr_controlled) const {
 
 A32EmitX64::A32EmitX64(BlockOfCode& code, A32::UserConfig conf, A32::Jit* jit_interface)
         : EmitX64(code), conf(std::move(conf)), jit_interface(jit_interface) {
+    block_descriptors = decltype(block_descriptors)(0, IR::BlockKeyHash{this->conf.frond_mixed_block_keys});
     const char* purge = std::getenv("FROND_PURGE_PATCHES");
     if (purge && std::strcmp(purge, "1") == 0) {
         EnablePatchRetirement();

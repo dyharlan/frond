@@ -2879,6 +2879,7 @@ static Level *jitPrvMakeLevel(FrondJit *j, bool privileged) {
     conf.check_halt_on_link = true;
     conf.check_halt_on_memory_access = true;
     conf.max_unchecked_instructions = j->maxUnchecked;
+    conf.frond_mixed_block_keys = e.arm920 && cpuArm920JitMixedBlockKeys(j->cpu);
     if (e.arm920 && !e.lineBound) {
         if (!j->fillWatch) {
             j->fillWatch = std::make_unique<uint8_t[]>(size_t(1) << 20);
