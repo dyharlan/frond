@@ -262,6 +262,10 @@ class MainWindow : public QMainWindow {
     int baseWidth{0};  // the window's width with no panel open, while the Palm is embedded
     bool contrastPending{false};
     QCheckBox *smoothToggle{nullptr}, *mipsToggle{nullptr}, *keyboardShow{nullptr};
+    // Saved to the machine and used at the next start: Revo Plus model, Rumble or Vibrate, Low-latency audio.
+    QLabel* psionModelLabel{nullptr};
+    QComboBox* psionModelBox{nullptr};
+    QCheckBox *rumbleToggle{nullptr}, *fastAudioToggle{nullptr};
     QSlider* sizeSlider{nullptr};
     QComboBox *jogBox{nullptr}, *jogLandscapeBox{nullptr}, *speedBox{nullptr};
     QLabel *sizeLabel{nullptr}, *jogLabel{nullptr}, *jogLandscapeLabel{nullptr}, *speedLabel{nullptr};
@@ -455,6 +459,8 @@ class MainWindow : public QMainWindow {
     QString networkTip, keyboardTip, serialTip, usbTip, irdaTip;
     QWidget* home;
     bool startupHandled{false}, busy{false}, stopping{false}, closeAfterStop{false}, allowClose{false};
+    // False when the running firmware ignores the Power button (the de-NVFS E2).
+    bool powerSupported{true}, rumbleCue{false};
     // Cards: the final save before quit succeeded, so a linked card can go back to the drawer.
     bool finalSaved{false};
     // A linked card held by another machine while this one runs with an empty slot.

@@ -225,6 +225,15 @@ class RunningRulesTest : public QObject {
         State s; s.ready = true; s.beamOff = true;
         QVERIFY(!t.guestServices && t.hardReset && hardResetEnabled(true, t) && row(t, s, Id::HardReset).enabled);
     }
+    // The de-NVFS E2's core drops the Power key, so its bar has no Power button; the other E2 firmware keeps it.
+    void denvfsHasNoPower() {
+        const auto e2 = named("palm-e2");
+        State s; s.ready = true;
+        QVERIFY(traitsFor(e2).powerKey && buttons(traitsFor(e2), s).power);
+        const auto t = traitsFor(e2, false);
+        QVERIFY(!t.powerKey && !buttons(t, s).power && !buttons(t, s).powerEnabled);
+        QVERIFY(!traitsFor(named("palm-tx"), false).powerKey);
+    }
     // The panel's Hard reset button goes off with the other running controls, on every device.
     void hardResetButtonFollowsTheControls() {
         for (auto* id : devices()) {

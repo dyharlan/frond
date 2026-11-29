@@ -822,6 +822,38 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     speedBox->setObjectName("runningSpeed");
     fillSpeedBox(speedBox, false, "original");
     displayGrid->addWidget(speedBox, 13, 1, 1, 2);
+    psionModelLabel = label(tr("Model"), 17, displayGrid);
+    psionModelBox = new QComboBox(root);
+    psionModelBox->setObjectName("runningPsionModel");
+    psionModelBox->addItem(tr("Revo Plus"), QStringLiteral("revo-plus"));
+    psionModelBox->addItem(tr("Diamond Mako"), QStringLiteral("mako"));
+    psionModelBox->setToolTip(tr("Applies at next start"));
+    displayGrid->addWidget(psionModelBox, 17, 1, 1, 2);
+    rumbleToggle = new QCheckBox(tr("Rumble"), root);
+    rumbleToggle->setObjectName("runningRumble");
+    displayGrid->addWidget(rumbleToggle, 18, 0, 1, 3);
+    fastAudioToggle = new QCheckBox(tr("Low-latency audio"), root);
+    fastAudioToggle->setObjectName("runningFastAudio");
+    fastAudioToggle->setToolTip(tr("Applies at next start"));
+    displayGrid->addWidget(fastAudioToggle, 19, 0, 1, 3);
+    for (auto* w : std::initializer_list<QWidget*>{psionModelBox, rumbleToggle, fastAudioToggle}) runningButtons << w;
+    // These only change the machine's settings; the core reads them when it starts.
+    auto savedSetting = [this](auto change) {
+        auto prefs = runningPreferences;
+        change(prefs);
+        if (const auto error = frondSessions::writePreferences(sessionPath, prefs); !error.isEmpty()) { liveDisplay({}); return failure(error); }
+        runningPreferences = prefs;
+    };
+    connect(psionModelBox, qOverload<int>(&QComboBox::activated), this, [this, savedSetting] {
+        savedSetting([this](auto& prefs) { prefs.mako = psionModelBox->currentData() == "mako"; });
+    });
+    connect(rumbleToggle, &QCheckBox::clicked, this, [this, savedSetting](bool on) {
+        savedSetting([on](auto& prefs) { prefs.rumble = on; });
+        palmHolder->setRumble(on && rumbleCue);
+    });
+    connect(fastAudioToggle, &QCheckBox::clicked, this, [this, savedSetting](bool on) {
+        savedSetting([on](auto& prefs) { prefs.fastAudio = on; });
+    });
     batteryLabel = label(tr("Battery"), 10, displayGrid);
     batteryBox = new QComboBox(root);
     batteryBox->setObjectName("runningBattery");
@@ -1149,7 +1181,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     connect(&client, &DesktopClient::usbState, this, [this](const QString& state) { showUsb(state); });
     connect(&client, &DesktopClient::syncState, this, &MainWindow::showSyncStatus);
     connect(&client, &DesktopClient::bluetoothState, this, &MainWindow::showBluetooth);
-    connect(&client, &DesktopClient::rumbleState, this, [this](bool on) { palmHolder->setRumble(on); });
+    connect(&client, &DesktopClient::rumbleState, this, [this](bool on) { rumbleCue = on; palmHolder->setRumble(on && runningPreferences.rumble); });
     connect(&client,&DesktopClient::infraredState,this,[this](const QString& state){showIrda(state);});
     // A Bluetooth switch waiting for the core to be free goes once the current request is done.
     connect(&client, &DesktopClient::result, this, [this] { QTimer::singleShot(0, this, [this] {
@@ -1961,6 +1993,7 @@ void MainWindow::refresh() {
         const QSignalBlocker blocked(serial);
         const auto mode = serial->currentData();
         frondLink::setModemChoice(serial, caps.modem);
+        frondLink::setPppChoice(serial, m68k && caps.serial);
         frondLink::setKeyboardChoice(serial, m68k && caps.serial, frondFirmware::serialKeyboard(currentDevice()));
         if (const int at = serial->findData(mode); at >= 0) serial->setCurrentIndex(at);
     }
@@ -1978,6 +2011,11 @@ void MainWindow::refresh() {
     shown(!m68k, {mipsToggle});
     shown(embedded, {sizeLabel, sizeSlider});
     shown(currentDevice() == frondFirmware::deviceFromId("sony-clie-tg50"), {keyboardShow});
+    shown(currentDevice() == frondFirmware::deviceFromId("psion-revo-plus"), {psionModelLabel, psionModelBox});
+    shown(caps.vibrate, {rumbleToggle});
+    rumbleToggle->setText(frondFirmware::profile(currentDevice()).board == DeviceBoard5::imx1Zodiac ? tr("Rumble") : tr("Vibrate"));
+    shown(!listsPresentOnly || frondAudio::lowLatencyAvailable(currentDevice()), {fastAudioToggle});
+    fastAudioToggle->setEnabled(enabled && frondAudio::lowLatencyAvailable(currentDevice()));
     const auto& jogFrontend = frondFirmware::profile(currentDevice()).frontend;
     shown(frondSessions::jogControlsShown(jogFrontend), {jogLabel, jogBox});
     shown(frondSessions::jogLandscapeShown(jogFrontend), {jogLandscapeLabel, jogLandscapeBox});
@@ -2064,7 +2102,7 @@ void MainWindow::refresh() {
     storageHeading->setText(second ? tr("Card 1") : memoryStick ? tr("Memory Stick") : tr("SD card"));
     panels->setTitle(1, tr("Storage"));
     internalButton->setEnabled(enabled && !internalFiles);
-    auto traits = runningRules::traitsFor(currentDevice());
+    auto traits = runningRules::traitsFor(currentDevice(), powerSupported);
     traits.syncManager = protocol != frondDesktopSync::Protocol::none;
     const bool guest = traits.guestServices;
     const bool sisInstall = frondFirmware::isPsion(currentDevice());
@@ -2440,6 +2478,12 @@ void MainWindow::liveDisplay(const QString& what) {
         mipsToggle->setChecked(runningPreferences.showMips);
         updateMips();
         keyboardShow->setChecked(runningPreferences.showKeyboard);
+        {
+            const QSignalBlocker g(psionModelBox), h(rumbleToggle), i(fastAudioToggle);
+            psionModelBox->setCurrentIndex(runningPreferences.mako ? 1 : 0);
+            rumbleToggle->setChecked(runningPreferences.rumble);
+            fastAudioToggle->setChecked(runningPreferences.fastAudio && frondAudio::lowLatencyAvailable(currentDevice()));
+        }
         jogBox->setCurrentIndex(std::max(0, jogBox->findData(int(runningPreferences.jogControls))));
         jogLandscapeBox->setCurrentIndex(std::max(0, jogLandscapeBox->findData(int(runningPreferences.jogLandscape))));
         speedBox->setCurrentIndex(std::max(0, speedBox->findData(frondSessions::speedForCore(
@@ -3366,6 +3410,7 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
                                             deviceProfileHasPalmBoardInputs5(int(runningDevice))))
         arguments << "--headphones-in";
     const auto sourceSession = !arguments.isEmpty() && !arguments.first().startsWith("--") ? arguments.first() : QString();
+    powerSupported = frondAudio::powerButtonSupported(startDevice, sourceSession, frondFirmware::storedNor(firmwareRoot(), startDevice));
     if (!m68k && runningPreferences.fastAudio) {
         const auto option = frondAudio::lowLatencyOption(startDevice, sourceSession,
             frondFirmware::storedNor(firmwareRoot(), startDevice));
@@ -3854,6 +3899,7 @@ void MainWindow::showSerial(const QString& state) {
         serialState->setText(phase == "ready" ? tr("Keyboard: ready") : phase == "pulsing" ? tr("Keyboard: waking the driver")
                              : phase == "asleep" ? tr("Keyboard: no driver answered") : tr("Keyboard: low power"));
     }
+    else if (parts[0] == "ppp") serialState->setText(parts.size() > 1 ? tr("Direct PPP: %1").arg(state.mid(4)) : tr("Direct PPP"));
     else if (parts[0] == "modem" && parts.size() > 1) {
         // "modem STATE [SPEED]; hotsync pty /dev/pts/N connected|waiting" with a HotSync link.
         const auto modem = state.section("; ", 0, 0).split(' ');
@@ -3871,6 +3917,7 @@ void MainWindow::loadSerialSettings() {
     const auto& value = runningPreferences.serial;
     const QSignalBlocker blocked(serial);
     frondLink::setModemChoice(serial, frondFirmware::capabilities(runningDevice).modem);
+    frondLink::setPppChoice(serial, frondFirmware::runs68k(runningDevice) && frondFirmware::capabilities(runningDevice).serial);
     frondLink::setKeyboardChoice(serial, frondFirmware::runs68k(runningDevice) && frondFirmware::capabilities(runningDevice).serial,
                                  frondFirmware::serialKeyboard(runningDevice));
     frondLink::addConnectionChoices(serial, value);

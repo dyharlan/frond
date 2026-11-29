@@ -112,6 +112,14 @@ inline void setModemChoice(QComboBox* combo, bool present) {
     if (!present && at >= 0) combo->removeItem(at);
     if (present && at < 0) combo->insertItem(std::max(0, combo->findData("tcp")) + 1, QCoreApplication::translate("frondLink", "Modem"), "modem");
 }
+// Shows Direct PPP (data "ppp") after Modem on a serial picker, for the 68k Palms.
+inline void setPppChoice(QComboBox* combo, bool present) {
+    const int at = combo->findData("ppp");
+    if (!present && at >= 0) combo->removeItem(at);
+    if (present && at < 0)
+        combo->insertItem(std::max(combo->findData("modem"), std::max(0, combo->findData("tcp"))) + 1,
+                          QCoreApplication::translate("frondLink", "Direct PPP"), "ppp");
+}
 // Shows Palm Portable Keyboard (data "keyboard") after Modem on a serial picker when shown, greyed
 // unless the device's port takes the keyboard.
 inline void setKeyboardChoice(QComboBox* combo, bool shown, bool enabled) {
@@ -119,7 +127,7 @@ inline void setKeyboardChoice(QComboBox* combo, bool shown, bool enabled) {
     if (!shown && at >= 0) combo->removeItem(at);
     if (!shown) return;
     if (at < 0) {
-        at = std::max(combo->findData("modem"), std::max(0, combo->findData("tcp"))) + 1;
+        at = std::max({combo->findData("ppp"), combo->findData("modem"), std::max(0, combo->findData("tcp"))}) + 1;
         combo->insertItem(at, QCoreApplication::translate("frondLink", "Palm Portable Keyboard"), "keyboard");
     }
     if (auto* model = qobject_cast<QStandardItemModel*>(combo->model()))

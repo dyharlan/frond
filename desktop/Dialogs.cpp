@@ -634,6 +634,7 @@ MachineSettings::MachineSettings(const frondSessions::Preferences& prefs, bool a
     infrared->setCurrentIndex(std::max(0, infrared->findData(prefs.infrared.startsWith("tcp:") ? QString("tcp") : prefs.infrared)));
     if (prefs.infrared == "phone") { frondLink::setPhoneChoice(infrared, true); infrared->setCurrentIndex(infrared->findData("phone")); }
     if (prefs.serial == "modem") { frondLink::setModemChoice(serial, true); serial->setCurrentIndex(serial->findData("modem")); }
+    if (prefs.serial == "ppp") { frondLink::setPppChoice(serial, true); serial->setCurrentIndex(serial->findData("ppp")); }
     if (prefs.serial == "keyboard") { frondLink::setKeyboardChoice(serial, true, true); serial->setCurrentIndex(serial->findData("keyboard")); }
     bluetoothLabel = new QLabel(tr("Bluetooth"), peripherals);
     bluetooth = new QComboBox(peripherals);
@@ -819,7 +820,7 @@ void MachineSettings::offerSync(bool serialSync, bool infraredSync) {
         }
         if (saved == "sync") combo->setCurrentIndex(at);
     };
-    offer(serial, serialSync, originalPreferences.serial, {"tcp", "modem", "keyboard"});
+    offer(serial, serialSync, originalPreferences.serial, {"tcp", "modem", "ppp", "keyboard"});
     offer(infrared, infraredSync, originalPreferences.infrared, {"tcp", "printer", "phone"});
 }
 void MachineSettings::showPeripherals(bool shown) {
@@ -853,6 +854,7 @@ void MachineSettings::setDevice(Device device) {
         const QSignalBlocker blocked(serial);
         const auto mode = serial->currentData();
         frondLink::setModemChoice(serial, known && frondFirmware::capabilities(device).modem);
+        frondLink::setPppChoice(serial, hasSerial && frondFirmware::runs68k(device));
         frondLink::setKeyboardChoice(serial, known && frondFirmware::runs68k(device) && frondFirmware::capabilities(device).serial,
                                      known && frondFirmware::serialKeyboard(device));
         if (const int at = serial->findData(mode); at >= 0) serial->setCurrentIndex(at);

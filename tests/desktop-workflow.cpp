@@ -7794,6 +7794,37 @@ for line in s.makefile('rb'):
         QDir(managedFolder()).removeRecursively();
         QSettings().clear();
     }
+    // Serial lists Direct PPP on a 68k Palm only; the Display panel's Model, Rumble and Low-latency audio rows follow the device.
+    void parityRows() {
+        struct Row { const char* id; const char* name; bool ppp, model, rumble, fastAudio; };
+        for (const auto& row : {Row{"palm-iiix", "Palm IIIx", true, false, false, false},
+                                Row{"palm-tx", "Palm TX", false, false, false, true},
+                                Row{"psion-revo-plus", "Psion Revo Plus", false, true, false, false},
+                                Row{"tapwave-zodiac-2", "Zodiac 2", false, false, true, true}}) {
+            cardsReset();
+            QSettings().clear(); QSettings().setValue("resume", false);
+            QTemporaryDir files;
+            const auto core = fakeInstallCore(files.path());
+            { QFile id(files.filePath("device")); QVERIFY(id.open(QIODevice::WriteOnly)); id.write(row.id); }
+            const auto machine = cardsMachine(row.name, false, row.id);
+            MainWindow window(core, core);
+            window.show();
+            window.openSession(machine + "/" + row.name + ".frond", true);
+            QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("stop")->isEnabled(), 20000);
+            auto* serial = window.findChild<QComboBox*>("serialMode");
+            QVERIFY2((serial->findData("ppp") >= 0) == row.ppp, row.id);
+            if (row.ppp) QVERIFY(serial->findData("ppp") > serial->findData("tcp"));
+            const auto shown = [&](const char* name) { auto* w = window.findChild<QWidget*>(name); return w && !w->isHidden(); };
+            QCOMPARE(shown("runningPsionModel"), row.model);
+            QCOMPARE(shown("runningRumble"), row.rumble);
+            QCOMPARE(shown("runningFastAudio"), row.fastAudio);
+            // The Zodiac has no low-latency path: the row is there, greyed.
+            if (row.fastAudio) QCOMPARE(window.findChild<QWidget*>("runningFastAudio")->isEnabled(), std::string(row.id) == "palm-tx");
+            window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 10000);
+            QDir(managedFolder()).removeRecursively();
+            QSettings().clear();
+        }
+    }
     // Help ends with a FrondBench submenu holding Install on This Device and Save FrondBench.prc…; Install sends the bundled PRC through
     // the normal install path and is greyed out until the device can install.
     void frondBenchActions() {

@@ -35,7 +35,8 @@ struct Traits {
     bool voiceKey{false};
 };
 
-inline Traits traitsFor(frondFirmware::Device device) {
+// powerSupported is false for firmware whose core ignores the Power button (the de-NVFS E2).
+inline Traits traitsFor(frondFirmware::Device device, bool powerSupported = true) {
     const auto& profile = frondFirmware::profile(device);
     const auto caps = frondFirmware::capabilities(device);
     Traits t;
@@ -54,8 +55,8 @@ inline Traits traitsFor(frondFirmware::Device device) {
     t.hardReset = t.guestServices || frondFirmware::ceHardReset(device) || frondFirmware::isPsion(device);
     t.saveCopy = !frondFirmware::isZaurus(device);
     t.cardSlot = profile.frontend.sdSlot || profile.frontend.memoryStick;
-    t.powerKey = frondFirmware::isZaurus(device) ||
-                 QString::fromLatin1(profile.frontend.buttons).split('|').contains(QLatin1String("power"));
+    t.powerKey = powerSupported && (frondFirmware::isZaurus(device) ||
+                 QString::fromLatin1(profile.frontend.buttons).split('|').contains(QLatin1String("power")));
     t.gamepad = profile.frontend.clieGamepad;
     t.controls = !controllerPalmKeys(profile).empty();
     t.voiceKey = frondFirmware::hasVoiceKey(device);

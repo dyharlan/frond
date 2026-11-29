@@ -1,5 +1,6 @@
 #pragma once
 #include "SessionStore.h"
+#include "FirmwareInput.h"
 #include <QCryptographicHash>
 #include <zlib.h>
 
@@ -105,5 +106,23 @@ inline bool lowLatencyAvailable(frondFirmware::Device device) {
 inline QString lowLatencyOption(frondFirmware::Device device, const QString& session, const QString& nor) {
     if (!lowLatencyAvailable(device)) return {};
     return qualified(device, session, nor) ? QStringLiteral("--fast-audio") : QStringLiteral("--low-latency-queue");
+}
+
+// Whether the machine's firmware takes the Power button: the de-NVFS E2 image doesn't, and the core
+// drops the key. A saved machine is told by the NOR it holds, a new one by the NOR file's layout.
+inline bool powerButtonSupported(frondFirmware::Device device, const QString& session, const QString& nor) {
+    bool hasVariant = false;
+    for (const auto& variant : deviceFirmwareVariants5) hasVariant = hasVariant || (int(variant.deviceType) == int(device) && variant.disableSleep);
+    if (!hasVariant) return true;
+    if (!session.isEmpty()) {
+        const auto md5 = sessionNorMd5(session);
+        for (const auto& variant : deviceFirmwareVariants5)
+            if (int(variant.deviceType) == int(device) && variant.disableSleep && md5 == variant.fastAudioNorMd5) return false;
+        return true;
+    }
+    QFile file(nor);
+    if (!file.open(QIODevice::ReadOnly)) return true;
+    const auto info = frondFirmware::inspectNor(file);
+    return !(info.variant && info.variant->disableSleep);
 }
 }
