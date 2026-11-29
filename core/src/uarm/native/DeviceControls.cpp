@@ -1315,7 +1315,7 @@ void paintArcLabel(Canvas& canvas, const char* text, float cx, float cy, float g
 
 void paintSilkscreen(Canvas& canvas, const DeviceSilkscreen& silk) {
     if(silk.style==SilkscreenStyle::t415)return paintT415Silkscreen(canvas,silk);
-    if(silk.style==SilkscreenStyle::pilot)return paintPilotSilkscreen(canvas,silk);
+    if(silk.style==SilkscreenStyle::pilot || silk.style==SilkscreenStyle::pilotEarly)return paintPilotSilkscreen(canvas,silk);
     const float W=silk.width,H=silk.height;
     // E2: dark grey print with light grey discs. Zire 72: a bluer grey with silver discs.
     // m515: light grey-green print with pale discs and one Graffiti box. IIIx: pale speckled
@@ -1700,8 +1700,13 @@ float tg50TextWidth(const char* text, float size) {
 // slanted abc and 123 labels with dots in its lower corners.
 void paintPilotSilkscreen(Canvas& canvas, const DeviceSilkscreen& silk) {
     const float W=silk.width,H=silk.height;
-    const Rgb panelTop{176,186,166},panelBottom{164,174,154},ink{40,44,40},discTop{62,66,64},discBottom{34,37,36},
-              glyph{190,198,180};
+    const bool early=silk.style==SilkscreenStyle::pilotEarly;
+    const Rgb panelTop=early ? Rgb{202,208,202} : Rgb{176,186,166};
+    const Rgb panelBottom=early ? Rgb{185,192,187} : Rgb{164,174,154};
+    const Rgb ink=early ? Rgb{70,74,70} : Rgb{40,44,40};
+    const Rgb discTop=early ? Rgb{92,97,94} : Rgb{62,66,64};
+    const Rgb discBottom=early ? Rgb{66,71,68} : Rgb{34,37,36};
+    const Rgb glyph=early ? Rgb{220,225,217} : Rgb{190,198,180};
     canvas.paint(0,0,W,H,[](float,float) {return 1.f;},[&](float x,float y,Rgb) {
         const float t=std::fabs(x-W*0.5f)/(W*0.5f);
         return (mix(panelTop,panelBottom,y/H)+Rgb{10,10,10}*speckle(x,y))*(1-0.07f*t*t);
@@ -3384,25 +3389,27 @@ void paintZire31Controls(Canvas& canvas, const DeviceControlProfile& profile, in
                                                   Rgb{4,4,6},Rgb{64,66,74},Rgb{26,27,32},Rgb{120,124,136}});
 }
 
-// Pilot Professional: speckled charcoal plastic with a curved seam where the front meets the
-// back, round dark keys in darker collars, two flat scroll bars and the teal power key.
+// Pilot: round keys in dark collars, two scroll bars and a teal power key.
 void paintPilotControls(Canvas& canvas, const DeviceControlProfile& profile, int width, DeviceKeyMask pressed) {
     const float H=profile.height;
     const int ox=(width-profile.width)/2;
+    const bool early=profile.style==DeviceControlStyle::pilotEarly;
+    const bool personal=profile.style==DeviceControlStyle::pilotPersonal;
     auto down=[&](KeyId key) {return (pressed&deviceKeyBit(key))!=0;};
     auto all=[&](float,float) {return 1.f;};
     auto shifted=[&](SDL_Rect r) {r.x+=ox;return r;};
-    const Rgb body{60,62,63};
-    auto seam=[&](float x) {const float t=(x-width*0.5f)/(width*0.5f);return H-5-9*t*t;};
+    const Rgb body=early ? Rgb{58,67,66} : personal ? Rgb{66,64,68} : Rgb{60,62,63};
+    const float lip=early ? 16.f : 5.f, curve=early ? 14.f : 9.f;
+    auto seam=[&](float x) {const float t=(x-width*0.5f)/(width*0.5f);return H-lip-curve*t*t;};
     canvas.paint(0,0,width,H,all,[&](float x,float y,Rgb) {
         Rgb c=mix(body*1.08f,body*0.8f,std::pow(y/H,1.2f))+Rgb{8,8,8}*speckle(x,y);
         if(y>seam(x))c=c*0.72f;
         const float t=std::fabs(x-width*0.5f)/(width*0.5f);
         return c*(1-0.16f*t*t);
     });
-    canvas.paint(0,H-16,width,H,[&](float x,float y) {return canvas.edge(std::fabs(y-seam(x))-0.6f);},
+    canvas.paint(0,H-lip-curve-2,width,H,[&](float x,float y) {return canvas.edge(std::fabs(y-seam(x))-0.6f);},
                  [](float,float,Rgb) {return Rgb{18,19,19};});
-    canvas.paint(0,H-16,width,H,[&](float x,float y) {return canvas.edge(std::fabs(y-seam(x)+1.4f)-0.5f)*0.5f;},
+    canvas.paint(0,H-lip-curve-2,width,H,[&](float x,float y) {return canvas.edge(std::fabs(y-seam(x)+1.4f)-0.5f)*0.5f;},
                  [](float,float,Rgb) {return Rgb{112,116,114};});
     canvas.paint(0,0,width,3,[&](float,float y) {return canvas.edge(y-1.2f);},[](float,float,Rgb) {return Rgb{18,19,18};});
     canvas.paint(0,0,width,9,[&](float,float y) {return canvas.edge(std::fabs(y-3.6f)-1.2f)*0.5f;},
@@ -3435,7 +3442,7 @@ void paintPilotControls(Canvas& canvas, const DeviceControlProfile& profile, int
         canvas.paint(key.x-2,key.y-2,key.x+key.w+2,key.y+key.h+3,[&](float x,float y) {
             return canvas.edge(std::fabs(deviceRoundedDistance(key,corner,x,y)-0.8f)-0.5f)*clamp01((y-key.y)/key.h-0.2f)*0.7f;
         },[](float,float,Rgb) {return Rgb{106,110,108};});
-        paintSilverKey(canvas,key,corner,down(button.key),button.icon,1.05f,keyLook,true,5);
+        paintSilverKey(canvas,key,corner,down(button.key),button.icon,early ? 0.9f : 1.05f,keyLook,true,early ? 3 : 5);
     }
     if(power)paintTealPower(canvas,profile,power,ox,pressed);
 }
@@ -4971,7 +4978,9 @@ void drawDeviceControls(SDL_Renderer* renderer, const DeviceControlProfile& prof
         case DeviceControlStyle::h4350: paintH4350Controls(canvas,profile,width*u,pressed,view);break;
         case DeviceControlStyle::treo650: paintTreo650Controls(canvas,profile,width*u,pressed,view);break;
         case DeviceControlStyle::zire31: paintZire31Controls(canvas,profile,width*u,pressed);break;
-        case DeviceControlStyle::pilot: paintPilotControls(canvas,profile,width*u,pressed);break;
+        case DeviceControlStyle::pilot:
+        case DeviceControlStyle::pilotPersonal:
+        case DeviceControlStyle::pilotEarly: paintPilotControls(canvas,profile,width*u,pressed);break;
         case DeviceControlStyle::t415: paintT415Controls(canvas,profile,beside ? profile.width : width*u,pressed,false,beside);break;
         case DeviceControlStyle::n710c: paintN710cControls(canvas,profile,beside ? profile.width : width*u,pressed,false,beside);break;
         case DeviceControlStyle::nx70v: paintNx70vControls(canvas,profile,pressed,view,transform);break;

@@ -132,7 +132,7 @@ EmUARTDragonball::~EmUARTDragonball(void) {
  *
  ***********************************************************************/
 
-void EmUARTDragonball::StateChanged(State& newState, Bool sendTxData) {
+void EmUARTDragonball::StateChanged(State& newState, Bool sendTxData, std::optional<bool> gpioRts) {
     EmAssert(fState.UART_TYPE == newState.UART_TYPE);
 
     // (Changing the configuration is the only place where we assume that
@@ -264,16 +264,12 @@ void EmUARTDragonball::StateChanged(State& newState, Bool sendTxData) {
     //		0 = RTS pin is 1.
     //		1 = RTS pin is 0.
 
-    if ((fState.RTS_CONT != newState.RTS_CONT || fState.RTS != newState.RTS) && transport) {
-        if (newState.RTS_CONT) {
-            transport->SetRTS(EmTransportSerial::kRTSAuto);
-        } else {
-            if (newState.RTS) {
-                transport->SetRTS(EmTransportSerial::kRTSOn);
-            } else {
-                transport->SetRTS(EmTransportSerial::kRTSOff);
-            }
-        }
+    if (transport && (newState.UART_TYPE == kUART_Dragonball ||
+                      fState.RTS_CONT != newState.RTS_CONT || fState.RTS != newState.RTS)) {
+        const auto uartRts = newState.RTS_CONT ? EmTransportSerial::kRTSAuto
+                            : newState.RTS    ? EmTransportSerial::kRTSOn
+                                              : EmTransportSerial::kRTSOff;
+        transport->SetRTS(!gpioRts ? uartRts : *gpioRts ? EmTransportSerial::kRTSOn : EmTransportSerial::kRTSOff);
     }
 
     // ========== UART_ENABLE ==========

@@ -1,6 +1,7 @@
 package com.rm.frond
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -218,5 +219,64 @@ class FirmwareDetectTest {
         val noSecond = dana { it.seek(0x8000 + 8); it.write(ByteArray(4)) }
         assertNull(Firmware.inspectRom68k(noSecond).device)
         assertEquals("This ROM isn't one the AlphaSmart Dana can run.", Firmware.check(Device.byId("alphasmart-dana")!!, noSecond, null))
+    }
+
+    @Test fun pilotRomDetectionDistinguishesOsVersionAndNetLibrary() {
+        val pilot = Device.byId("pilot-1000")!!
+        val pilot5000 = Device.byId("pilot-5000")!!
+        val personal = Device.byId("pilot-personal")!!
+        val professional = Device.byId("pilot-professional")!!
+        val rom = tmp.newFile()
+        RandomAccessFile(rom, "rw").use { file ->
+            file.setLength(512L shl 10)
+            file.seek(4)
+            file.writeInt(0x10c00220)
+            file.writeInt(0xfeedbeef.toInt())
+            file.writeShort(1)
+            file.writeShort(0)
+            file.write("PalmCard\u0000".toByteArray(Charsets.US_ASCII))
+            file.seek(0x30)
+            file.write("Palm Computing\u0000".toByteArray(Charsets.US_ASCII))
+            assertEquals(pilot, Firmware.detect(rom))
+            assertNull(Firmware.check(pilot5000, rom, null))
+            file.seek(0x200)
+            file.write("PADHTAL Library\u0000".toByteArray(Charsets.US_ASCII))
+            assertEquals(personal, Firmware.detect(rom))
+            file.seek(0x300)
+            file.write("Net Library\u0000".toByteArray(Charsets.US_ASCII))
+            assertEquals(professional, Firmware.detect(rom))
+            file.seek(0x0e)
+            file.writeShort(1)
+            assertNull(Firmware.detect(rom))
+        }
+    }
+
+    @Test fun pilotUpgradeRomFitsEitherChassis() {
+        val palmPilot = Device.byId("pilot-2mb-upgrade")!!
+        val pilot = Device.byId("pilot-original-2mb-upgrade")!!
+        val palmIII = Device.byId("palm-iii")!!
+        val rom = tmp.newFile()
+        RandomAccessFile(rom, "rw").use { file ->
+            file.setLength(0x128000)
+            file.seek(4)
+            file.writeInt(0x10c08226)
+            file.writeInt(0xfeedbeef.toInt())
+            file.writeShort(2)
+            file.writeShort(0)
+            file.write("PalmCard\u0000".toByteArray(Charsets.US_ASCII))
+            file.seek(0x6c)
+            file.writeInt(0x128000)
+            assertEquals(palmIII, Firmware.detect(rom))
+            assertNotNull(Firmware.check(palmPilot, rom, null))
+            assertNotNull(Firmware.check(pilot, rom, null))
+            file.seek(0x200)
+            file.write("16C650A Serial Driver\u0000".toByteArray(Charsets.US_ASCII))
+            file.seek(0x300)
+            file.write("IrSerial Library\u0000".toByteArray(Charsets.US_ASCII))
+            assertEquals(palmPilot, Firmware.detect(rom))
+            assertNull(Firmware.check(palmPilot, rom, null))
+            assertNull(Firmware.check(pilot, rom, null))
+            assertNotNull(Firmware.check(palmIII, rom, null))
+        }
     }
 }

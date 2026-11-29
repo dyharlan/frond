@@ -495,18 +495,22 @@ On the Palm, on OS 3.5 and later:
 
 On 3.1 set the modem to Direct Connect if it's offered and the phone to `00`.
 
+On the PalmPilot Professional with OS 2.0, choose the **Windows RAS** service in **Prefs → Network** and enter `00` as the phone number. Set Frond's serial port to **Direct PPP**.
+
 Programs that use NetLib, like a web clipping app or a telnet client, then work until you tap Disconnect or the machine sleeps. They also dial by themselves when the service isn't connected yet.
 
 ### Dial-up modem
 
 <img src="images/desktop-iiix-modem-hotsync.png" width="300" alt="The Palm IIIx doing a Modem HotSync, online at 33600">
 
-The 68k Palms have a snap-on modem on their serial port, except the m100 and m105. It's tested on the IIIx. Set Serial port to Modem in Edit settings (Linux, or in the Connections panel while it runs) or Edit settings (Android), then set up a connection in Palm OS the way you would for a real modem. Frond answers as a modem on a 33600 line and puts you on the internet through your computer's or phone's connection, with no root. Any number you dial connects. The line driver has to be on, so the modem only works while a program has the serial port open.
+Set **Serial port** to **Modem** in **Edit settings** or **Connections** on a machine that offers it. Configure the connection in Palm OS as you would for the snap-on modem. The Pilot and PalmPilot modem runs at 14,400 bps. The Palm IIIx modem runs at 33,600 bps. The line driver has to be on, so the modem only works while a program has the serial port open.
 
 1. Palm OS 3.1: the Modem panel's defaults (Standard, 57,600 bps) work. In Prefs, Network set the service's phone number to anything, for example `5551234`.
 2. Palm OS 3.5 and 4.1: open Prefs, Network, pick a service and set its Connection to the built-in Palm Modem US/Canada (the Modem settings it comes with work). Set the phone number to anything.
 3. In Network details set PPP, Query DNS on, IP address automatic. With the Unix template the user name and password can be anything, with Windows RAS leave the script empty.
 4. Tap Connect. The state line under Serial port goes from "Modem: idle" to "Modem: dialling" to "Modem: online at 33600".
+
+On the PalmPilot Professional, choose **Windows RAS** in **Prefs → Network**, give the service a phone number such as `5551234`, and tap **Connect**. A network app can also dial the service when it opens the connection.
 
 Disconnect hangs up. Loading a session saved while online gives NO CARRIER, as if the line dropped, but Palm OS keeps thinking the link is up until you tap Disconnect and Connect in Network. The guest is 10.0.2.15, the router 10.0.2.2 and DNS 10.0.2.3.
 
@@ -650,7 +654,7 @@ Infrared keyboard (Attached) makes your keyboard a Palm Universal Wireless Keybo
 
 ### Palm Portable Keyboard
 
-Serial port set to Palm Portable Keyboard plugs Palm's folding cradle keyboard into the Palm III, IIIx, IIIe, IIIxe and IIIc, on Linux and Android. It needs the Palm Portable Keyboard driver (Keyboard.prc) in the Palm, which Frond doesn't include. Install it and reset. The keyboard pulses the HotSync line when it's plugged in or a key wakes it, and the driver opens the port and takes it, so no HotSync starts. Type in the device window on Linux, or on a hardware or the on-screen keyboard on Android. Left Alt is Fn, right Alt is Alt and the Windows key is Cmd. F5 to F8 are the four application keys, F9 is Done, Page Up and Page Down scroll. F1 to F4 and Escape keep their button and power uses. The state line under Serial port says "Keyboard: ready" while the driver listens and "Keyboard: low power" between keys, as the driver closes the port when idle. "Keyboard: no driver answered" means the driver isn't there or is off.
+Serial port set to Palm Portable Keyboard plugs Palm's folding cradle keyboard into the PalmPilot Personal and Professional, Palm III, IIIx, IIIe, IIIxe and IIIc, on Linux and Android. It needs Palm's Keyboard.prc driver in the Palm. Use version 1.5 on Palm OS 2.0. Install the driver, enable it in the Keyboard app and reset. The keyboard pulses the HotSync line when it's plugged in or a key wakes it, and the driver opens the port and takes it, so no HotSync starts. Type in the device window on Linux, or on a hardware or the on-screen keyboard on Android. Left Alt is Fn, right Alt is Alt and the Windows key is Cmd. F5 to F8 are the four application keys, F9 is Done, Page Up and Page Down scroll. F1 to F4 and Escape keep their button and power uses. The state line under Serial port says "Keyboard: ready" while the driver listens and "Keyboard: low power" between keys, as the driver closes the port when idle. "Keyboard: no driver answered" means the driver isn't there or is off.
 
 ### Bluetooth
 
@@ -690,6 +694,16 @@ What each device has, beyond the Devices table in the [README](../README.md#devi
 | Card | SD | SD | SD | SD | Memory Stick, Pro | SD or MMC on the m125, m130, m500, c500, m505, m515, m520, else none | SD | none |
 
 ### Device notes
+
+Choose **Pilot 1000** for 128 KiB of RAM or **Pilot 5000** for 512 KiB. Both use the same Palm OS 1.0 ROM. The PalmPilot Personal has 512 KiB and the Professional has 1 MiB. Each uses its own Palm OS 2.0 ROM.
+
+All four have serial cradle HotSync, piezo sound and a greyscale screen with contrast. Hold the power button to toggle the backlight on the Personal or Professional. The Professional has the Palm OS Network panel for PPP.
+
+On the Pilot 1000 and 5000, tap the Menu silkscreen button and choose **Edit → Keyboard** to open the onscreen keyboard.
+
+On Linux, set the serial port to PTY and use `PILOTRATE=57600 pilot-xfer -p /dev/pts/N -l`, then press the cradle HotSync button in Connections. For modem HotSync, assign a Sync Manager profile and set the serial port to **Modem**. On the Pilot 1000 and 5000, open **Modem Setup** in **HotSync**, select **Megahertz** and enter 4687962 in the phone number field. On the PalmPilot Personal or Professional, tap **Enter phone #** in **HotSync** and enter 4687962. Tap **Modem Sync** to start the backup.
+
+For the Palm 2 MB Upgrade, choose **Pilot 1000/5000 with 2 MB Upgrade** or **PalmPilot with 2 MB Upgrade** and use the Palm OS 3.0 ROM from the card's updater. Both have 2 MiB of RAM, infrared beaming and writable flash. Flash changes are kept in the session. The original Pilot has no backlight.
 
 The T|X plays videos in Media. On a slower computer use the Fast engine for it. HotSync over its serial port isn't tested.
 

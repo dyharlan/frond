@@ -560,9 +560,12 @@ def iiix_changed(core, frame, before):
     return core.wait_frame(frame, settled, 30)
 
 
-def iiix_calibrate(core, root, frame, first_timeout=30):
-    for number, (x, y) in enumerate(((10, 10), (149, 149), (79, 60))):
-        core.wait_frame(frame, lambda rows: iiix_target(rows, x, y), first_timeout if number == 0 else 30)
+IIIX_CALIBRATION = ((10, 10), (149, 149), (79, 60))
+
+
+def iiix_calibrate(core, root, frame, first_timeout=30, target=iiix_target, points=IIIX_CALIBRATION):
+    for number, (x, y) in enumerate(points):
+        core.wait_frame(frame, lambda rows: target(rows, x, y), first_timeout if number == 0 else 30)
         (root / f'calibrate-{number}.png').write_bytes(frame.read_bytes())
         core.tap(root, x, y)
 
@@ -639,6 +642,61 @@ def iii_setup(core, root):
     time.sleep(3)
     core.tap(root, 13, 178)
     core.wait_frame(root / 'launcher.png', iii_launcher, 60)
+
+
+def pilot_target(rows, x, y):
+    """The OS 2.0 arrows or the dotted cross used by OS 1.0."""
+    if iiix_target(rows, x, y):
+        return True
+    if rows is None or len(rows) != 160:
+        return False
+    return all(iiix_dark(rows, x + d, y) == (d % 2 == 0) and
+               iiix_dark(rows, x, y + d) == (d % 2 == 0) for d in range(-8, 9))
+
+
+def pilot_apps(rows, top):
+    """The framed app grid ends at the battery and clock row on line 141."""
+    if rows is None or len(rows) != 160:
+        return False
+    return (all(iiix_dark(rows, x, y) for y in (top, 141, 158) for x in range(4, 156)) and
+            all(iiix_dark(rows, x, y) for x in (0, 159) for y in range(top + 2, 157)) and
+            # The Welcome splash also has dark edges, but has no light strip below the clock.
+            sum(not iiix_dark(rows, x, 155) for x in range(4, 156)) > 100)
+
+
+def pilot_launcher(rows):
+    """OS 1.0 draws Applications over the current app."""
+    return pilot_apps(rows, 35)
+
+
+def palmpilot_launcher(rows):
+    """OS 2.0 opens a full-screen Applications grid."""
+    return pilot_apps(rows, 1)
+
+
+def pilot_form(rows):
+    """A form's title bar has an end. The Welcome splash is dark across the screen."""
+    return iiix_title(rows) and iii_tab(rows) < 160
+
+
+def pilot_setup(core, root, launcher=pilot_launcher, points=((10, 10), (150, 150), (80, 60))):
+    """Calibrate and open Applications from Preferences."""
+    frame = root / 'boot-frame.png'
+    first_target = lambda rows: pilot_target(rows, 10, 10)
+    preferences = lambda rows: pilot_form(rows) and iii_prefs(rows)
+    rows = core.wait_frame(frame, lambda rows: launcher(rows) or preferences(rows) or first_target(rows), 120)
+    if launcher(rows):
+        return
+    if first_target(rows):
+        iiix_calibrate(core, root, frame, target=pilot_target, points=points)
+        core.wait_frame(frame, preferences, 60)
+    (root / 'preferences.png').write_bytes(frame.read_bytes())
+    core.tap(root, 13, 178)
+    core.wait_frame(root / 'launcher.png', launcher, 60)
+
+
+def palmpilot_setup(core, root):
+    return pilot_setup(core, root, launcher=palmpilot_launcher, points=IIIX_CALIBRATION)
 
 
 def halve(rows):
@@ -790,7 +848,8 @@ def setup_device(device, core, root, variant=None):
 
 SETUP_RECIPES = {'tx': tx_setup, 'e2': e2_setup, 'e2-denvfs': e2_denvfs_setup, 'e3': e3_setup,
                  'zire': zire_setup, 'tg50': tg50_setup, 'iiix': iiix_setup, 'iiix-hires': iiix_hires_setup,
-                 'iii': iii_setup, 'dana': dana_setup, 'revo': revo_setup}
+                 'iii': iii_setup, 'pilot': pilot_setup, 'palmpilot': palmpilot_setup,
+                 'dana': dana_setup, 'revo': revo_setup}
 
 
 def launcher_check(device, variant=None):
@@ -805,6 +864,7 @@ LAUNCHER_CHECKS = {'wallpaper': launcher_wallpaper,
                    'e2-denvfs': e2_denvfs_launcher,
                    'wallpaper-upper': upper_wallpaper_launcher, 'tg50-clie': tg50_launcher,
                    'iiix': iiix_launcher, 'iii': iii_launcher, 'iiix-hires': iiix_hires_launcher, 'dana': dana_launcher,
+                   'pilot': pilot_launcher, 'palmpilot': palmpilot_launcher,
                    'e3-stock': e3_launcher, 'revo': revo_desktop}
 
 
@@ -922,7 +982,8 @@ def tg50_reset(core, root, hard):
          'marked_session_after': hashlib.sha256(session_file(root / 'marked.session').read_bytes()).hexdigest()}, indent=2) + '\n')
 
 
-def iiix_reset(core, root, hard, launcher=iiix_launcher, setup=iiix_setup):
+def iiix_reset(core, root, hard, launcher=iiix_launcher, setup=iiix_setup, target=iiix_target, datebook=None,
+               form=iiix_title):
     """A soft reset keeps the finished setup and comes back to the launcher (4.1 by way of Date &
     Time); a hard reset asks to erase, takes Up, and starts setup again. Then new input: Date Book on the first app key, and
     the silkscreen Applications button back to the launcher."""
@@ -933,22 +994,22 @@ def iiix_reset(core, root, hard, launcher=iiix_launcher, setup=iiix_setup):
     core.send('reset-hard' if hard else 'reset', 'done', timeout=60)
     if hard:
         # The erase prompt is plain text with no title tab; Up confirms.
-        core.wait_frame(root / 'reset-erase.png', lambda rows: rows is not None and not iiix_title(rows) and
+        core.wait_frame(root / 'reset-erase.png', lambda rows: rows is not None and not iiix_title(rows) and not launcher(rows) and
                         sum(iiix_dark(rows, x, y) for x in range(160) for y in range(160)) > 200, 60)
         core.key(root, 'up', hold_ms=300)
         # Some ROMs (m105, m125, m130, m515) go straight to the digitizer screen; iiix_setup handles both.
         core.wait_frame(root / 'reset-setup.png',
-                        lambda rows: iiix_title(rows) or iiix_target(rows, 10, 10), 120)
+                        lambda rows: form(rows) or target(rows, 10, 10), 120)
         setup(core, root)
     else:
         # 4.1 opens Preferences at Date & Time after a soft reset; Applications leaves it.
-        rows = core.wait_frame(root / 'reset-launcher.png', lambda rows: launcher(rows) or iiix_title(rows), 120)
+        rows = core.wait_frame(root / 'reset-launcher.png', lambda rows: launcher(rows) or form(rows), 120)
         if not launcher(rows):
             (root / 'reset-prefs.png').write_bytes((root / 'reset-launcher.png').read_bytes())
             core.tap(root, 13, 178)
             core.wait_frame(root / 'reset-launcher.png', launcher, 60)
     core.key(root, 'hard1', hold_ms=300)
-    core.wait_frame(root / 'reset-input.png', lambda rows: iiix_title(rows) and not launcher(rows), 60)
+    core.wait_frame(root / 'reset-input.png', datebook or (lambda rows: iiix_title(rows) and not launcher(rows)), 60)
     core.tap(root, 13, 178)
     core.wait_frame(root / 'reset-continued.png', launcher, 60)
     assert hashlib.sha256(marked.read_bytes()).hexdigest() == marked_hash
@@ -960,6 +1021,22 @@ def iiix_reset(core, root, hard, launcher=iiix_launcher, setup=iiix_setup):
 def iii_reset(core, root, hard):
     """The Palm III resets like the IIIx; its launcher check tells the launcher from Preferences (3.0 setup)."""
     return iiix_reset(core, root, hard, launcher=iii_launcher, setup=iii_setup)
+
+
+def pilot_datebook(rows):
+    """The day view has dotted rules 11 pixels apart under the title."""
+    return iiix_title(rows) and all(
+        sum(iiix_dark(rows, x, y) for x in range(30, 158)) == 64 for y in range(39, 140, 11))
+
+
+def pilot_reset(core, root, hard):
+    return iiix_reset(core, root, hard, launcher=pilot_launcher, setup=pilot_setup,
+                      target=pilot_target, datebook=pilot_datebook, form=pilot_form)
+
+
+def palmpilot_reset(core, root, hard):
+    return iiix_reset(core, root, hard, launcher=palmpilot_launcher, setup=palmpilot_setup,
+                      target=pilot_target, datebook=pilot_datebook, form=pilot_form)
 
 
 def e3_formats(rows):
@@ -1097,6 +1174,7 @@ def iiix_hires_reset(core, root, hard):
 
 
 RESET_RECIPES = {'dana': dana_reset, 'tg50': tg50_reset, 'iiix': iiix_reset, 'iii': iii_reset, 'iiix-hires': iiix_hires_reset,
+                 'pilot': pilot_reset, 'palmpilot': palmpilot_reset,
                  'e3': e3_reset, 'e2-denvfs': e2_denvfs_reset, 'revo': revo_reset}
 
 

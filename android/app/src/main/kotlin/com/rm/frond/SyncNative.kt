@@ -70,9 +70,11 @@ internal object PartnershipQuestion {
     fun answer(setUp: Boolean) = if (setUp) "set-up" else "guest"
 }
 
-internal fun Device.supportsNetworkHotSync() =
-    SyncProtocol.cradleHotSync(this) &&
+internal fun Device.supportsNetworkHotSync() = when (id) {
+    "pilot-1000", "pilot-5000", "pilot-personal", "pilot-professional" -> false
+    else -> SyncProtocol.cradleHotSync(this) &&
         (id == "palm-tx" || modem || irPhone || usbWifi || builtInWifi)
+}
 
 internal enum class SyncKind(val wire: String, val label: String) {
     CONTACTS("contacts", "Contacts"),

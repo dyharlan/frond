@@ -16,6 +16,10 @@
 
 #include "EmCommon.h"
 #include "EmMemory.h"  // EmBusWait
+#include "savestate/ChunkType.h"
+
+template <typename T>
+class SavestateLoader;
 
 class EmStream;
 const emuptr kDefaultROMMemoryStart = 0x10C00000;
@@ -25,6 +29,9 @@ class EmBankROM {
     static bool Initialize(size_t len, const uint8* buffer);
     static void Reset(Bool hardwareReset);
     static void Dispose(void);
+    template <typename T>
+    static void Save(T& savestate);
+    static void Load(SavestateLoader<ChunkType>& loader);
 
     static void SetBankHandlers(void);
     static void SetWaitStates(EmBusWait wait);
@@ -40,6 +47,7 @@ class EmBankROM {
     static void AddOpcodeCycles(void);
 
     static emuptr GetMemoryStart(void) { return gROMMemoryStart; }
+    static emuptr GetResetTable();
     static uint32 GetRomSize();
 
    private:

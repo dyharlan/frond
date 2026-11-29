@@ -2,7 +2,7 @@
 
 Frond is a PDA emulator for Linux and Android, for running apps and games and writing your own. There are builds for Windows and macOS too, untested.
 
-It runs Palm OS devices from the Palm III to the T|X, the Sony CLIÉs, the AlphaSmart Dana and the Tapwave Zodiac, the HP iPAQ rx1950 on Windows Mobile 5, the Psion Revos on EPOC and the Sharp Zaurus SL-C3000 on Linux, with sound, memory cards, infrared, Bluetooth, application install, PIM sync, printing, networking and saved sessions. The table below shows what each one has. Some peripherals are still in progress and more devices are on the way.
+It runs Palm OS devices from the Pilot 1000 to the T|X, the Sony CLIÉs, the AlphaSmart Dana and the Tapwave Zodiac, the HP iPAQ rx1950 on Windows Mobile 5, the Psion Revos on EPOC and the Sharp Zaurus SL-C3000 on Linux, with sound, memory cards, infrared, Bluetooth, application install, PIM sync, printing, networking and saved sessions. The table below shows what each one has. Some peripherals are still in progress and more devices are on the way.
 
 It's built on [CloudpilotEmu](https://github.com/cloudpilot-emu/cloudpilot-emu) and [uARM](https://github.com/uARM-Palm/uARM), but expands on them by supporting new devices, increasing speed of emulation, and offering more options for simulating attached hardware/integrated peripherals. You need your own firmware for each device, none is included.
 
@@ -62,7 +62,11 @@ Dan
 | Zire 72 | 5.2 | 320×320 colour | SD | yes | yes | yes | Wi-Fi card | USB |
 | Sony CLIÉ TG50 | 5.0 | 320×320 colour | Memory Stick | yes | yes | yes | | USB, serial |
 | Tapwave Zodiac 1 and 2 | 5.2 | 480×320 colour | two SD | yes | yes | yes | | USB, serial |
-| **Palm OS 3 and 4, 68k** | | | | | | | | |
+| **Palm OS 1 to 4, 68k** | | | | | | | | |
+| Pilot 1000 and 5000 | 1.0 | 160×160 grey | | piezo | | | | serial |
+| PalmPilot Personal | 2.0 | 160×160 grey | | piezo | | | | serial |
+| PalmPilot Professional | 2.0 | 160×160 grey | | piezo | | | PPP | serial |
+| Pilot and PalmPilot with Palm 2 MB Upgrade | 3.0 | 160×160 grey | | piezo | yes | | | serial |
 | Palm III | 3.0, 3.3 or 4.1 | 160×160 grey | | piezo | yes | | PPP | serial |
 | Palm IIIx | 3.1, 3.5 or 4.1 | 160×160 grey | | piezo | yes | | PPP | serial |
 | Palm IIIe | 3.1 | 160×160 grey | | piezo | yes | | PPP | serial |
@@ -91,7 +95,7 @@ Dan
 | Sharp Zaurus SL-C3000 | Sharp Qtopia (Linux) | 640×480 colour | CF and SD | yes | yes | | CF network card, IR phone | USB |
 
 - The ARM devices have two engines. Exact runs the device exactly and Fast is a JIT that runs quicker on a slow computer or phone. Pick one in each machine's [Settings](doc/using-frond.md#settings).
-- The 68k devices, from the Palm III to the m520, the Danas and the CLIÉ T415, run in their own runner, `frond-68k`, with the Exact engine only. Their networking is PPP over serial or the dial-up modem, see [68k Palm serial and PPP](doc/using-frond.md#68k-palm-serial-and-ppp).
+- The 68k devices, from the Pilot 1000 to the m520, the Danas and the CLIÉ T415, run in their own runner, `frond-68k`, with the Exact engine only. Models with networking use PPP over serial or the dial-up modem, see [68k Palm serial and PPP](doc/using-frond.md#68k-palm-serial-and-ppp).
 - The iPAQ rx1950 runs Windows Mobile 5. It installs CABs from its SD card and syncs over [ActiveSync](doc/using-frond.md#activesync).
 - The Psion Revos run EPOC R5. They install `.sis` files, back up and restore their C: drive and sync Contacts and Agenda over the PLP link, see [Psion Revo](doc/using-frond.md#psion-revo).
 - The Zaurus SL-C3000 runs Sharp's Qtopia on Linux. It needs its NAND backup and an internal CF disk, which Frond can build from Sharp's HDD1 archive, see [Sharp Zaurus SL-C3000](doc/using-frond.md#sharp-zaurus-sl-c3000).
@@ -140,6 +144,9 @@ These builds are made as is and I haven't tried them. Get them from [Releases](h
 | Zire 72 | 14,942,208 bytes | none |
 | Sony CLIÉ TG50 | 13,041,664 bytes | none |
 | Tapwave Zodiac 1 and 2 | the 8,192,000 byte ROM, or Tapwave's Zodiac 1.1 update (the zip or the PRC in it) | none |
+| Pilot 1000 and 5000 | the same 512 KiB Palm OS 1.0 ROM, choose the model for its RAM size | none |
+| PalmPilot Personal and Professional | one 1 MiB Palm OS 2.0 ROM for the chosen model | none |
+| Pilot and PalmPilot with Palm 2 MB Upgrade | the upgrade card's Palm OS 3.0 ROM, choose the original Pilot or PalmPilot case | none |
 | Palm III, IIIx, IIIe, IIIxe, IIIc, V, Vx, m100 and m105 | one ROM file, 1.2 to 2.1 MB | none |
 | Palm m125, m130, m500, m505, m515, m520 and IBM WorkPad c500 | one ROM file, 2.4 to 4.2 MB | none |
 | AlphaSmart Dana and Dana Wireless | one ROM file, 6 MiB | none |

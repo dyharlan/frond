@@ -176,6 +176,8 @@ enum  // DeviceType
     kDeviceLP168,
     kDeviceDana,
     kDeviceDanaWireless,
+    kDevicePalmPilotGordon,
+    kDevicePilotGordon,
     kDeviceLast
 };
 
@@ -268,6 +270,22 @@ static const DeviceInfo kDeviceInfo[] = {
      kSupports68328,
      1024,
      hwrMiscFlagIDPalmPilot,
+     hwrMiscFlagExtSubIDNone,
+     {}},
+    {kDevicePalmPilotGordon,
+     "PalmPilot with 2 MB Upgrade",
+     {"PalmPilotGordon"},
+     kSupports68328 + kHasFlash,
+     2048,
+     hwrMiscFlagIDPalmPilot,
+     hwrMiscFlagExtSubIDNone,
+     {}},
+    {kDevicePilotGordon,
+     "Pilot 1000/5000 with 2 MB Upgrade",
+     {"PilotGordon"},
+     kSupports68328 + kHasFlash,
+     2048,
+     hwrMiscFlagIDTouchdown,
      hwrMiscFlagExtSubIDNone,
      {}},
     {kDevicePalmIII,
@@ -631,15 +649,15 @@ static const DeviceInfo kDeviceInfo[] = {
  *
  ***********************************************************************/
 
-EmDevice::EmDevice(int id) : fDeviceID(id) { ConfigureMemoryRegions(); }
+EmDevice::EmDevice(int id, size_t ramBytes) : fDeviceID(id), ramBytes(ramBytes) { ConfigureMemoryRegions(); }
 
 EmDevice::EmDevice(void) : EmDevice(kDeviceUnspecified) {}
 
-EmDevice::EmDevice(const char* s) : EmDevice(this->GetDeviceID(s)) {}
+EmDevice::EmDevice(const char* s, size_t ramBytes) : EmDevice(this->GetDeviceID(s), ramBytes) {}
 
 EmDevice::EmDevice(const string& s) : EmDevice(this->GetDeviceID(s.c_str())) {}
 
-EmDevice::EmDevice(const EmDevice& other) : EmDevice(other.fDeviceID) {}
+EmDevice::EmDevice(const EmDevice& other) : EmDevice(other.fDeviceID, other.ramBytes) {}
 
 /***********************************************************************
  *
@@ -873,6 +891,11 @@ Bool EmDevice::SupportsROM(const EmROMReader& ROM) const {
                 return true;
             break;
 
+        case kDevicePalmPilotGordon:
+        case kDevicePilotGordon:
+            return ROM.GetCardManufacturer() == PALM_MANUF && ROM.Version() >= 0x030000 &&
+                   ROM.ContainsDB("16C650A Serial Driver") && ROM.ContainsDB("IrSerial Library");
+
         case kDevicePalmIII:
             if ((ROM.GetCardManufacturer() == PALM_MANUF) && (ROM.Version() >= 0x030000) &&
                 !ROM.ContainsDB(SYMBOL_DB) && !is7)
@@ -1066,12 +1089,21 @@ static void AddPalmUsbCradle(Board* board, emuptr address) {
 void EmDevice::CreateRegs(void) const {
     switch (fDeviceID) {
         case kDevicePilot:
-            EmBankRegs::AddSubBank(new EmRegs328Pilot);
+            EmBankRegs::AddSubBank(new EmRegs328Pilot(EmRegs328Pilot::Model::pilot));
             break;
 
         case kDevicePalmPilot:
-            EmBankRegs::AddSubBank(new EmRegs328PalmPilot);
+            EmBankRegs::AddSubBank(new EmRegs328PalmPilot(EmRegs328PalmPilot::Model::palmPilot));
             break;
+
+        case kDevicePalmPilotGordon:
+        case kDevicePilotGordon: {
+            auto* board = new EmRegs328PalmPilot(fDeviceID == kDevicePilotGordon ?
+                                                EmRegs328PalmPilot::Model::pilot : EmRegs328PalmPilot::Model::palmPilot);
+            EmBankRegs::AddSubBank(board);
+            board->AddGordonUART();
+            break;
+        }
 
         case kDevicePalmIII:
             EmBankRegs::AddSubBank(new EmRegs328PalmIII);
@@ -1497,6 +1529,8 @@ long EmDevice::HardwareID(void) const {
     return info->fHardwareID;
 }
 
+bool EmDevice::HasGordonCard() const { return fDeviceID == kDevicePalmPilotGordon || fDeviceID == kDevicePilotGordon; }
+
 /***********************************************************************
  *
  * FUNCTION:    EmDevice::HardwareSubID
@@ -1670,7 +1704,7 @@ int EmDevice::GetDeviceID(const char* s) const {
 }
 
 void EmDevice::ConfigureMemoryRegions() {
-    memoryRegionMap.AllocateRegion(MemoryRegion::ram, MinRAMSize() * 1024);
+    memoryRegionMap.AllocateRegion(MemoryRegion::ram, ramBytes ? ramBytes : MinRAMSize() * 1024);
 
     switch (fDeviceID) {
         case kDevicePEGS500C:
@@ -1790,14 +1824,16 @@ bool EmDevice::IsClie() const {
 }
 
 bool EmDevice::NeedsBatteryPatch() const {
-    // The Palm III's battery ADC is modelled, so its ROM reads the level itself.
-    if (fDeviceID == kDevicePalmIII) return false;
+    // These boards have an ADC the ROM reads for the battery level.
+    if (fDeviceID == kDevicePalmIII || fDeviceID == kDevicePilot || fDeviceID == kDevicePalmPilot || HasGordonCard())
+        return false;
     return Supports68328() || IsClie();
 }
 
 bool EmDevice::BatteryChargingSupported() const {
     // Two AAA cells; the cradle doesn't charge them.
-    if (fDeviceID == kDevicePalmIII) return false;
+    if (fDeviceID == kDevicePalmIII || fDeviceID == kDevicePilot || fDeviceID == kDevicePalmPilot || HasGordonCard())
+        return false;
     if (!EmulatesDockStatus()) return true;
 
     switch (fDeviceID) {

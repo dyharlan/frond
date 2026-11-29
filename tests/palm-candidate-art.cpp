@@ -275,6 +275,36 @@ void pilot(const std::string& out) {
     for(KeyId key:{keyIdHard1,keyIdHard2,keyIdHard3,keyIdHard4,keyIdUp,keyIdDown,keyIdPower})checkHeld(d,key,2);
     renders(d,out,keyIdUp);
 }
+
+void pilotSiblings(const std::string& out) {
+    const Device professional{"pilot-professional",DeviceArt::pilotProfessional,160,160};
+    const Device personal{"pilot-personal",DeviceArt::pilotPersonal,160,160};
+    const Device early[]={{"pilot-1000",DeviceArt::pilot1000,160,160},{"pilot-5000",DeviceArt::pilot5000,160,160}};
+    const auto& personalControls=deviceControls(personal.art);
+    assert(personalControls.style==DeviceControlStyle::pilotPersonal);
+    assert(personalControls.buttons==deviceControls(professional.art).buttons);
+    checkKeys(personal);
+    checkHeld(personal,keyIdHard1,2);
+    Image professionalImage(320,imageHeight(professional,2));
+    Image personalImage(320,imageHeight(personal,2));
+    drawDevice(professionalImage,professional,2,0);
+    drawDevice(personalImage,personal,2,0);
+    const auto proColour=professionalImage.at(130,470);
+    const auto personalColour=personalImage.at(130,470);
+    assert(personalColour.r>proColour.r && personalColour.b>proColour.b);
+    renders(personal,out,keyIdUp);
+
+    for(const auto& d:early) {
+        const auto& profile=deviceControls(d.art);
+        const auto& silk=deviceSilkscreen(d.art);
+        assert(profile.style==DeviceControlStyle::pilotEarly && profile.count==7 && deviceControlsHeight(profile,160)==56);
+        assert(silk.style==SilkscreenStyle::pilotEarly && silk.count==4 && silkRows(d)==60);
+        checkKeys(d);
+        assert(keyAt(d,80,245)==keyInvalid);
+        for(KeyId key:{keyIdHard1,keyIdHard4,keyIdUp,keyIdDown,keyIdPower})checkHeld(d,key,2);
+        renders(d,out,keyIdUp);
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -282,6 +312,7 @@ int main(int argc, char** argv) {
     treo650(out);
     zire31(out);
     pilot(out);
+    pilotSiblings(out);
     std::puts("palm candidate art ok");
     return 0;
 }

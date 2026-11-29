@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""frond-68k peripheral and workflow checks on private IIIx, Palm III and CLIE T415 ROMs: piezo tones, backlight, sleep
+"""frond-68k peripheral and workflow checks on private Pilot, IIIx, Palm III and CLIE T415 ROMs: piezo tones, backlight, sleep
 and wake, beaming a memo both ways with a IIIx, serial HotSync with pilot-link over a PTY, TCP and a Unix socket, the unix: endpoints, the ARM card swap flags refused, and installing, launching, listing
 and exporting databases. Each ROM boots to the launcher once; every check starts from that
 session. --only ppp also dials out over serial PPP to slirp and fetches example.com, --only
@@ -11,13 +11,16 @@ HotSync number through --modem-sync pty, then Network HotSync over PPP to pilot-
 
 ROMs come from --rom, else the IIIx 3.1 ROM in the private firmware folder; with none the checks
 are skipped. A ROM whose name has T400 runs as the CLIE T415 at 320x320 through palm_boot.HalfCore. The probe PRCs are built with tools/build-palm-probe.py when m68k-palmos-gcc and the
-Palm OS 3.5 SDK are there (--sdk), else the checks that need them are skipped."""
+Palm OS 3.5 SDK are there (--sdk), else the checks that need them are skipped. For the Pilots,
+pass --device and --rom. Their default checks cover serial HotSync, piezo, contrast, sleep, battery
+readings and the low-battery alert, plus backlight on the PalmPilot Personal and Professional."""
 import argparse
 import os
 import re
 import signal
 import socket
 import stat
+import struct
 import array
 import shutil
 import subprocess
@@ -26,6 +29,7 @@ import tempfile
 import time
 import wave
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,19 +38,26 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import palm_boot  # noqa: E402
 import boot_fixture  # noqa: E402
 from wait_for import wait_until, WaitTimeout  # noqa: E402
+from guest_process import run_guest  # noqa: E402
 
 CHECKS = ['tones', 'backlight', 'contrast', 'sleep', 'beam', 'serial', 'usb', 'unix', 'card-flags', 'databases', 'ppp', 'directppp', 'modem', 'irphone',
-          'modemsync', 'irprint', 'irsync', 'keyboard']
-# Reach example.com over the internet, so they only run when asked for with --only.
-OPT_IN = {'ppp', 'directppp', 'modem', 'irphone', 'modemsync', 'irprint', 'irsync', 'keyboard'}
+          'modemsync', 'irprint', 'irsync', 'keyboard', 'pilot-sync', 'pilot-battery', 'pilot-warning', 'pilot-flash']
+# Checks outside the default suite for the other Palm models.
+OPT_IN = {'ppp', 'directppp', 'modem', 'irphone', 'modemsync', 'irprint', 'irsync', 'keyboard', 'pilot-sync', 'pilot-battery',
+          'pilot-warning', 'pilot-flash'}
 T415_ROM = 'Sony/CLIE-T400/Sony-Clie-T400.rom'
 # The device under test; main() sets it from each ROM's name.
 DEVICE = 'palm-iiix'
-# Devices with the IIIx's 160x160 silkscreen, green backlight and piezo.
-IIIX_LIKE = ('palm-iiix', 'palm-iii')
+# Devices with the IIIx's 160x160 input layout and piezo.
+PILOT_UPGRADES = ('pilot-2mb-upgrade', 'pilot-original-2mb-upgrade')
+IIIX_LIKE = ('palm-iiix', 'palm-iii', *PILOT_UPGRADES)
+PALMPILOTS = ('pilot-professional', 'pilot-personal')
+PILOTS = ('pilot-1000', 'pilot-5000', *PALMPILOTS)
+PILOT_CHECKS = ['tones', 'backlight', 'contrast', 'sleep', 'serial', 'pilot-battery', 'pilot-warning']
 HELLO = Path.home() / 'Projects/palm/hello/Hello.prc'
 FRONDBENCH = OBJ / 'frondbench/FrondBench.prc'
-PROBES = {'tone68k': 'FrondTone68k', 'alarm68k': 'FrondAlarm68k', 'ppp68k': 'FrondPPP68k',
+PROBES = {'tone68k': 'FrondTone68k', 'alarm68k': 'FrondAlarm68k', 'battery68k': 'FrondBattery68k',
+          'flash68k': 'FrondFlash68k', 'ppp68k': 'FrondPPP68k',
           'irprint68k': 'FrondIRPrint68k', 'kbd68k': 'FrondKeyboard68k'}
 
 
@@ -150,33 +161,52 @@ def check_tones(rom, session, root, probes):
     the tone log."""
     wav = root / 'tones' / 'tones.wav'
     with Machine(session, root, 'tones', '--audio-output', wav, '--tone-log') as m:
+        pilot = m.device in PILOTS
         m.install(probes['tone68k'])
+        mark = len(m.core.lines)
         m.core.launch('Frond tones')
-        m.wait_tone(500, 30)
-        m.wait_line('tone: -1.0', 5, len(m.core.lines) - 1)
+        if pilot:
+            m.wait_tone(2500, 30, mark)
+            tone_end = next(i for i, line in enumerate(m.core.lines[mark:], mark) if is_tone(line, 2500))
+            m.wait_line('tone: -1.0', 5, tone_end + 1)
+        else:
+            m.wait_tone(500, 30)
+            m.wait_line('tone: -1.0', 5, len(m.core.lines) - 1)
         state = m.send('sound-state', 'sound:')
     if 'off, no device, tones' not in state:
         raise AssertionError(state)
     found = tones(wav)
     expected = [(440, .3), (1000, .3), (2500, .3)]
-    if len(found) < 4:
-        raise AssertionError(f'tones {found}')
+    if pilot:
+        start = next((i for i, (_, _, hz) in enumerate(found) if abs(hz - 440) < 9), len(found))
+        measured = found[start:start + 3]
+        if len(measured) != 3:
+            raise AssertionError(f'tones {found}')
+    else:
+        if len(found) < 4:
+            raise AssertionError(f'tones {found}')
+        measured = found[-4:-1]
+        # The Info sound: 500 Hz, short.
+        if abs(found[-1][2] - 500) > 10 or found[-1][1] > 0.2:
+            raise AssertionError(f'info sound {found[-1]}')
     # The guest ends a tone on its own timer, which on OS 3.1 steps about 16 ms, so a tone runs 300 to 336 ms
     # depending on where the start falls in a step.
-    for (frequency, length), (_, got_length, got) in zip(expected, found[-4:-1]):
+    for (frequency, length), (_, got_length, got) in zip(expected, measured):
         if abs(got - frequency) > frequency * 0.02 or abs(got_length - length) > 0.04:
             raise AssertionError(f'{frequency} Hz for {length} s, got {got:.1f} Hz for {got_length:.3f} s')
-    # The Info sound: 500 Hz, short.
-    if abs(found[-1][2] - 500) > 10 or found[-1][1] > 0.2:
-        raise AssertionError(f'info sound {found[-1]}')
-    gaps = [found[i + 1][0] - found[i][0] - found[i][1] for i in range(len(found) - 4, len(found) - 2)]
+    gaps = [second[0] - first[0] - first[1] for first, second in zip(measured, measured[1:])]
     if any(abs(g - 0.3) > 0.05 for g in gaps):
         raise AssertionError(f'gaps {gaps}')
-    return 'tones ' + ', '.join(f'{f:.1f} Hz {l * 1000:.0f} ms' for _, l, f in found[-4:])
+    return 'tones ' + ', '.join(f'{f:.1f} Hz {l * 1000:.0f} ms' for _, l, f in (measured if pilot else found[-4:]))
+
+
+def pilot_panel(rows):
+    """The launcher background is inside its border, below the battery row text."""
+    return tuple(rows[155][16:19])
 
 
 def panel(rows):
-    """The LCD's top left pixel, the panel colour on the launcher."""
+    """The panel colour at the left edge of the later launchers."""
     return tuple(rows[100][0:3])
 
 
@@ -190,16 +220,19 @@ def backlight_is(m, state, deadline=10):
 def check_backlight(rom, session, root, probes):
     """Holding power for 2.5 s turns the backlight on and the panel green; again turns it off.
     The lit state survives a save and reload."""
+    if (DEVICE in PILOTS and DEVICE not in PALMPILOTS) or DEVICE == 'pilot-original-2mb-upgrade':
+        raise Skip(f'{DEVICE} has no backlight')
+    read_panel = pilot_panel if DEVICE in PALMPILOTS else panel
     with Machine(session, root, 'backlight') as m:
         r = m.root
         if 'off' not in m.send('backlight-state', 'backlight:'):
             raise AssertionError('backlight on at start')
-        unlit = panel(m.frame('unlit.png'))
+        unlit = read_panel(m.frame('unlit.png'))
         m.core.key(r, 'power', 2500)
         backlight_is(m, 'on')
-        lit = panel(m.settle('lit.png', lambda rows: panel(rows) != unlit))
+        lit = read_panel(m.settle('lit.png', lambda rows: read_panel(rows) != unlit))
         # The IIIx's backlight is green; the T415's is a lighter blue-green, so it only has to change the panel.
-        if m.device in IIIX_LIKE:
+        if m.device in IIIX_LIKE + PALMPILOTS:
             if not (lit[1] > lit[0] + 40 and lit[1] > lit[2] + 40) or lit == unlit:
                 raise AssertionError(f'lit panel {lit} not green (unlit {unlit})')
         elif not (lit[1] > lit[0] + 30 and lit[2] > lit[0] + 30):
@@ -207,11 +240,11 @@ def check_backlight(rom, session, root, probes):
         m.send(f'save-session "{r / "lit.frond"}"', 'wrote session')
         m.core.key(r, 'power', 2500)
         backlight_is(m, 'off')
-        if 'off' not in m.send('backlight-state', 'backlight:') or panel(m.settle('off.png', lambda rows: panel(rows) == unlit)) != unlit:
+        if 'off' not in m.send('backlight-state', 'backlight:') or read_panel(m.settle('off.png', lambda rows: read_panel(rows) == unlit)) != unlit:
             raise AssertionError('backlight not off after holding power again')
     with Machine(r / 'lit.frond', root, 'backlight-reload') as m:
         backlight_is(m, 'on')
-        if 'on' not in m.send('backlight-state', 'backlight:') or panel(m.settle('reloaded.png', lambda rows: panel(rows) == lit)) != lit:
+        if 'on' not in m.send('backlight-state', 'backlight:') or read_panel(m.settle('reloaded.png', lambda rows: read_panel(rows) == lit)) != lit:
             raise AssertionError('backlight not on after reload')
     return f'panel {unlit} lit {lit}'
 
@@ -219,18 +252,23 @@ def check_backlight(rom, session, root, probes):
 def check_contrast(rom, session, root, probes):
     """The Contrast setting (display contrast=) changes the panel, is kept in a saved session and
     comes back after a reload."""
+    # The Pilot launcher clock can change on reload. Sample its background and border.
+    def colours(rows):
+        return (pilot_panel(rows), tuple(rows[100][0:3])) if DEVICE in PILOTS else tuple(map(bytes, rows))
+
     with Machine(session, root, 'contrast') as m:
         r = m.root
         frames = {}
         for value in (0, 50, 100):
             if f'contrast {value}' not in m.send(f'display contrast={value}', 'display:'):
                 raise AssertionError(f'contrast {value} not taken')
-            frames[value] = m.stable_frame(f'contrast-{value}.png')
-        if len({tuple(map(bytes, f)) for f in frames.values()}) != 3:
+            frames[value] = colours(m.stable_frame(f'contrast-{value}.png'))
+        if len(set(frames.values())) != 3:
             raise AssertionError('contrast 0, 50 and 100 do not all look different')
         m.send(f'save-session "{r / "contrast.frond"}"', 'wrote session')
     with Machine(r / 'contrast.frond', root, 'contrast-reload') as m:
-        if m.settle('reloaded.png', lambda rows: rows == frames[100]) != frames[100]:
+        match = lambda rows: rows is not None and colours(rows) == frames[100]
+        if not match(m.settle('reloaded.png', match)):
             raise AssertionError('contrast 100 not back after reload')
     return 'contrast 0, 50 and 100 differ, 100 kept through save and reload'
 
@@ -240,6 +278,22 @@ def check_sleep(rom, session, root, probes):
     machine turns itself off, is saved asleep and quit; a fresh process loads it asleep and the
     alarm wakes it at its time, with the probe's tones and its alarm text on the LCD. A machine
     saved asleep also wakes from the power button after a reload."""
+    def wake(m):
+        m.core.key(m.root, 'power', 150)
+
+        def ready(rows):
+            return rows is not None and (m.launcher(rows) or (
+                m.device in PILOTS and m.device not in PALMPILOTS and
+                palm_boot.pilot_form(rows) and palm_boot.iii_prefs(rows)))
+
+        rows = m.settle('awake.png', ready)
+        if not ready(rows):
+            raise AssertionError('power did not wake the machine')
+        if not m.launcher(rows):
+            # The Palm OS 1.0 launcher is a popup, dismissed when the Pilot sleeps.
+            m.core.tap(m.root, 13, 178)
+            m.core.wait_frame(m.root / 'awake-launcher.png', m.launcher, 10)
+
     with Machine(session, root, 'sleep-power') as m:
         r = m.root
         m.settle('start.png', lambda rows: rows is not None and m.launcher(rows))
@@ -247,17 +301,14 @@ def check_sleep(rom, session, root, probes):
         if m.settle('asleep.png', lambda rows: rows is None) is not None:
             raise AssertionError('LCD on after power')
         m.send(f'save-session "{r / "asleep.frond"}"', 'wrote session')
-        m.core.key(r, 'power', 150)
-        rows = m.settle('awake.png', lambda rows: rows is not None and m.launcher(rows))
-        if rows is None or not m.launcher(rows):
-            raise AssertionError('power did not wake to the launcher')
+        wake(m)
     with Machine(r / 'asleep.frond', root, 'sleep-power-reload') as m:
         if m.settle('asleep.png', lambda rows: rows is None) is not None:
             raise AssertionError('reloaded asleep session has the LCD on')
-        m.core.key(m.root, 'power', 150)
-        rows = m.settle('awake.png', lambda rows: rows is not None and m.launcher(rows))
-        if rows is None or not m.launcher(rows):
-            raise AssertionError('power did not wake the reloaded session')
+        wake(m)
+
+    if DEVICE in PILOTS and 'alarm68k' not in probes:
+        return 'power sleeps and wakes after reload, alarm skipped without alarm68k probe'
 
     with Machine(session, root, 'sleep-alarm', '--tone-log') as m:
         r = m.root
@@ -287,7 +338,7 @@ def check_sleep(rom, session, root, probes):
 DIGITS = {'1': (61, 80), '2': (80, 80), '3': (100, 80), '4': (61, 96), '5': (80, 96), '6': (100, 96),
           '7': (61, 112), '8': (80, 112), '9': (100, 112), '0': (80, 128)}
 # Beam Memo in Memo Pad's Record menu, in IIIx (160x160) coordinates: IIIx, T415.
-BEAM_MEMO = {'palm-iiix': (30, 42), 'palm-iii': (30, 42), 'sony-clie-t415': (30, 47)}
+BEAM_MEMO = dict.fromkeys(IIIX_LIKE, (30, 42)) | {'sony-clie-t415': (30, 47)}
 # The receiving side's Yes button.
 ACCEPT = (28, 146)
 # The IIIx session a T415 beams with, set by main(); the IIIx uses its own.
@@ -420,6 +471,8 @@ def check_serial(rom, session, root, probes):
     PTY at 57600, then list over TCP at 115200 in a fresh process loaded from the synced session."""
     if not palm_boot.rom_device(DEVICE)['serial']:
         raise Skip(f'{DEVICE} has no serial port')
+    if DEVICE in PILOTS:
+        return check_pilot_serial(session, root)
     if not shutil.which('pilot-xfer') or not shutil.which('socat'):
         raise Skip('no pilot-xfer or socat')
     if not HELLO.is_file():
@@ -460,6 +513,152 @@ def check_serial(rom, session, root, probes):
         shutil.rmtree(folder, ignore_errors=True)
     return (f'{backed} databases backed up; {state.split(", ", 1)[1]}; tcp {tcp.split(", ", 1)[1]}; '
             f'unix {unix.split(", ", 1)[1]}')
+
+
+def check_pilot_serial(session, root):
+    if not shutil.which('pilot-xfer'):
+        raise Skip('no pilot-xfer')
+    # At 9600 pilot-link sends the long PADP header, which early Palm OS ignores.
+    rate = '57600'
+    with Machine(session, root, 'serial-pty', '--serial', 'pty') as m:
+        link = Endpoint(m, 'pty')
+        out = hotsync(m, link.port, '-l', rate=rate)
+        if 'MemoDB' not in out:
+            raise AssertionError('MemoDB not listed over the serial cradle: ' + out.strip()[-200:])
+        hotsync(m, link.port, '-f', 'MemoDB', rate=rate)
+        memo = m.root / 'MemoDB.pdb'
+        if not memo.is_file() or memo.read_bytes()[:32].split(b'\0', 1)[0] != b'MemoDB':
+            raise AssertionError('MemoDB not fetched over the serial cradle')
+    return f'cradle button listed and fetched MemoDB over the PTY at {rate}'
+
+
+def check_pilot_sync(rom, session, root, probes):
+    if DEVICE not in PILOTS:
+        raise Skip('Pilot Sync Manager check')
+    folder = root / 'pilot-sync' / 'profiles'
+    with Machine(session, root, 'pilot-sync', '--serial', 'sync', '--sync-folder', folder,
+                 '--sync-profile', 'Pilot test', '--sync-user', 'Pilot test') as m:
+        m.send('hotsync', 'hotsync:')
+        status = ''
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            status = m.send('serial-state', 'serial:')
+            if 'done serial' in status or 'failed' in status:
+                break
+            time.sleep(1)
+        m.frame('hot-sync.png')
+    backed = re.search(r'(\d+) backed up', status)
+    if 'done serial' not in status or not backed or int(backed.group(1)) == 0:
+        raise AssertionError(status)
+    return f'backed up {backed.group(1)} databases to Sync Manager'
+
+
+def check_pilot_battery(rom, session, root, probes):
+    if DEVICE not in PILOTS:
+        raise Skip('Pilot battery ADC check')
+    measured = []
+    for level in (100, 50):
+        with Machine(session, root, f'battery-{level}', '--battery', f'level {level} battery') as m:
+            m.install(probes['battery68k'])
+            m.core.launch('Frond battery')
+            rows = m.settle('voltage.png', lambda frame: frame is not None and
+                            sum(palm_boot.iiix_dark(frame, x, 30) for x in range(160)) >= 105)
+            if rows is None:
+                raise AssertionError('battery probe did not draw')
+            measured.append(2 * (sum(palm_boot.iiix_dark(rows, x, 30) for x in range(160)) - 1))
+    if not (296 <= measured[0] <= 302 and 226 <= measured[1] <= 232):
+        raise AssertionError(f'guest voltages at 100% and 50%: {measured} cV')
+    return f'guest measured {measured[0]} cV full, {measured[1]} cV half full'
+
+
+def check_pilot_flash(rom, session, root, probes):
+    if DEVICE not in PILOT_UPGRADES:
+        raise Skip('Palm 2 MB Upgrade flash check')
+
+    def check(m, frame, line):
+        rows = m.settle(frame, lambda rows: rows is not None and
+                        all(palm_boot.iiix_dark(rows, x, line) for x in range(3, 51)))
+        if rows is None or not all(palm_boot.iiix_dark(rows, x, line) for x in range(3, 51)):
+            raise AssertionError(f'flash probe failed at {frame}')
+
+    def command_mode(snapshot):
+        # A V9 session with no media has a 92-byte header before the compressed sections.
+        data = snapshot.read_bytes()
+        magic, version = struct.unpack_from('<II', data)
+        metadata, nor, nand, memory, size, media = struct.unpack_from('<5QI', data, 48)
+        if (magic, version, media) != (0x19800819, 9, 0):
+            raise AssertionError('unexpected flash test session format')
+        offset = metadata + nor + nand + memory
+        state = zlib.decompress(data[92:])[offset:offset + size]
+        count, = struct.unpack_from('<I', state)
+        offset = 4 + count * 8
+        for chunk_id, words in struct.iter_unpack('<II', state[4:offset]):
+            if chunk_id == 0x250:
+                return struct.unpack_from('<I', state, offset + 4)[0]
+            offset += 4 * words
+        raise AssertionError('flash command chunk missing')
+
+    with Machine(session, root, 'flash-program') as m:
+        m.install(probes['flash68k'])
+        m.core.launch('Frond Flash')
+        check(m, 'identify.png', 15)
+        m.core.tap(m.root, 25, 133)
+        unlock = m.root / 'flash-unlock.session'
+        m.send(f'save-session "{unlock}"', 'wrote session')
+        m.core.tap(m.root, 75, 133)
+        idle = m.root / 'flash-array.session'
+        m.send(f'save-session "{idle}"', 'wrote session')
+        if (command_mode(unlock), command_mode(idle)) != (1, 0):
+            raise AssertionError('consecutive saves must record unlock and then array mode')
+        m.core.tap(m.root, 25, 60)
+        check(m, 'program.png', 82)
+        programmed = m.root / 'programmed.session'
+        m.send(f'save-session "{programmed}"', 'wrote session')
+
+    with Machine(programmed, root, 'flash-reopen') as m:
+        m.core.key(m.root, 'hard4')
+        m.core.launch('Frond Flash')
+        check(m, 'reopen.png', 35)
+        m.core.tap(m.root, 25, 100)
+        check(m, 'erase.png', 122)
+
+    return 'AMD ID, CFI, program, flash data and command mode across saves, sector erase and neighbouring data verified'
+
+
+def check_pilot_warning(rom, session, root, probes):
+    """The ROM polls and filters the battery level before showing its own low-battery alert."""
+    if DEVICE not in PILOTS:
+        raise Skip('Pilot low-battery alert check')
+    low = 25 if DEVICE in PALMPILOTS else 0
+    screens = {}
+    for level in (50, low):
+        folder = root / f'warning-{level}'
+        folder.mkdir(exist_ok=True)
+        early, late = folder / '40s.png', folder / '70s.png'
+        early.unlink(missing_ok=True)
+        late.unlink(missing_ok=True)
+        replay = folder / 'warning.replay'
+        # Memo Pad has no changing clock. Start it with the fourth app key.
+        replay.write_text(f'0 key-down hard4\n50 key-up hard4\n40000 snapshot "{early}"\n70000 snapshot "{late}"\n')
+        with (folder / 'log.txt').open('w') as log:
+            result = run_guest(
+                [palm_boot.core_for(DEVICE), session, '--device', DEVICE, '--battery', f'level {level} battery',
+                 '--no-sound', '--run-for', '71', '--input-replay', replay],
+                timeout=90, stdout=log, stderr=subprocess.STDOUT,
+            )
+        if result.returncode or not early.is_file() or not late.is_file():
+            raise AssertionError(f'low-battery replay at {level}% did not capture both frames')
+        screens[level] = (palm_boot.png_rows(early), palm_boot.png_rows(late))
+
+    healthy, healthy_late = screens[50]
+    before, warning = screens[low]
+    if healthy != healthy_late or healthy != before:
+        raise AssertionError(f'Memo Pad changed before the warning at {low}% or at a healthy level')
+    # Dark title bar with white lettering and a light body inside the border.
+    dark_pixels = [sum(palm_boot.iiix_dark(warning, x, y) for x in range(3, 157)) for y in (68, 73, 82)]
+    if dark_pixels[0] < 150 or not 90 < dark_pixels[1] < 130 or dark_pixels[2] > 5:
+        raise AssertionError(f'low-battery alert did not appear at {low}% by 70 guest seconds')
+    return f'alert at {low}% between 40 and 70 guest seconds, Memo Pad unchanged at 50%'
 
 
 def check_usb(rom, session, root, probes):
@@ -642,7 +841,7 @@ def check_card_flags(rom, session, root, probes):
 
 # The numeric keyboard's digits in Phone Setup.
 PHONE_DIGITS = {'1': (62, 75), '2': (80, 75), '3': (98, 75), '4': (62, 91), '5': (80, 91), '6': (98, 91),
-                '7': (62, 107), '8': (80, 107), '9': (98, 107)}
+                '7': (62, 107), '8': (80, 107), '9': (98, 107), '0': (80, 123)}
 
 
 def phone_taps(number):
@@ -662,6 +861,9 @@ def no_direct_serial(rom):
 def modem_network_taps(rom):
     """From Preferences: the Network panel with the Palm modem as its connection, then the Phone field.
     None where the taps aren't known. OS 3.0 has no Connection trigger; it dials the Modem panel's Standard modem."""
+    if DEVICE == 'pilot-professional':
+        # OS 2.0 puts the dial settings in the Network service, with no Connection list.
+        return [(115, 6), (125, 61), (22, 35), (42, 122), (120, 89)]
     if '3.5' in rom.name or palm_iii_os(rom, '3.3'):
         return [(135, 5), (125, 62), (100, 87), (110, 91), (120, 103)]
     if palm_iii_os(rom, '4.1'):
@@ -714,6 +916,12 @@ def check_ppp(rom, session, root, probes):
 
 def select_direct_serial(machine, rom):
     machine.core.launch('Preferences')
+    if DEVICE == 'pilot-professional':
+        # The OS 2.0 Windows RAS service skips the modem when the phone number is 00.
+        for x, y in modem_network_taps(rom) + phone_taps('00'):
+            machine.core.tap(machine.root, x, y)
+            time.sleep(0.5)
+        return
     # Panel picker, Network, the Connection trigger, then Direct Serial on 3.5 and
     # Cradle/Cable on 4.1, whose panel list has Date & Time and a two-line user name.
     taps = ((135, 5), (125, 73), (100, 92), (110, 84)) if '4.1' in rom.name else \
@@ -726,7 +934,7 @@ def select_direct_serial(machine, rom):
 def check_directppp(rom, session, root, probes):
     """The built-in PPP server accepts a Direct Serial connection and carries NetLib HTTP."""
     if not palm_boot.rom_device(DEVICE)['serial'] or no_direct_serial(rom):
-        raise Skip('needs a serial port and a Direct Serial connection (OS 3.3 and later)')
+        raise Skip('needs a serial port and a guest Direct Serial connection')
     with Machine(session, root, 'directppp', '--serial', 'ppp') as m:
         if m.send('serial-state', 'serial:') != 'serial: ppp idle':
             raise AssertionError('PPP is not idle at start')
@@ -758,7 +966,7 @@ def check_modem(rom, session, root, probes):
     Passes on the probe's FrondPPPLog showing HTTP 200 and the modem having been online. OS 3.5."""
     network = modem_network_taps(rom)
     if network is None or not palm_boot.rom_device(DEVICE)['modem']:
-        raise Skip('the Network panel taps are for OS 3.5 and the Palm III')
+        raise Skip('the Network panel taps are for the PalmPilot Professional, Palm III and OS 3.5')
     with Machine(session, root, 'modem', '--serial', 'modem') as m:
         if m.send('serial-state', 'serial:') != 'serial: modem idle':
             raise AssertionError('modem not idle at the start')
@@ -788,7 +996,8 @@ def check_modem(rom, session, root, probes):
     record = data[int.from_bytes(data[78:82], 'big'):]
     lines = record.split(b'\0')[0].decode(errors='replace').splitlines()
     status = next((line for line in lines if line.startswith('HTTP/')), '')
-    if ' 200' not in status or 'modem online 33600' not in states:
+    speed = 14400 if DEVICE in PILOTS else 33600
+    if ' 200' not in status or f'modem online {speed}' not in states:
         raise AssertionError(f'probe: {" | ".join(lines)}; modem went {" > ".join(states)}')
     received = next((line.split()[-1] for line in lines if line.startswith('received')), '?')
     return f'{status}, {received} bytes; modem went {" > ".join(states)}'
@@ -861,12 +1070,51 @@ def modem_states(m, process, limit):
     return states
 
 
+def check_pilot_modem_sync(session, root):
+    folder = root / 'modemsync' / 'profiles'
+    with Machine(session, root, 'modemsync', '--serial', 'modem', '--modem-sync', 'sync',
+                 '--sync-folder', folder) as m:
+        m.core.launch('HotSync')
+        if DEVICE in PALMPILOTS:
+            setup = [(120, 125), (128, 213)]
+            digits = PHONE_DIGITS
+            done = [(16, 152), (12, 147)]
+        else:
+            # OS 1.0 has the phone field in Modem Setup, and its keyboard opens from Edit.
+            setup = [(100, 152), (54, 68), (73, 112), (100, 27), (12, 205), (34, 79)]
+            digits = {str(d): (60 + (d - 1) % 3 * 19, 81 + (d - 1) // 3 * 16) for d in range(1, 10)}
+            done = [(26, 148), (12, 147), (12, 147)]
+        for x, y in setup + [digits[d] for d in '4687962']:
+            m.core.tap(m.root, x, y)
+        m.frame('phone-number.png')
+        for x, y in done:
+            m.core.tap(m.root, x, y)
+        m.frame('phone.png')
+        m.core.tap(m.root, 118, 83)
+        online = False
+        status = ''
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            status = m.send('serial-state', 'serial:')
+            online |= 'modem online 14400' in status
+            if 'done modem' in status or 'failed' in status:
+                break
+            time.sleep(0.5)
+        m.frame('modem-sync.png')
+    backed = re.search(r'(\d+) backed up', status)
+    if not online or 'done modem' not in status or not backed or int(backed.group(1)) == 0:
+        raise AssertionError(status)
+    return f'14,400 bps Modem HotSync backed up {backed.group(1)} databases'
+
+
 def check_modemsync(rom, session, root, probes):
     """HotSync over the snap-on modem. Modem Sync: the HotSync app dials 4687962, the call is
     bridged to the --modem-sync PTY and pilot-install-netsync turns on Network HotSync with 10.0.2.2
     as the Primary PC. Network HotSync: with Modem Sync Prefs on Network the HotSync app dials the
     Network panel's service (Palm Modem US/Canada, 5551234), PPP comes up, the core answers the
     NetSync wakeup and pilot-xfer -l on net:127.0.0.1 answers through slirp. OS 3.5."""
+    if DEVICE in PILOTS:
+        return check_pilot_modem_sync(session, root)
     network = modem_network_taps(rom)
     if network is None:
         raise Skip('the HotSync and Network panel taps are for OS 3.5 and the Palm III')
@@ -1102,26 +1350,33 @@ def check_databases(rom, session, root, probes):
     return f'{len(listed)} RAM databases, ram.zip {len(ram)}, all.zip {len(everything)}{started}'
 
 
-def build_probes(root, sdk):
+def build_probes(sdk, required):
     out = {}
     for probe, name in PROBES.items():
+        if probe not in required:
+            continue
         prc = ROOT / f'build/{probe}-probe/{name}.prc'
-        if not prc.is_file() and shutil.which('m68k-palmos-gcc') and (sdk / 'include/PalmOS.h').is_file():
+        source = ROOT / f'tests/palm/{probe}-probe.c'
+        stale = not prc.is_file() or source.stat().st_mtime_ns > prc.stat().st_mtime_ns
+        if stale and shutil.which('m68k-palmos-gcc') and (sdk / 'include/PalmOS.h').is_file():
             subprocess.run([sys.executable, 'tools/build-palm-probe.py', '--probe', probe, '--sdk', str(sdk)],
                            cwd=ROOT, check=True, capture_output=True)
-        if prc.is_file():
+            stale = False
+        if not stale and prc.is_file():
             out[probe] = prc
     return out
 
 
 NEEDS = {'tones': ['tone68k'], 'sleep': ['alarm68k'], 'backlight': [], 'contrast': [], 'beam': [], 'serial': [], 'usb': [], 'unix': [], 'card-flags': [], 'databases': [],
          'ppp': ['ppp68k'], 'directppp': ['ppp68k'], 'modem': ['ppp68k'], 'irphone': ['ppp68k'], 'modemsync': [], 'irprint': ['irprint68k'],
-         'irsync': [], 'keyboard': ['kbd68k']}
+         'irsync': [], 'keyboard': ['kbd68k'], 'pilot-sync': [], 'pilot-battery': ['battery68k'], 'pilot-warning': [],
+         'pilot-flash': ['flash68k']}
 RUN = {'tones': check_tones, 'backlight': check_backlight, 'contrast': check_contrast, 'sleep': check_sleep, 'beam': check_beam,
        'serial': check_serial, 'usb': check_usb,
        'unix': check_unix, 'card-flags': check_card_flags, 'databases': check_databases, 'ppp': check_ppp, 'directppp': check_directppp,
        'modem': check_modem, 'irphone': check_irphone, 'modemsync': check_modemsync, 'irprint': check_irprint,
-       'irsync': check_irsync, 'keyboard': check_keyboard}
+       'irsync': check_irsync, 'keyboard': check_keyboard, 'pilot-sync': check_pilot_sync,
+       'pilot-battery': check_pilot_battery, 'pilot-warning': check_pilot_warning, 'pilot-flash': check_pilot_flash}
 
 
 def launcher_session(device, rom, root):
@@ -1136,7 +1391,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rom', type=Path, action='append', default=[])
     parser.add_argument('--device', choices=['palm-iiix', 'palm-iii', 'sony-clie-t415', 'palm-m125', 'palm-m500',
-                                                 'palm-m505', 'palm-m515', 'ibm-workpad-c500', 'palm-m130', 'palm-m520'],
+                                            'palm-m505', 'palm-m515', 'ibm-workpad-c500', 'palm-m130', 'palm-m520',
+                                            *PILOT_UPGRADES, *PILOTS],
                         help='device for the supplied ROM; default palm-iiix or sony-clie-t415 for a T400 ROM')
     parser.add_argument('--only', action='append', choices=CHECKS)
     parser.add_argument('--sdk', type=Path, default=Path.home() / 'Projects/palm/palm-os-sdk/sdk-3.5')
@@ -1151,7 +1407,8 @@ def main():
     if not roms:
         print('frond-68k peripherals: skipped, no ROM')
         return 0
-    probes = build_probes(ROOT, args.sdk.expanduser())
+    requested = args.only or (PILOT_CHECKS if args.device in PILOTS else CHECKS)
+    probes = build_probes(args.sdk.expanduser(), {p for check in requested for p in NEEDS[check]})
     failed = 0
     with tempfile.TemporaryDirectory(prefix='frond-68k-peripherals-') as work:
         base = args.evidence.resolve() if args.evidence else Path(work)
@@ -1160,14 +1417,17 @@ def main():
             root.mkdir(parents=True, exist_ok=True)
             DEVICE = 'sony-clie-t415' if 'T400' in rom.name else args.device or 'palm-iiix'
             session = launcher_session(DEVICE, rom, root)
-            checks = args.only or [c for c in CHECKS if c not in OPT_IN and (DEVICE in IIIX_LIKE or c != 'tones')]
+            if DEVICE in PILOTS:
+                checks = args.only or [c for c in PILOT_CHECKS if c != 'backlight' or DEVICE in PALMPILOTS]
+            else:
+                checks = args.only or [c for c in CHECKS if c not in OPT_IN and (DEVICE in IIIX_LIKE or c != 'tones')]
             iiix_rom = images / 'Palm/IIIx/Palm-IIIx-3.1-en.rom'
             if 'beam' in checks and DEVICE != 'palm-iiix' and iiix_rom.is_file():
                 PEER['palm-iiix'] = launcher_session('palm-iiix', iiix_rom, root / 'peer-iiix')
             for check in checks:
                 try:
                     missing = [p for p in NEEDS[check] if p not in probes]
-                    if missing:
+                    if missing and (DEVICE not in PILOTS or check != 'sleep'):
                         raise Skip('no ' + ', '.join(missing) + ' probe')
                     print(f'{rom.name} {check}: ok, {RUN[check](rom, session, root, probes)}', flush=True)
                 except Skip as skip:

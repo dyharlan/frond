@@ -34,6 +34,12 @@ enum DeviceType5 {
     deviceTypePsionRevo = 29,
     deviceTypePsionRevoPlus = 30,
     deviceTypePsionRevo618c = 31,
+    deviceTypePilotProfessional = 32,
+    deviceTypePilotPersonal = 33,
+    deviceTypePilot1000 = 34,
+    deviceTypePilot5000 = 35,
+    deviceTypePilot2MbUpgrade = 36,
+    deviceTypePilotOriginal2MbUpgrade = 37,
     deviceTypeInvalid = -1
 };
 

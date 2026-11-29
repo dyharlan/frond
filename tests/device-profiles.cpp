@@ -22,6 +22,7 @@ static void danaInventory();
 static void danaWirelessInventory();
 static void ezProfiles();
 static void palmIiiProfile();
+static void pilotProfiles();
 static void vzProfiles();
 static void t415();
 static void rx1950();
@@ -36,6 +37,7 @@ int main() {
     static_assert(int(DisplayMode::mode_480x720) == 8 && int(DisplayMode::mode_480x320) == 10);
     zodiac2();
     pickerGroups();
+    pilotProfiles();
     std::set<std::string> names;
     std::set<int> types;
     unsigned desktopCount = 0;
@@ -58,7 +60,8 @@ int main() {
         desktopCount += deviceProfileSupportsDesktop5(p.deviceType);
         assert(deviceProfileSupportsDesktop5(p.deviceType) ==
                (p.deviceType == deviceTypeTX || p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeZire72 ||
-                p.deviceType == deviceTypeTG50 || deviceTypeIsZodiac5(p.deviceType) || p.board == DeviceBoard5::ez328 ||
+                p.deviceType == deviceTypeTG50 || deviceTypeIsZodiac5(p.deviceType) ||
+                p.board == DeviceBoard5::ez328 ||
                 p.deviceType == deviceTypeFrankenE2 || p.board == DeviceBoard5::vz328 || p.deviceType == deviceTypeRx1950 ||
                 deviceTypeIsPsionRevo5(p.deviceType)));
         assert((p.deviceType == deviceTypeZire72) == (p.board == DeviceBoard5::pxa270Zire72));
@@ -124,7 +127,7 @@ int main() {
         nor.resize(at + 12);
         assert(!inspect().profile && !inspect().hasHeader);
     }
-    assert(desktopCount == 30 && names.size() == 34 && types.size() == 32);
+    assert(desktopCount == 36 && names.size() == 40 && types.size() == 38);
     assert(std::string(deviceName5(deviceTypeTX)) == "palm-tx" && std::string(deviceName5(deviceTypeE2)) == "palm-e2");
     assert(deviceProfileNamed5("palm-tx")->capabilities.serial && deviceProfileNamed5("palm-e2")->capabilities.serial);
     // Unknown names are refused, including numbers, old ids, case and prefixes.
@@ -132,7 +135,7 @@ int main() {
         assert(!deviceProfileNamed5(name) && deviceTypeNamed5(name) == deviceTypeInvalid);
     }
     assert(!deviceProfileNamed5(nullptr) && !deviceName5(deviceTypeInvalid) && !deviceName5(99));
-    for (int id : {INT_MIN, -1, int(deviceTypePsionRevo618c) + 1, 99, INT_MAX}) {
+    for (int id : {INT_MIN, -1, int(deviceTypePilotOriginal2MbUpgrade) + 1, 99, INT_MAX}) {
         assert(!deviceProfile5(id) && !deviceProfileSupportsDesktop5(id));
         assert(!deviceProfileSupportsRam5(id, 32u << 20));
         assert(!deviceProfileSupportsDisplay5(id, 6));
@@ -385,7 +388,8 @@ int main() {
         assert(p.capabilities.modem == ((p.board == DeviceBoard5::ez328 && p.art != DeviceArt::m100 && p.art != DeviceArt::m105) ||
                                         (vzPalm(p) && p.deviceType != deviceTypeT415) || deviceTypeIsPsionRevo5(p.deviceType)));
     for (const auto& p : deviceProfiles5)
-        assert(p.capabilities.irPhone == (p.board == DeviceBoard5::ez328 || vzPalm(p) || p.deviceType == deviceTypeTX ||
+        assert(p.capabilities.irPhone == ((p.board == DeviceBoard5::ez328 && !deviceTypeIsPilot5(p.deviceType) &&
+                                          !deviceTypeIsPilotUpgrade5(p.deviceType)) || vzPalm(p) || p.deviceType == deviceTypeTX ||
                                           p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeE2 ||
                                           p.deviceType == deviceTypeZire72 || p.deviceType == deviceTypeSpitz || deviceTypeIsZodiac5(p.deviceType) ||
                                           deviceTypeIsPsionRevo5(p.deviceType)));
@@ -577,6 +581,43 @@ static Device68kRomInfo5 inspect68k(const std::vector<uint8_t>& rom) {
         std::memcpy(out, rom.data() + at, count);
         return true;
     });
+}
+
+static void pilotProfiles() {
+    auto rom = rom68k(0x80000, 1, 0, 0, 0, 0x10c00220, 0);
+    assert(!inspect68k(rom).profile);
+    std::memcpy(rom.data() + 0x30, "Palm Computing", sizeof("Palm Computing"));
+    const auto pilot = inspect68k(rom);
+    assert(pilot.profile == deviceProfile5(deviceTypePilot1000));
+    assert(pilot.profile->minRam == 128u * 1024);
+    const auto& pilot5000 = *deviceProfile5(deviceTypePilot5000);
+    assert(pilot5000.minRam == 512u * 1024 && deviceProfileTakes68kRom5(pilot5000, pilot));
+    assert(!deviceProfileTakes68kRom5(*deviceProfile5(deviceTypeIIIx), pilot));
+
+    std::memcpy(rom.data() + 0x200, "PADHTAL Library", sizeof("PADHTAL Library"));
+    const auto personal = inspect68k(rom);
+    assert(personal.profile == deviceProfile5(deviceTypePilotPersonal));
+    assert(personal.profile->minRam == 512u * 1024 && !deviceProfileTakes68kRom5(pilot5000, personal));
+    std::memcpy(rom.data() + 0x300, "Net Library", sizeof("Net Library"));
+    const auto pro = inspect68k(rom);
+    assert(pro.profile == deviceProfile5(deviceTypePilotProfessional));
+    assert(pro.profile->minRam == 1024u * 1024 && !deviceProfileNetworkHotSync5(*pro.profile));
+    assert(!deviceProfileTakes68kRom5(*personal.profile, pro));
+
+    rom[0x0f] = 1;
+    assert(!inspect68k(rom).profile);
+
+    auto upgrade = rom68k(0x128000, 2, 0, 0, 0, 0x10c08226, 0x128000);
+    assert(inspect68k(upgrade).profile == deviceProfile5(deviceTypePalmIII));
+    std::memcpy(upgrade.data() + 0x200, "16C650A Serial Driver", sizeof("16C650A Serial Driver"));
+    std::memcpy(upgrade.data() + 0x300, "IrSerial Library", sizeof("IrSerial Library"));
+    const auto gordon = inspect68k(upgrade);
+    assert(gordon.profile == deviceProfile5(deviceTypePilot2MbUpgrade) && gordon.profile->minRam == 2u * 1024 * 1024);
+    assert(!deviceProfileTakes68kRom5(*deviceProfile5(deviceTypePalmIII), gordon));
+    const auto& originalGordon = *deviceProfile5(deviceTypePilotOriginal2MbUpgrade);
+    assert(originalGordon.minRam == gordon.profile->minRam && originalGordon.art == DeviceArt::pilot5000);
+    assert(deviceProfileTakes68kRom5(originalGordon, gordon));
+    assert(!deviceProfileTakes68kRom5(originalGordon, pilot));
 }
 
 // Original's fallback clock before the guest sets one: the profile's CPU clock (312 MHz PXA270, 200 MHz
@@ -1243,7 +1284,7 @@ static void pickerGroups() {
             assert(false);
         }
         const unsigned year = p.released / 100, month = p.released % 100;
-        if (year < 1998 || year > 2010 || month < 1 || month > 12) {
+        if (year < 1996 || year > 2010 || month < 1 || month > 12) {
             std::cerr << p.name << " has no release date\n";
             assert(false);
         }
