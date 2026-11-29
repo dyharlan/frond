@@ -734,6 +734,9 @@ desktop: out/frond
 	+cmake --build $(DESKTOP_BUILD) --target frond-desktop --parallel $(BUILD_JOBS)
 	cp $(DESKTOP_BUILD)/frond-desktop out/frond-desktop.new
 	mv -f out/frond-desktop.new out/frond-desktop
+# The Windows installer helpers, when the MinGW-w64 compiler is there; Run Windows installer needs them.
+	@if command -v $(WINDOWS_SHIM_CXX) >/dev/null 2>&1 && command -v $(WINDOWS_SHIM_WINDRES) >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory installer-shims; fi
 
 test-desktop: desktop
 	cmake -S desktop -B $(DESKTOP_BUILD) -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFROND_PREPARED_SOURCE=$(CURDIR)/core -DBUILD_TESTING=ON -DFROND_DEV_PATHS=$(DESKTOP_DEV_PATHS)

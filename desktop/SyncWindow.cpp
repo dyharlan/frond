@@ -626,7 +626,15 @@ SyncWindow::SyncWindow(QWidget* parent) : QDialog(parent) {
     addButton(installs, installButtons, tr("Queue files…"), "installQueue", [this] { queueFiles(); });
     auto* runInstaller = addButton(installs, installButtons, tr("Run Windows installer…"), "runInstaller",
                                    [this] { runWindowsInstaller(); });
-    runInstaller->setEnabled(frondInstallerRunner::available());
+    const auto installerMissing = frondInstallerRunner::unavailableReason();
+    runInstaller->setEnabled(installerMissing.isEmpty());
+    if (!installerMissing.isEmpty()) {
+        runInstaller->setToolTip(installerMissing);
+        auto* missing = new QLabel(installerMissing, installs);
+        missing->setObjectName("installerMissing");
+        missing->setWordWrap(true);
+        installLayout->insertWidget(1, missing);
+    }
     removeFiles = addButton(installs, installButtons, tr("Remove"), "installRemove", [this] { removeQueued(); });
     tabs->addTab(installs, tr("Install queue"));
 
@@ -981,7 +989,12 @@ void SyncWindow::queueFiles() {
         std::vector<InstallerFile> unpacked;
         if (!IsInstallerFileName(file.name)) failed << tr("%1: Unsupported installer.").arg(text(file.name));
         else if (frondInstallerRunner::unpack(this, path, text(library.Root()), unpacked, error)) choosePayloads(unpacked, files);
-        else failed << tr("%1: %2").arg(text(file.name), error);
+        else {
+            // A setup program with nothing embedded has to be run, not queued.
+            if (error == QString::fromLatin1(frondSync::kNoInstallFiles))
+                error = tr("No install files inside. Use Run Windows installer… for this one.");
+            failed << tr("%1: %2").arg(text(file.name), error);
+        }
     }
     queuePayloads(files, std::move(failed));
 }

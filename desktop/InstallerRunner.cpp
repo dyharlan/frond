@@ -956,6 +956,21 @@ bool available() {
            helpers.exists("Instapp.exe") && helpers.exists("CEAppMgr.exe");
 }
 
+QString unavailableReason() {
+    if (available()) return {};
+    const QDir helpers(shims());
+#ifdef Q_OS_LINUX
+    if (runtime(helpers.path()).isEmpty()) return QObject::tr("Run Windows installer needs Wine, which isn't installed.");
+    if (wineServer().isEmpty()) return QObject::tr("Run Windows installer needs wineserver, which isn't installed (it comes with Wine).");
+#else
+    if (runtime(helpers.path()).isEmpty()) return QObject::tr("Run Windows installer isn't available on this system.");
+#endif
+    for (const auto* name : {"RunInstaller.exe", "InstAide.dll", "Instapp.exe", "CEAppMgr.exe"})
+        if (!helpers.exists(QString::fromLatin1(name)))
+            return QObject::tr("Run Windows installer needs the helper programs in %1. Build them with make installer-shims (needs the MinGW-w64 compilers), or use a Frond package that has them.").arg(QDir::toNativeSeparators(helpers.path()));
+    return QObject::tr("Run Windows installer isn't available.");
+}
+
 RunResult run(QWidget* parent, const QString& installer, const QString& user, bool windowsMobile,
               const QString& syncRoot, const QString& profileFolder, const QString& conduitUserKey,
               uint32_t conduitUserId) {
@@ -1306,7 +1321,7 @@ static bool unpackFiles(const ExtractionAttempt& attempt, const QString& install
     }
     if (attempt.stopped()) return false;
     // A normal MSI media cabinet is itself MSCF, which the raw fallback cannot distinguish.
-    std::string problem = "No Palm or Windows Mobile install files were found.";
+    std::string problem = frondSync::kNoInstallFiles;
     if (!inspectedMsiMedia && frondSync::UnpackInstaller(info.fileName().toStdString(), bytes, files, problem, true,
                                     [&] { return attempt.stopped(); })) return true;
     error = QString::fromStdString(problem);

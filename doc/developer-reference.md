@@ -1232,7 +1232,7 @@ The embedded desktop SL-C3000 creation check uses X11 and takes private inputs a
 | `out/frond` | The core only. |
 | `out/frond-68k` | The 68k Palm runner. |
 | `frond-jit` | Copy of `out/frond` for runs that name the JIT. |
-| `desktop` | The Qt app, `out/frond-desktop`. |
+| `desktop` | The Qt app, `out/frond-desktop`, and `out/installer-shims` when the MinGW-w64 compilers are installed. |
 | `test-zaurus-art` | Clamshell and folded layout, key hit areas and art. Optional `ZAURUS_ART_OUT` writes preview PNGs. |
 | `test-revo-art` | The Psion Revo art: lid, icon bar, keyboard and US and UK legends. Optional `REVO_ART_OUT` writes preview PNGs. |
 | `revo-boot-probe` | Build the Psion Revo boot probe. |
