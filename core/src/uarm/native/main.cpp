@@ -2491,7 +2491,7 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::string(argv[1]) == "--zaurus-cf")
         return frondZaurusCf::cliMain(std::vector<std::string>(argv + 2, argv + argc));
 
-    argparse::ArgumentParser program("frond-core", "0.20.0");
+    argparse::ArgumentParser program("frond-core", "0.21.0");
 
     program.add_description("Frond handheld emulator");
 
