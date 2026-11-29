@@ -992,7 +992,9 @@ void SyncWindow::queueFiles() {
         else {
             // A setup program with nothing embedded has to be run, not queued.
             if (error == QString::fromLatin1(frondSync::kNoInstallFiles))
-                error = tr("No install files inside. Use Run Windows installer… for this one.");
+                error = frondInstallerRunner::unavailableReason().isEmpty()
+                    ? tr("No install files inside. Use Run Windows installer… for this one.")
+                    : tr("No install files inside. %1").arg(frondInstallerRunner::unavailableReason());
             failed << tr("%1: %2").arg(text(file.name), error);
         }
     }

@@ -6,16 +6,17 @@
 
 namespace frondAudio {
 // Read only the compressed metadata and NOR prefix, with fixed-size buffers and bounded input.
-inline QByteArray sessionNorMd5(const QString& path) {
+// Calls take(bytes, count) with the session's NOR in order; false when the session has none.
+template <class Take> inline bool sessionNorStream(const QString& path, Take take) {
     const auto frond = QFileInfo(path).isDir() ? frondSessions::sessionFrondIn(path) : path;
     const auto header = frondSessions::readHeader(frond);
-    if (!frondSessions::openable(header)) return {};
+    if (!frondSessions::openable(header)) return false;
     QFile file(frond);
-    if (!file.open(QIODevice::ReadOnly) || !file.seek(48)) return {};
+    if (!file.open(QIODevice::ReadOnly) || !file.seek(48)) return false;
     quint64 skip = 0, left = 0;
     if (header.version >= 7) {
         const auto sizes = file.read(40);
-        if (sizes.size() != 40) return {};
+        if (sizes.size() != 40) return false;
         auto size64 = [&](int offset) {
             quint64 n = 0;
             for (int i = 0; i < 8; ++i) n |= quint64(uchar(sizes[offset + i])) << (8 * i);
@@ -23,14 +24,14 @@ inline QByteArray sessionNorMd5(const QString& path) {
         };
         skip = size64(0); left = size64(8);
         const auto count = file.read(4);
-        if (count.size() != 4) return {};
+        if (count.size() != 4) return false;
         const quint32 media = quint32(uchar(count[0])) | (quint32(uchar(count[1])) << 8) |
                               (quint32(uchar(count[2])) << 16) | (quint32(uchar(count[3])) << 24);
         const qint64 descriptorSize = header.version >= 8 ? 100 : 92;
-        if (media && !file.seek(file.pos() + qint64(media) * descriptorSize)) return {};
+        if (media && !file.seek(file.pos() + qint64(media) * descriptorSize)) return false;
     } else {
         const auto sizes = file.read(24);
-        if (sizes.size() != 24) return {};
+        if (sizes.size() != 24) return false;
         auto sizeAt = [&](int offset) {
             return quint32(uchar(sizes[offset])) | (quint32(uchar(sizes[offset + 1])) << 8) |
                    (quint32(uchar(sizes[offset + 2])) << 16) | (quint32(uchar(sizes[offset + 3])) << 24);
@@ -38,11 +39,10 @@ inline QByteArray sessionNorMd5(const QString& path) {
         skip = sizeAt(0); left = sizeAt(4);
     }
     const auto& profile = frondFirmware::profile(frondFirmware::deviceFromId(header.device));
-    if (skip > (1u << 20) || !deviceProfileNorSizeSupported5(profile.deviceType, left) || !left) return {};
+    if (skip > (1u << 20) || !deviceProfileNorSizeSupported5(profile.deviceType, left) || !left) return false;
     quint64 inputLeft = 2 * (skip + left) + 65536;
     z_stream stream{};
-    if (inflateInit(&stream) != Z_OK) return {};
-    QCryptographicHash digest(QCryptographicHash::Md5);
+    if (inflateInit(&stream) != Z_OK) return false;
     char input[65536], output[65536];
     bool valid = true;
     while (left && valid) {
@@ -60,13 +60,23 @@ inline QByteArray sessionNorMd5(const QString& path) {
         const quint64 count = capacity - stream.avail_out;
         const auto skipped = std::min(skip, count); skip -= skipped;
         const auto used = std::min(left, count - skipped);
-        if (used) digest.addData(QByteArrayView(output + skipped, qsizetype(used)));
+        if (used) take(output + skipped, qsizetype(used));
         left -= used;
         valid = (status == Z_OK || status == Z_STREAM_END) &&
                 (count || stream.avail_in != before) && (status != Z_STREAM_END || !left);
     }
     inflateEnd(&stream);
-    return valid && !left ? digest.result().toHex() : QByteArray();
+    return valid && !left;
+}
+inline QByteArray sessionNorMd5(const QString& path) {
+    QCryptographicHash digest(QCryptographicHash::Md5);
+    if (!sessionNorStream(path, [&](const char* data, qsizetype n) { digest.addData(QByteArrayView(data, n)); })) return {};
+    return digest.result().toHex();
+}
+inline QByteArray sessionNor(const QString& path) {
+    QByteArray nor;
+    if (!sessionNorStream(path, [&](const char* data, qsizetype n) { nor.append(data, n); })) return {};
+    return nor;
 }
 
 inline QByteArray norMd5(frondFirmware::Device device, const QString& session, const QString& nor) {
@@ -115,10 +125,13 @@ inline bool powerButtonSupported(frondFirmware::Device device, const QString& se
     for (const auto& variant : deviceFirmwareVariants5) hasVariant = hasVariant || (int(variant.deviceType) == int(device) && variant.disableSleep);
     if (!hasVariant) return true;
     if (!session.isEmpty()) {
-        const auto md5 = sessionNorMd5(session);
-        for (const auto& variant : deviceFirmwareVariants5)
-            if (int(variant.deviceType) == int(device) && variant.disableSleep && md5 == variant.fastAudioNorMd5) return false;
-        return true;
+        const auto bytes = sessionNor(session);
+        const auto info = deviceProfileInspectNor5(uint64_t(bytes.size()), [&](uint64_t at, uint8_t* out, size_t count) {
+            if (at > uint64_t(bytes.size()) || count > uint64_t(bytes.size()) - at) return false;
+            std::memcpy(out, bytes.constData() + at, count);
+            return true;
+        });
+        return !(info.variant && info.variant->disableSleep);
     }
     QFile file(nor);
     if (!file.open(QIODevice::ReadOnly)) return true;

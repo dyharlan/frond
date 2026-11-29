@@ -7,6 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ControllerTest {
+    @get:org.junit.Rule val tmp = org.junit.rules.TemporaryFolder()
+
     @Test
     fun aMachineWithoutAMapTakesItsDeviceTypesMapOnce() {
         val json = org.json.JSONObject().put("name", "Zodiac")
@@ -32,15 +34,45 @@ class ControllerTest {
         assertEquals(ControllerMap.defaults(Device.TX).keys, ControllerMap.decode(text, Device.TX).keys)
     }
 
+    private fun context(root: java.io.File) = object : android.content.ContextWrapper(null) {
+        override fun getFilesDir() = root
+    }
+
+    private fun machine(context: android.content.Context, id: String) {
+        val dir = Sessions.machine(context, id).apply { mkdirs() }
+        java.io.File(dir, "$id.json").writeText(
+            org.json.JSONObject().put("name", id).put("device", Device.TX.id).put("created", 1L).put("used", 1L)
+                .put("settings", org.json.JSONObject()).toString())
+    }
+
     @Test
     fun twoMachinesOfOneDeviceKeepTheirOwnMaps() {
-        val first = org.json.JSONObject()
-        val second = org.json.JSONObject()
-        ControllerMap.migrateMap(first) { "19:up" }
-        ControllerMap.migrateMap(second) { "19:up" }
-        first.put(ControllerMap.MACHINE_KEY, ControllerMap.defaults(Device.TX).assign(PalmButton.APP2, KeyEvent.KEYCODE_BUTTON_B).encode())
-        assertEquals("19:up", ControllerMap.migrateMap(second) { null }.first)
-        assertEquals(PalmButton.APP2, ControllerMap.decode(ControllerMap.migrateMap(first) { null }.first, Device.TX).keys[KeyEvent.KEYCODE_BUTTON_B])
+        val context = context(tmp.newFolder("files"))
+        machine(context, "first")
+        machine(context, "second")
+        assertEquals("19:up", Sessions.controllerMap(context, "first") { "19:up" })
+        assertEquals("19:up", Sessions.controllerMap(context, "second") { "19:up" })
+        val changed = ControllerMap.defaults(Device.TX).assign(PalmButton.APP2, KeyEvent.KEYCODE_BUTTON_B).encode()
+        Sessions.setControllerMap(context, "first", changed)
+        // The other machine and a later type map don't touch it.
+        assertEquals("19:up", Sessions.controllerMap(context, "second") { null })
+        assertEquals(PalmButton.APP2, ControllerMap.decode(Sessions.controllerMap(context, "first") { "20:down" }, Device.TX).keys[KeyEvent.KEYCODE_BUTTON_B])
+    }
+
+    @Test
+    fun aDuplicateStartsWithTheMapOfItsSource() {
+        val context = context(tmp.newFolder("files"))
+        machine(context, "source")
+        val changed = ControllerMap.defaults(Device.TX).assign(PalmButton.APP2, KeyEvent.KEYCODE_BUTTON_B).encode()
+        Sessions.controllerMap(context, "source") { "19:up" }
+        Sessions.setControllerMap(context, "source", changed)
+        val source = Sessions.read(context, "source")!!
+        assertEquals(null, Sessions.duplicate(context, source))
+        val copy = Sessions.list(context).single { it.id != "source" }
+        assertEquals(changed, Sessions.controllerMap(context, copy.id) { null })
+        // Changing the copy leaves the source alone.
+        Sessions.setControllerMap(context, copy.id, "19:down")
+        assertEquals(changed, Sessions.controllerMap(context, "source") { null })
     }
 
     @Test

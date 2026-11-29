@@ -88,6 +88,7 @@ struct Hub::Attach {
     QString ownFolder, ownCall;
     QByteArray ownOutput;
     qint64 ownStarted{-100000};
+    qint64 ownPhoneStarted{-100000};
     QLocalSocket* core{nullptr};
     bool coreUp{false};
     qint64 nextCoreTry{0};
@@ -1178,7 +1179,8 @@ QJsonObject Hub::status(const Attach* a) const {
         if (a->link == QLatin1String("radio")) {
             o["peer"] = QCoreApplication::translate("frondLink", "This Frond");
             if (a->privateRadio()) {
-                o["state"] = radioProgram().isEmpty() ? "noradio" : phoneProgram().isEmpty() ? "nophone" : "radio";
+                const bool radioRuns = a->ownRadio && a->ownRadio->state() != QProcess::NotRunning;
+                o["state"] = radioProgram().isEmpty() || !radioRuns ? "noradio" : phoneProgram().isEmpty() ? "nophone" : "radio";
                 o["private"] = true;
                 if (!a->ownCall.isEmpty()) o["call"] = a->ownCall;
                 return o;
@@ -1479,9 +1481,10 @@ void Hub::ownTick(Attach* a) {
         return;
     }
     if (a->ownPhone && a->ownPhone->state() != QProcess::NotRunning) return;
-    if (now() - a->ownStarted < kRadioStartMs) return;
+    if (now() - a->ownStarted < kRadioStartMs || now() - a->ownPhoneStarted < kRadioStartMs) return;
     const auto program = phoneProgram();
     if (program.isEmpty()) return;
+    a->ownPhoneStarted = now();
     if (a->ownPhone) { a->ownPhone->disconnect(this); a->ownPhone->deleteLater(); }
     a->ownCall.clear();
     a->ownOutput.clear();
@@ -1734,7 +1737,7 @@ void Hub::btReroute(const QString& hex) {
 }
 
 bool Hub::radioWanted() const {
-    for (const auto* k : controllers) if (k->wantsRadio) return true;
+    for (const auto* k : controllers) if (k->wantsRadio && !(k->owner && k->owner->privateRadio())) return true;
     for (const auto* a : attaches) if (a->bt() && a->link == QLatin1String("radio") && !a->privateRadio()) return true;
     return false;
 }

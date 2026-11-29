@@ -847,9 +847,9 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     connect(psionModelBox, qOverload<int>(&QComboBox::activated), this, [this, savedSetting] {
         savedSetting([this](auto& prefs) { prefs.mako = psionModelBox->currentData() == "mako"; });
     });
-    connect(rumbleToggle, &QCheckBox::clicked, this, [this](bool on) {
+    connect(rumbleToggle, &QCheckBox::clicked, this, [this] {
         liveDisplay("rumble");
-        palmHolder->setRumble(on && rumbleCue);
+        palmHolder->setRumble(runningPreferences.rumble && rumbleCue);
     });
     connect(fastAudioToggle, &QCheckBox::clicked, this, [this, savedSetting](bool on) {
         savedSetting([on](auto& prefs) { prefs.fastAudio = on; });

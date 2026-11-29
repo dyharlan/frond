@@ -891,6 +891,41 @@ class SessionStoreTest : public QObject {
         QVERIFY(!QFileInfo::exists(filePath(folder(), "Busy") + ".lock"));
         QVERIFY(!QFileInfo::exists(machineDir(folder(), "Busy")));
     }
+    // The Power button follows the NOR's identity and layout, in a session and in a NOR file.
+    void powerButtonFollowsNorIdentity() {
+        const auto& v = deviceFirmwareVariants5[0];
+        auto build = [&](bool denvfs) {
+            QByteArray nor(int(v.norSize), '\0');
+            auto put32 = [&](size_t at, quint32 value) { for (int i = 0; i < 4; ++i) nor[int(at) + i] = char(value >> (8 * i)); };
+            const size_t at = v.headerOffset;
+            put32(at + 8, 0xfeedbeef);
+            const QByteArray card = denvfs ? QByteArray(v.cardName) : QByteArray("Other");
+            nor.replace(int(at + 0x10), int(card.size()), card);
+            nor.replace(int(at + 0x30), int(strlen(v.manufacturer)), v.manufacturer);
+            put32(at + 0x6c, quint32(v.norSize - at));
+            put32(at + 0x80, v.companyId);
+            put32(at + 0x84, v.halId);
+            return nor;
+        };
+        auto session = [&](const QString& name, const QByteArray& nor) {
+            auto bytes = header(6, "palm-e2").left(40);
+            for (quint32 value : {0u, 0u, 4u, quint32(nor.size()), 0u, 0u, 0u, 0u})
+                for (int i = 0; i < 4; ++i) bytes.append(char(value >> (8 * i)));
+            bytes += qCompress("meta" + nor + "trailing").mid(4);
+            const auto path = filePath(folder(), name); write(path, bytes);
+            return path;
+        };
+        const auto e2 = frondFirmware::deviceFromId("palm-e2");
+        const auto denvfs = build(true), other = build(false);
+        QVERIFY(!frondAudio::powerButtonSupported(e2, session("DenvfsSession", denvfs), {}));
+        QVERIFY(frondAudio::powerButtonSupported(e2, session("OtherSession", other), {}));
+        QVERIFY(frondAudio::powerButtonSupported(e2, session("PlainSession", QByteArray(int(v.norSize), '\0')), {}));
+        const auto denvfsFile = filePath(folder(), "denvfs.rom"), otherFile = filePath(folder(), "other.rom");
+        write(denvfsFile, denvfs); write(otherFile, other);
+        QVERIFY(!frondAudio::powerButtonSupported(e2, {}, denvfsFile));
+        QVERIFY(frondAudio::powerButtonSupported(e2, {}, otherFile));
+        QVERIFY(frondAudio::powerButtonSupported(frondFirmware::deviceFromId("palm-tx"), {}, denvfsFile));
+    }
     void sessionNorDigest() {
         const QByteArray nor(16 << 20, char(0x61));
         auto bytes = header(6, "palm-tx").left(40);
