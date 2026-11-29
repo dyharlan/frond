@@ -741,8 +741,12 @@ for line in s.makefile('rb'):
         QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("stop")->isEnabled(), 5000);
         QFile args(source.fileName()+".args"); QVERIFY(args.open(QIODevice::ReadOnly));
         QVERIFY(args.readAll().contains("--no-rumble"));
-        // The unknown event is skipped and the rumble one reaches the Palm's holder.
-        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<PalmHolder*>()->rumbleShown(), 5000);
+        // The unknown event is skipped; with Rumble off the cue stays hidden, and turning Rumble on shows it.
+        auto* holder = window.findChild<PalmHolder*>();
+        QTest::qWait(500);
+        QVERIFY(!holder->rumbleShown());
+        window.findChild<QCheckBox*>("runningRumble")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(holder->rumbleShown(), 5000);
         window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 5000);
         QSettings().clear();
     }
