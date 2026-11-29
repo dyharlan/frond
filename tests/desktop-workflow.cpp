@@ -47,6 +47,7 @@
 #include "ConnectionsWindow.h"
 #include "CardsWindow.h"
 #include "SyncWindow.h"
+#include "InstallerRunner.h"
 #include "SyncFiles.h"
 #include <QDialogButtonBox>
 #include <QTableWidget>
@@ -7913,6 +7914,43 @@ for line in s.makefile('rb'):
         window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 10000);
         QDir(managedFolder()).removeRecursively();
         QSettings().clear();
+    }
+    // Run Windows installer… is greyed with the reason as its tooltip and under the Install queue: Wine first, then the helpers.
+    void installerMissing() {
+        const auto path = qgetenv("PATH");
+        QTemporaryDir bin;
+        QVERIFY(bin.isValid());
+        auto check = [](const QString& expected) {
+            auto* manager = new SyncWindow;
+            auto* run = manager->findChild<QPushButton*>("runInstaller");
+            auto* label = manager->findChild<QLabel*>("installerMissing");
+            QVERIFY(run && label);
+            QVERIFY(!run->isEnabled());
+            QCOMPARE(run->toolTip(), expected);
+            QCOMPARE(label->text(), expected);
+            QCOMPARE(frondInstallerRunner::unavailableReason(), expected);
+            delete manager;
+        };
+        qputenv("PATH", bin.path().toLocal8Bit());
+        check("Run Windows installer needs Wine, which isn't installed.");
+        auto fake = [&](const char* name) {
+            QFile file(bin.filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("#!/bin/sh\nexit 0\n");
+            file.close();
+            file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        };
+        fake("wine");
+        check("Run Windows installer needs wineserver, which isn't installed (it comes with Wine).");
+        fake("wineserver");
+        const auto helpers = QCoreApplication::applicationDirPath() + "/installer-shims";
+        if (QDir(helpers).exists("RunInstaller.exe")) {
+            qputenv("PATH", path);
+            QSKIP("installer-shims sits beside the test binary");
+        }
+        check(QString("Run Windows installer needs the helper programs in %1. Build them with make installer-shims (needs the MinGW-w64 "
+                      "compilers), or use a Frond package that has them.").arg(QDir::toNativeSeparators(helpers)));
+        qputenv("PATH", path);
     }
     // Serial lists Direct PPP on a 68k Palm only; the Display panel's Model, Rumble and Low-latency audio rows follow the device.
     void parityRows() {
