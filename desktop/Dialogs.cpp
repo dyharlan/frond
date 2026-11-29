@@ -901,6 +901,7 @@ void MachineSettings::setDevice(Device device) {
     audio->setToolTip(soundSupported ? QString() : device == Device::automatic ? tr("Choose firmware first") :
         tr("Not available on the %1 yet").arg(frondFirmware::deviceName(device)));
     const bool supported = frondAudio::lowLatencyAvailable(device);
+    fastAudio->setVisible(supported || device == Device::automatic || !frondFirmware::isPsion(device));
     fastAudio->setEnabled(supported);
     fastAudio->setToolTip(supported ? QString() : device == Device::automatic ? tr("Choose firmware first") :
         tr("Not available on the %1 yet").arg(frondFirmware::deviceName(device)));

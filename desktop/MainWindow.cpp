@@ -1947,6 +1947,7 @@ void MainWindow::refresh() {
     note(soundToggle, caps.sound, {});
     // A 68k device's missing hardware isn't shown at all; on the others it's greyed.
     const bool m68k = frondFirmware::runs68k(currentDevice());
+    const bool listsPresentOnly = runningRules::traitsFor(currentDevice()).listsPresentOnly;
     auto shown = [&](bool present, std::initializer_list<QWidget*> widgets) {
         for (auto* w : widgets) w->setVisible(present);
     };
@@ -1965,14 +1966,14 @@ void MainWindow::refresh() {
     }
     shown(!frondFirmware::serialAbsent(currentDevice()), {serialLabel, serial, serialPort});
     if (frondFirmware::serialAbsent(currentDevice())) serialState->setVisible(false);
-    shown(!m68k || supportsNetwork, {networkLabel, network});
-    shown(!m68k || infraredKeyboard, {keyboardLabel, keyboard});
-    shown(!m68k || caps.usb, {usbLabel, usb, usbPort});
-    shown(!m68k || caps.bluetooth, {bluetoothLabel, bluetooth, bluetoothSocket});
-    shown(!m68k || caps.microphone, {microphoneLabel, microphoneToggle});
+    shown(!listsPresentOnly || supportsNetwork, {networkLabel, network});
+    shown(!listsPresentOnly || infraredKeyboard, {keyboardLabel, keyboard});
+    shown(!listsPresentOnly || caps.usb, {usbLabel, usb, usbPort});
+    shown(!listsPresentOnly || caps.bluetooth, {bluetoothLabel, bluetooth, bluetoothSocket});
+    shown(!listsPresentOnly || caps.microphone, {microphoneLabel, microphoneToggle});
     shown(frondFirmware::profile(currentDevice()).frontend.camera, {cameraLabel, cameraBox});
     if (!frondFirmware::profile(currentDevice()).frontend.camera) cameraState->setVisible(false);
-    if (m68k) for (auto* state : {usbState, bluetoothState}) state->setVisible(false);
+    if (listsPresentOnly) for (auto* state : {usbState, bluetoothState}) state->setVisible(false);
     shown(frondFirmware::lcdContrast(currentDevice()), {contrastLabel, contrast});
     shown(!m68k, {mipsToggle});
     shown(embedded, {sizeLabel, sizeSlider});
@@ -2054,7 +2055,7 @@ void MainWindow::refresh() {
     irdaPort->setVisible(!irda->currentData().toString().startsWith("link:"));
     bluetooth->setEnabled(editable && caps.bluetooth);
     bluetoothSocket->setEnabled(caps.bluetooth && bluetooth->currentData() == "socket"); bluetoothSocket->setReadOnly(!editable);
-    if (!m68k || caps.bluetooth) bluetoothSocket->setVisible(bluetooth->currentData() == "socket");
+    if (!listsPresentOnly || caps.bluetooth) bluetoothSocket->setVisible(bluetooth->currentData() == "socket");
     bluetooth->setToolTip(caps.bluetooth ? QString() : reason);
     // Which card buttons show follows the card's state, as on Android.
     const bool memoryStick = this->memoryStick();
@@ -2066,10 +2067,11 @@ void MainWindow::refresh() {
     auto traits = runningRules::traitsFor(currentDevice());
     traits.syncManager = protocol != frondDesktopSync::Protocol::none;
     const bool guest = traits.guestServices;
-    appsPanel->setEnabled(enabled && (guest || traits.cardInstall || zaurus));
+    const bool sisInstall = frondFirmware::isPsion(currentDevice());
+    appsPanel->setEnabled(enabled && (guest || traits.cardInstall || zaurus || sisInstall));
     appsPanel->setInstallOnly(!guest, !guest && traits.cardInstall);
     appsPanel->setPackageQueue(zaurus);
-    appsPanel->setToolTip(guest || traits.cardInstall || zaurus ? QString() : reason);
+    appsPanel->setToolTip(guest || traits.cardInstall || zaurus || sisInstall ? QString() : reason);
     zaurusSdFamilyRow->setVisible(zaurus && supported);
     zaurusSdFamily->setEnabled(enabled && !cardInserted && !zaurusSdFamilyState.isEmpty());
     const bool psion = frondFirmware::isPsion(currentDevice());
@@ -2118,7 +2120,7 @@ void MainWindow::refresh() {
     installBenchAction->setEnabled(enabled && guest);
     hardResetButton->setEnabled(runningRules::hardResetEnabled(enabled, traits));
     hardResetButton->setToolTip(traits.hardReset ? QString() : reason);
-    storageHeading->setVisible(!m68k || linkedCards);
+    storageHeading->setVisible(!listsPresentOnly || linkedCards);
     storageHeading->setEnabled(supported);
     sdStatus->setEnabled(supported);
     const bool known = sdKnown && running && supported;
@@ -2127,7 +2129,7 @@ void MainWindow::refresh() {
     palmWifiCard->setText(palmWifiInserted ? tr("Eject Palm Wi-Fi Card") : tr("Insert Palm Wi-Fi Card"));
     sdStatus->setText(!supported ? tr("Not available yet") : !known ? tr("Not known") : !cardPresent ? tr("No card") : cardInserted ? tr("Inserted") : tr("Ejected"));
     // The picker button already says "No card" or the card's name, and Eject shows it's in.
-    sdStatus->setVisible((!m68k || linkedCards) && (!known || (cardPresent && !cardInserted)));
+    sdStatus->setVisible((!listsPresentOnly || linkedCards) && (!known || (cardPresent && !cardInserted)));
     sdReinsert->setVisible(known && cardPresent && !cardInserted);
     sdExchange->setVisible(known && cardPresent && (!zaurus || !cardInserted));
     sdEject->setVisible(known && cardInserted);
@@ -4440,23 +4442,25 @@ void MainWindow::dropEvent(QDropEvent* event) {
     event->acceptProposedAction();
     installFiles(paths);
 }
-// Drops install on the same devices Ctrl+I does: Palm OS with guest services, or Windows CE onto the SD card.
+// Drops install on the same devices Ctrl+I does: Palm OS with guest services, Windows CE onto the SD card, or a Psion (.sis).
 bool MainWindow::installDropAllowed() const {
     const auto device = currentDevice();
     return client.running() && ((frondFirmware::palmOs(device) && frondFirmware::guestServices(device)) ||
-                                frondFirmware::installsToCard(device) || frondFirmware::isZaurus(device));
+                                frondFirmware::installsToCard(device) || frondFirmware::isZaurus(device) ||
+                                frondFirmware::isPsion(device));
 }
 // Palm databases, or any file for a device that installs onto its SD card.
 QStringList MainWindow::installPaths(const QMimeData* data) const {
     const auto device = currentDevice();
     const bool anyFile = frondFirmware::installsToCard(device);
+    const bool psion = frondFirmware::isPsion(device);
     const bool zaurus = frondFirmware::isZaurus(device);
     QStringList out;
     for (const auto& url : data->urls()) {
         const auto path = url.toLocalFile();
         const auto suffix = QFileInfo(path).suffix().toLower();
         if (path.isEmpty() || !QFileInfo(path).isFile()) continue;
-        if (anyFile || (zaurus ? suffix == "ipk" : suffix == "prc" || suffix == "pdb" || suffix == "pqa")) out << path;
+        if (anyFile || (psion ? suffix == "sis" : zaurus ? suffix == "ipk" : suffix == "prc" || suffix == "pdb" || suffix == "pqa")) out << path;
     }
     return out;
 }

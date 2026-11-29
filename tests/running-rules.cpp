@@ -219,6 +219,12 @@ class RunningRulesTest : public QObject {
         QVERIFY(buttons(traitsFor(named("palm-tx")), s).applications);
         QVERIFY(!traitsFor(named("palm-tx")).cardInstall);
     }
+    // The Revo hard resets and takes .sis installs through the Applications panel.
+    void revoHardReset() {
+        const auto t = traitsFor(Device(deviceTypePsionRevo));
+        State s; s.ready = true; s.beamOff = true;
+        QVERIFY(!t.guestServices && t.hardReset && hardResetEnabled(true, t) && row(t, s, Id::HardReset).enabled);
+    }
     // The panel's Hard reset button goes off with the other running controls, on every device.
     void hardResetButtonFollowsTheControls() {
         for (auto* id : devices()) {

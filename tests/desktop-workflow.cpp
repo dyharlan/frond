@@ -488,6 +488,8 @@ for line in s.makefile('rb'):
         if pathlib.Path(name).name.startswith('bad'):
             s.sendall(i+b'\terror\tinstall\t'+b'Not a Palm database.'.hex().encode()+b'\n'); continue
     message={b'keyboard-state':b'detached',b'network-state':b'disabled',b'sd-state':b'inserted'}.get(cmd,b'done')
+    dev=log.with_name('device')
+    if cmd==b'device-state' and dev.exists(): message=dev.read_bytes()
     s.sendall(i+b'\tok\tresult\t'+message.hex().encode()+b'\n')
     if cmd==b'quit': break
 )PY");
@@ -7752,6 +7754,42 @@ for line in s.makefile('rb'):
         QVERIFY(text.contains("bad1.prc: Not a Palm database.") && text.contains("bad2.pdb: Not a Palm database."));
         QVERIFY(!text.contains("one.prc") && !text.contains("three.prc"));
         window.findChild<QMessageBox*>()->close();
+        window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 10000);
+        QDir(managedFolder()).removeRecursively();
+        QSettings().clear();
+    }
+    // The Revo installs .sis files from the Applications panel and by drop, can hard reset, and lists only the
+    // hardware it has.
+    void revoInstallAndRows() {
+        cardsReset();
+        QSettings().clear(); QSettings().setValue("resume", false);
+        QTemporaryDir files;
+        const auto core = fakeInstallCore(files.path());
+        { QFile id(files.filePath("device")); QVERIFY(id.open(QIODevice::WriteOnly)); id.write("psion-revo"); }
+        const auto machine = cardsMachine("Psion Revo", false, "psion-revo");
+        MainWindow window(core);
+        window.show();
+        window.openSession(machine + "/Psion Revo.frond", true);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("installApp")->isEnabled(), 20000);
+        QVERIFY(window.findChild<QWidget*>("appsPanel")->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(!window.findChild<QWidget*>("otherApp")->isEnabled(), 3000);
+        QVERIFY(window.findChild<QPushButton*>("hardReset")->isEnabled());
+        for (const char* name : {"networkMode", "keyboardAttached", "usbMode", "bluetoothMode", "microphone"})
+            QVERIFY2(window.findChild<QWidget*>(name)->isHidden(), name);
+        QVERIFY(window.findChild<QWidget*>("sdState") == nullptr || window.findChild<QWidget*>("sdState")->isHidden());
+        QFile(files.filePath("App.sis")).open(QIODevice::WriteOnly);
+        QFile(files.filePath("App.prc")).open(QIODevice::WriteOnly);
+        auto* mime = new QMimeData;
+        mime->setUrls({QUrl::fromLocalFile(files.filePath("App.sis")), QUrl::fromLocalFile(files.filePath("App.prc"))});
+        QDragEnterEvent enter(QPoint(5, 5), Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&window, &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(QPointF(5, 5), Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&window, &drop);
+        const auto log = files.path() + "/installs";
+        const auto read = [&] { QFile f(log); return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts) : QStringList(); };
+        QTRY_COMPARE_WITH_TIMEOUT(read(), QStringList({files.filePath("App.sis")}), 5000);
+        delete mime;
         window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 10000);
         QDir(managedFolder()).removeRecursively();
         QSettings().clear();
