@@ -505,7 +505,7 @@ private fun DisplaySheet(model: RunningModel, state: RunningBarState, actions: R
         RunningSheets.Group.GAME_CONTROLLER -> {
             val context = androidx.compose.ui.platform.LocalContext.current
             SheetAction("Set controls") {
-                state.controls = ControlsEditor(context, device)
+                state.controls = ControlsEditor(context, model.sessionId, model.name, device)
                 actions.openSheet(Sheet.CONTROLS)
             }
         }

@@ -773,7 +773,8 @@ class RunningModel(
         }
     }
 
-    private val sessionId = Sessions.forPath(activity.applicationContext, FrondActivity.running?.session)?.id
+    // The running machine's session id, null when it has none.
+    internal val sessionId = Sessions.forPath(activity.applicationContext, FrondActivity.running?.session)?.id
     private fun machineSettings() = sessionId?.let { Sessions.read(activity.applicationContext, it)?.settings } ?: MachineSettings()
 
     // The physical switch is part of the guest session, independent of machine preferences.

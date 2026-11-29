@@ -43,6 +43,8 @@ import java.io.File
 open class FrondActivity : SDLActivity() {
     private lateinit var link: ControlLink
     private var sessionPath: String? = null
+    // The running machine's session id, for its controller map.
+    private var machineId: String? = null
     @Volatile private var leaving = false
     @Volatile private var quitSent = false
     // Set when the final save on leaving succeeded: a linked card then goes back to Cards.
@@ -258,7 +260,10 @@ open class FrondActivity : SDLActivity() {
             cameraPermissionGranted = savedInstanceState.getBoolean(STATE_CAMERA_GRANTED)
         // The core names a new machine's file on its first save, so an older path may not be the one in use.
         sessionPath = Sessions.resolve(this, intent?.getStringExtra(EXTRA_SESSION))
-        machineSettings = Sessions.forPath(this, sessionPath)?.settings ?: MachineSettings()
+        Sessions.forPath(this, sessionPath).let {
+            machineSettings = it?.settings ?: MachineSettings()
+            machineId = it?.id
+        }
         recordKey = machineSettings.recordKey
         val device = launchDevice()
         runningDevice = device.unresolvedFirmware()
@@ -858,8 +863,8 @@ open class FrondActivity : SDLActivity() {
     // Picks up Settings > Controller edits made while this machine was running (onPause let go of every button).
     private fun reloadControllerMaps() {
         if (leaving || !::runningDevice.isInitialized) return
-        controller.replaceMap(ControllerMap.load(this, runningDevice))
-        zodiacPad?.replaceMap(ControllerMap.load(this, launchDevice()))
+        controller.replaceMap(ControllerMap.load(this, machineId, runningDevice, launchDevice()))
+        zodiacPad?.replaceMap(ControllerMap.load(this, machineId, launchDevice()))
     }
 
     private fun configureController(device: Device) {
@@ -867,14 +872,14 @@ open class FrondActivity : SDLActivity() {
         val buttons = PalmButtons(device, link, cacheDir)
         buttons.padAttached = padAttached
         palmButtons = buttons
-        controller = ControllerInput(ControllerMap.load(this, device), buttons::press)
+        controller = ControllerInput(ControllerMap.load(this, machineId, device, launchDevice()), buttons::press)
     }
 
     // Controller mapping for this device from Settings, and releases when a controller goes away.
     private fun addController() {
         configureController(runningDevice)
         if (launchDevice().zodiac) {
-            zodiacPad = ZodiacPad(ControllerMap.load(this, launchDevice()), ZodiacPad::push)
+            zodiacPad = ZodiacPad(ControllerMap.load(this, machineId, launchDevice()), ZodiacPad::push)
         }
         if (launchDevice().vibrate) {
             rumble = Rumble(this, notification = launchDevice().runs68k).also { it.enabled = machineSettings.rumble }

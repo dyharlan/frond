@@ -8,6 +8,52 @@ import org.junit.Test
 
 class ControllerTest {
     @Test
+    fun aMachineWithoutAMapTakesItsDeviceTypesMapOnce() {
+        val json = org.json.JSONObject().put("name", "Zodiac")
+        var asked = 0
+        val (text, changed) = ControllerMap.migrateMap(json) { asked++; "19:up" }
+        assertEquals("19:up", text)
+        assertTrue(changed)
+        assertEquals("19:up", json.getString(ControllerMap.MACHINE_KEY))
+        // Once it has its own, the type's map is never read again, even if it changes.
+        val (again, changedAgain) = ControllerMap.migrateMap(json) { asked++; "20:down" }
+        assertEquals("19:up", again)
+        assertFalse(changedAgain)
+        assertEquals(1, asked)
+    }
+
+    @Test
+    fun aMachineWithNoTypeMapKeepsTheDefaults() {
+        val json = org.json.JSONObject()
+        val (text, changed) = ControllerMap.migrateMap(json) { null }
+        assertEquals(null, text)
+        assertFalse(changed)
+        assertFalse(json.has(ControllerMap.MACHINE_KEY))
+        assertEquals(ControllerMap.defaults(Device.TX).keys, ControllerMap.decode(text, Device.TX).keys)
+    }
+
+    @Test
+    fun twoMachinesOfOneDeviceKeepTheirOwnMaps() {
+        val first = org.json.JSONObject()
+        val second = org.json.JSONObject()
+        ControllerMap.migrateMap(first) { "19:up" }
+        ControllerMap.migrateMap(second) { "19:up" }
+        first.put(ControllerMap.MACHINE_KEY, ControllerMap.defaults(Device.TX).assign(PalmButton.APP2, KeyEvent.KEYCODE_BUTTON_B).encode())
+        assertEquals("19:up", ControllerMap.migrateMap(second) { null }.first)
+        assertEquals(PalmButton.APP2, ControllerMap.decode(ControllerMap.migrateMap(first) { null }.first, Device.TX).keys[KeyEvent.KEYCODE_BUTTON_B])
+    }
+
+    @Test
+    fun settingsListsEachMachineByDeviceThenName() {
+        val dir = java.io.File("unused")
+        fun session(name: String, device: Device?, old: Boolean = false) = Session(name, name, device, 0L, 0L, dir, old)
+        val list = controllerMachines(listOf(session("b", Device.E2), session("Old", Device.TX, old = true),
+            session("a", Device.E2), session("Tx", Device.TX), session("Gone", null)))
+        val e2 = Device.shown.indexOf(Device.E2) < Device.shown.indexOf(Device.TX)
+        assertEquals(if (e2) listOf("a", "b", "Tx") else listOf("Tx", "a", "b"), list.map { it.name })
+    }
+
+    @Test
     fun defaultsForTheTx() {
         val map = ControllerMap.defaults(Device.TX)
         assertEquals(PalmButton.UP, map.keys[KeyEvent.KEYCODE_DPAD_UP])

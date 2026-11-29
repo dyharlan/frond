@@ -272,6 +272,7 @@ object Sessions {
                 if (error != null) return error
                 return try {
                     write(context, Session(id, name, device, System.currentTimeMillis(), System.currentTimeMillis(), dest, settings = s.settings))
+                    controllerMap(context, s.id) { null }?.let { setControllerMap(context, id, it) }
                     File(dest, COPY_PART).delete()
                     null
                 } catch (e: Exception) {
@@ -297,6 +298,26 @@ object Sessions {
         SessionMetadata.update(meta(context, id)) { json ->
             json.put("settings", change(MachineSettings.from(json.optJSONObject("settings"))).json())
         }
+    }
+
+    // The machine's controller map text (ControllerMap.encode), or null for the defaults. A machine
+    // without one takes `typeMap` once (ControllerMap.migrateMap). Null for a machine that's gone.
+    fun controllerMap(context: Context, id: String, typeMap: () -> String?): String? = try {
+        val file = meta(context, id)
+        if (id.isEmpty() || !file.isFile) null
+        else SessionMetadata.locked(file) {
+            val json = JSONObject(file.readText())
+            val (text, changed) = ControllerMap.migrateMap(json, typeMap)
+            if (changed) SessionMetadata.writeUnlocked(file, json)
+            text
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    fun setControllerMap(context: Context, id: String, text: String) {
+        if (id.isEmpty() || !meta(context, id).isFile) return
+        SessionMetadata.update(meta(context, id)) { it.put(ControllerMap.MACHINE_KEY, text) }
     }
 
     // For a machine folder or a file in one, the session file the core reads and saves there;
