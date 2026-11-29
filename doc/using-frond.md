@@ -391,7 +391,7 @@ Android asks for the local network permission when Connections opens and when a 
 
 In a machine's settings (Edit settings… on Linux, Edit settings on Android) and in the Connections panel while it runs, the Infrared, Serial and Bluetooth rows list Off, the local choices, then the connections by name:
 
-- Infrared and Serial: on Linux Off, Terminal (PTY), Wait for a peer, then This computer and the paired installs. On Android Off, then the paired installs.
+- Infrared and Serial: on Linux Off, Terminal (PTY), Wait for a peer, then This computer and the paired installs. On Android Off, Wait for a peer, then the paired installs.
 - Bluetooth: Off, This Frond, then the paired installs. On Linux there is also Controller socket. This computer isn't listed, as machines on one computer share This Frond's radio.
 
 Pick the same kind on both sides, for example Infrared on the E2 set to your phone's name and Infrared on the phone's machine set to the computer's name. A machine whose connection has been forgotten shows "Unknown connection" and acts as Off. The choice is saved with each machine and applied every time it starts.
@@ -410,17 +410,17 @@ Bluetooth over a connection uses one radio for the pair. Bluetooth radio in the 
 
 ### Endpoints
 
-Without a connection, serial, USB HotSync and infrared beaming have an endpoint setting on Linux:
+Without a connection, serial, USB HotSync and infrared beaming have an endpoint setting:
 
 - Off (the default).
-- Terminal (PTY), where Frond prints a `/dev/pts/N` path for a terminal program or pilot-link.
+- Terminal (PTY), where Frond prints a `/dev/pts/N` path for a terminal program or pilot-link (Linux only).
 - Wait for a peer listens on a port on 127.0.0.1 and takes one client at a time.
 
 The choice is saved with each machine. A status line shows the endpoint and whether a peer is connected. Changing the choice while the machine runs closes the old connection. Nothing from the host is saved in a session, and reset, true sleep and loading a session close the connection.
 
 On Android, infrared, Bluetooth, serial, USB HotSync and the gdb server all go over the network, to another Frond or to the link tools below on a computer. Wait for a peer on Android has an Allow network peers switch. Without it the port only takes connections from the device itself, and the status line says "network connections are off". A Wait for a peer saved before the switch existed keeps taking network peers.
 
-Android has no PTYs. Its USB HotSync row has Off, Wait for a peer (all addresses, port 5034, and it shows the phone's address) and Connect to an address, to reach a link tool on a computer. Infrared, serial and Bluetooth on Android use connections only.
+Android has no PTYs. Its USB HotSync row has Off, Wait for a peer (all addresses, port 5034, and it shows the phone's address) and Connect to an address, to reach a link tool on a computer. Serial and infrared have Wait for a peer too, on port 5023 and 5030 to start with, with the same switch, for pilot-link or a script on a computer (`link-pty.py PHONE:5023` gives it a PTY). Bluetooth on Android uses connections only.
 
 The link tools stay for scripts and for USB HotSync from a phone:
 

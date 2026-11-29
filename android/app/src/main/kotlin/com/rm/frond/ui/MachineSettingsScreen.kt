@@ -145,23 +145,25 @@ fun MachineSettingsScreen(model: HomeModel) {
             if (draft.device.infrared) {
                 val choices = remember(draft.device, draft.settings.infrared, draft.settings.irSync) {
                     InfraredChoice.infraredChoices(draft.settings.infrared, LinkStore.choices(InfraredChoice.folder(context)), draft.device.irPhone,
-                        sync = InfraredChoice.offerIrSync(draft.device, draft.settings))
+                        sync = InfraredChoice.offerIrSync(draft.device, draft.settings), listenPort = com.rm.frond.IrRelay.defaultPort)
                 }
                 val current = draft.settings.infrared.takeIf { value -> choices.any { it.first == value } } ?: InfraredChoice.OFF
                 Choice("Infrared", current, choices.map { it.first }, { v -> choices.first { it.first == v }.second }) {
                     model.changeMachineSettings(draft.settings.copy(infrared = it))
                 }
+                MachineListenFields(current) { model.changeMachineSettings(draft.settings.copy(infrared = it)) }
             }
             if (draft.device.serialPort) {
                 val choices = remember(draft.device, draft.settings.serial) {
                     InfraredChoice.serialChoices(draft.settings.serial, LinkStore.choices(InfraredChoice.folder(context)),
                         draft.device.modem, SyncProtocol.cradleHotSync(draft.device), ppp = draft.device.runs68k,
-                        keyboard = draft.device.serialKeyboard)
+                        keyboard = draft.device.serialKeyboard, listenPort = com.rm.frond.SerialRelay.defaultPort)
                 }
                 val current = draft.settings.serial.takeIf { value -> choices.any { it.first == value } } ?: InfraredChoice.OFF
                 Choice("Serial port", current, choices.map { it.first }, { v -> choices.first { it.first == v }.second }) {
                     model.changeMachineSettings(draft.settings.copy(serial = it))
                 }
+                MachineListenFields(current) { model.changeMachineSettings(draft.settings.copy(serial = it)) }
             }
             if (syncId != null) TextButton(onClick = { syncOpen = true }) { Text("Sync settings") }
             if (draft.device.bluetooth) {
@@ -183,4 +185,15 @@ private fun ZaurusImagePicker(label: String, uri: String?, pick: () -> Unit) {
     TextButton(onClick = pick) {
         Text(if (name == null) label else "$label ($name)", maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+// The port and network switch under a Wait for a peer choice; a valid port saves at once.
+@Composable
+private fun MachineListenFields(current: String, onChange: (String) -> Unit) {
+    val listen = com.rm.frond.InfraredChoice.listen(current) ?: return
+    var portText by remember(current) { mutableStateOf(listen.port.toString()) }
+    com.rm.frond.ui.ListenFields(portText, { text ->
+        portText = text
+        com.rm.frond.NetRelay.port(text)?.let { onChange(com.rm.frond.BeamMode.Listen(it, listen.allowNetwork).encode()) }
+    }, com.rm.frond.NetRelay.port(portText) == null, listen.allowNetwork, { onChange(com.rm.frond.BeamMode.Listen(listen.port, it).encode()) })
 }

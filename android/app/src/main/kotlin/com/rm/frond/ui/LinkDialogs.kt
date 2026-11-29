@@ -28,6 +28,9 @@ import com.rm.frond.BluetoothChoice
 import com.rm.frond.BluetoothLink
 import com.rm.frond.InfraredChoice
 import com.rm.frond.IrLink
+import com.rm.frond.CoreLink
+import com.rm.frond.IrRelay
+import com.rm.frond.SerialRelay
 import com.rm.frond.SyncProtocol
 import com.rm.frond.LinkStore
 import com.rm.frond.NetRelay
@@ -43,6 +46,10 @@ internal fun relayText(s: NetRelay.Status): String = when (s.phase) {
     NetRelay.Phase.CONNECTED -> "Connected to ${s.peer ?: "a peer"}"
     NetRelay.Phase.DISCONNECTED -> s.error ?: "Disconnected"
 }
+
+// A serial or infrared row's text: the relay's while it waits for a peer, otherwise the port's own.
+internal fun portText(status: CoreLink.Status, relay: NetRelay.Status): String =
+    if (InfraredChoice.listen(status.choice) != null && status.error == null) relayText(relay) else status.text
 
 internal fun debuggerText(s: NetRelay.Status): String = when (s.phase) {
     NetRelay.Phase.CONNECTED -> "gdb connected from ${s.peer ?: "the network"}"
@@ -105,6 +112,37 @@ private fun RelayDialog(
     )
 }
 
+// The port and Allow network peers switch under a Wait for a peer choice, with the addresses peers use.
+@Composable
+internal fun ListenFields(portText: String, onPort: (String) -> Unit, bad: Boolean, network: Boolean,
+                          onNetwork: (Boolean) -> Unit, given: List<String>? = null) {
+    val context = LocalContext.current
+    val addresses = given ?: produceState<List<String>?>(null) { value = withContext(Dispatchers.IO) { NetRelay.addresses(context) } }.value
+    OutlinedTextField(
+        portText,
+        { onPort(it.filter(Char::isDigit).take(5)) },
+        label = { Text("Port") },
+        singleLine = true,
+        isError = bad,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    ListItem(
+        headlineContent = { Text("Allow network peers") },
+        trailingContent = { Switch(checked = network, onCheckedChange = onNetwork) },
+    )
+    Text(
+        when {
+            !network -> "Loopback (127.0.0.1, ::1)"
+            addresses == null -> "Looking up this device's address"
+            addresses.isEmpty() -> "All interfaces"
+            else -> "This device: " + addresses.joinToString(", ")
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+}
+
 // Off, take peers on a port (choice "listen") or reach an address ("connect").
 @Composable
 private fun <T> LinkDialog(
@@ -141,31 +179,7 @@ private fun <T> LinkDialog(
                         modifier = Modifier.clickableRow { picked = id },
                     )
                 }
-                if (picked == "listen") {
-                    OutlinedTextField(
-                        portText,
-                        { portText = it.filter(Char::isDigit).take(5) },
-                        label = { Text("Port") },
-                        singleLine = true,
-                        isError = mode == null,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ListItem(
-                        headlineContent = { Text("Allow network peers") },
-                        trailingContent = { Switch(checked = network, onCheckedChange = { network = it }) },
-                    )
-                    Text(
-                        when {
-                            !network -> "Loopback (127.0.0.1, ::1)"
-                            addresses == null -> "Looking up this device's address"
-                            addresses.isEmpty() -> "All interfaces"
-                            else -> "This device: " + addresses.joinToString(", ")
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
+                if (picked == "listen") ListenFields(portText, { portText = it }, mode == null, network, { network = it }, addresses)
                 if (picked == "connect") {
                     OutlinedTextField(
                         addressText,
@@ -251,7 +265,7 @@ fun LinkChoiceDialog(kind: LinkKind, model: RunningModel, onDismiss: () -> Unit)
             val current = model.beam.choice
             val choices = remember {
                 InfraredChoice.infraredChoices(current, LinkStore.choices(InfraredChoice.folder(context)), model.device.irPhone,
-                    sync = SyncProtocol.forDevice(model.device) == SyncProtocol.HOT_SYNC && IrLink.syncWorks)
+                    sync = SyncProtocol.forDevice(model.device) == SyncProtocol.HOT_SYNC && IrLink.syncWorks, listenPort = IrRelay.defaultPort)
             }
             // Leaving Printer with output that isn't saved asks first.
             var leaving by remember { mutableStateOf<String?>(null) }
@@ -282,7 +296,7 @@ fun LinkChoiceDialog(kind: LinkKind, model: RunningModel, onDismiss: () -> Unit)
             val current = if (model.serialSync) InfraredChoice.SYNC_MANAGER else model.serial.choice
             val choices = remember(current, sync) {
                 InfraredChoice.serialChoices(current, LinkStore.choices(InfraredChoice.folder(context)), model.device.modem, sync,
-                    ppp = model.device.runs68k, keyboard = model.device.serialKeyboard)
+                    ppp = model.device.runs68k, keyboard = model.device.serialKeyboard, listenPort = SerialRelay.defaultPort)
             }
             ConnectionChoiceDialog("Serial port", current, onDismiss, choices) { onDismiss(); model.changeSerial(it) }
         }
@@ -320,6 +334,12 @@ fun ConnectionChoiceDialog(
     val context = LocalContext.current
     val choices = given ?: remember { InfraredChoice.choices(current, LinkStore.choices(InfraredChoice.folder(context))) }
     var picked by remember { mutableStateOf(current) }
+    // Wait for a peer's port and network switch, when the choices have it.
+    val listenStart = choices.firstNotNullOfOrNull { InfraredChoice.listen(it.first) }
+    var portText by remember { mutableStateOf(listenStart?.port?.toString() ?: "") }
+    var network by remember { mutableStateOf(listenStart?.allowNetwork == true) }
+    val listening = InfraredChoice.listen(picked) != null
+    val chosen = if (listening) NetRelay.port(portText)?.let { BeamMode.Listen(it, network).encode() } else picked
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -333,9 +353,10 @@ fun ConnectionChoiceDialog(
                     )
                 }
                 if (given == null && choices.size == 1) EmptyNote("Pair with another Frond in Connections first.")
+                if (listening) ListenFields(portText, { portText = it }, chosen == null, network, { network = it })
             }
         },
-        confirmButton = { TextButton(onClick = { onChoose(picked) }) { Text("OK") } },
+        confirmButton = { TextButton(enabled = chosen != null, onClick = { chosen?.let(onChoose) }) { Text("OK") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

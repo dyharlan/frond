@@ -1010,7 +1010,12 @@ class RunningModel(
     var beam by mutableStateOf(IrLink.status.value)
         private set
 
+    // Infrared Wait for a peer, as its relay says.
+    var beamRelay by mutableStateOf(IrRelay.status.value)
+        private set
+
     fun watchBeam() {
+        activity.lifecycleScope.launch { IrRelay.status.collect { beamRelay = it } }
         activity.lifecycleScope.launch {
             IrLink.status.collect {
                 val changed = it.active != beam.active
@@ -1036,6 +1041,8 @@ class RunningModel(
     // The serial port over a connection, as SerialLink says, and USB HotSync over the network, as its relay says.
     var serial by mutableStateOf(SerialLink.status.value)
         private set
+    var serialRelay by mutableStateOf(SerialRelay.status.value)
+        private set
     var usb by mutableStateOf(UsbLink.status.value)
         private set
 
@@ -1045,6 +1052,7 @@ class RunningModel(
 
     fun watchLinks() {
         activity.lifecycleScope.launch { SerialLink.status.collect { serial = it } }
+        activity.lifecycleScope.launch { SerialRelay.status.collect { serialRelay = it } }
         activity.lifecycleScope.launch { UsbLink.status.collect { usb = it } }
         activity.lifecycleScope.launch { DebugLink.status.collect { debugger = it } }
     }

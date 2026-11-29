@@ -354,17 +354,19 @@ open class FrondActivity : SDLActivity() {
         val infraredPrinter = machineSettings.infrared == InfraredChoice.PRINTER && launchDevice().infrared
         val infraredSync = machineSettings.infrared == InfraredChoice.SYNC_MANAGER && launchDevice().infrared &&
             SyncProtocol.forDevice(launchDevice()) == SyncProtocol.HOT_SYNC
-        val infraredLink = InfraredChoice.linkId(machineSettings.infrared) != null || infraredPhone || infraredPrinter || infraredSync
+        val infraredListen = InfraredChoice.listen(machineSettings.infrared) != null && launchDevice().infrared
+        val infraredLink = InfraredChoice.linkId(machineSettings.infrared) != null || infraredPhone || infraredPrinter || infraredSync || infraredListen
         val serialModem = machineSettings.serial == InfraredChoice.MODEM && launchDevice().modem
         val serialPpp = machineSettings.serial == InfraredChoice.PPP && launchDevice().runs68k && launchDevice().serialPort
         val serialSync = machineSettings.serial == InfraredChoice.SYNC_MANAGER &&
             launchDevice().serialPort && SyncProtocol.cradleHotSync(launchDevice())
         val serialWired = InfraredChoice.linkId(machineSettings.serial) != null && launchDevice().serialPort
         val serialKeyboard = machineSettings.serial == InfraredChoice.KEYBOARD && launchDevice().serialKeyboard
-        val serialLink = serialWired || serialModem || serialPpp || serialSync || serialKeyboard
+        val serialListen = InfraredChoice.listen(machineSettings.serial) != null && launchDevice().serialPort
+        val serialLink = serialWired || serialModem || serialPpp || serialSync || serialKeyboard || serialListen
         val bluetoothLink = machineSettings.bluetooth != BluetoothChoice.OFF && launchDevice().bluetooth
         if (infraredLink || serialLink || bluetoothLink) {
-            if ((infraredLink && !infraredPhone && !infraredPrinter && !infraredSync) || serialWired || InfraredChoice.linkId(machineSettings.bluetooth) != null) askLocalNetwork()
+            if ((infraredLink && !infraredPhone && !infraredPrinter && !infraredSync && !infraredListen) || serialWired || InfraredChoice.linkId(machineSettings.bluetooth) != null) askLocalNetwork()
             link.whenConnected {
                 Thread({
                     val session = Sessions.forPath(applicationContext, sessionPath)

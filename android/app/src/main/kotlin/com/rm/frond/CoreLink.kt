@@ -13,8 +13,11 @@ import java.io.File
 // listens on a Unix socket in a private folder (irda-mode or serial-mode unix:PATH); the link engine joins it
 // to the chosen connection as the desktop hub does. Set at every start from the machine's settings and when
 // changed while it runs. key is the hub's name for the kind (ir-attach, serial-attach, its events).
+// A listen choice (InfraredChoice.listen) instead runs the core on a loopback TCP port that `relay` joins
+// to peers on the chosen port, as USB HotSync's Wait for a peer does.
 open class CoreLink(
     private val key: String, private val modeCommand: String, private val title: String, private val socketName: String,
+    private val relay: NetRelay? = null,
 ) {
     data class Status(
         // The machine's setting: off or link:<id>.
@@ -40,6 +43,7 @@ open class CoreLink(
             }
             choice == InfraredChoice.PHONE -> callText("Mobile phone")
             choice == InfraredChoice.PRINTER && error == null && title == "Infrared" -> "Printer"
+            InfraredChoice.listen(choice) != null -> "$title: Wait for a peer"
             !active && InfraredChoice.linkId(choice) != null -> "$title: Unknown connection"
             !active -> "Off"
             ir != null -> LinkWire.channelText(title, ir)
@@ -77,6 +81,10 @@ open class CoreLink(
     fun apply(context: Context, control: ControlLink, choice: String, machine: String, device: String,
               attachedSync: Boolean = false, modemSync: Boolean = false): String? {
         synchronized(lock) {
+            val listen = InfraredChoice.listen(choice)
+            val wasListening = InfraredChoice.listen(state.value.choice) != null
+            // The relay lets go of its port; the mode command below moves the core.
+            if (listen == null && relay != null) relay.stop()
             if (modeCommand == "serial-mode") {
                 val syncMode = modemSyncMode(choice, state.value.choice, modemSync)
                 if (syncMode != null) {
@@ -94,6 +102,12 @@ open class CoreLink(
                 choice == InfraredChoice.PRINTER && modeCommand == "irda-mode" -> "printer"
                 else -> null
             }
+            if (listen != null && relay != null) {
+                detach()
+                val error = relay.set(context, control, listen)
+                state.value = if (error == null) Status(choice, title = title) else Status(choice, error = error, title = title)
+                return error
+            }
             if (own != null) {
                 detach()
                 val reply = control.request(modeCommand, own, timeoutSeconds = 30)
@@ -106,7 +120,7 @@ open class CoreLink(
             val id = InfraredChoice.active(choice, LinkStore.choices(InfraredChoice.folder(context)))
             if (id == null) {
                 detach()
-                val wasOn = attachedSync || state.value.active || state.value.choice in
+                val wasOn = attachedSync || wasListening || state.value.active || state.value.choice in
                     listOf(InfraredChoice.MODEM, InfraredChoice.PPP, InfraredChoice.PHONE, InfraredChoice.PRINTER, InfraredChoice.SYNC_MANAGER,
                         InfraredChoice.KEYBOARD)
                 state.value = Status(choice, title = title)
@@ -170,6 +184,7 @@ open class CoreLink(
     // The emulator is ending: the link closes, the core goes with the process.
     fun stop() {
         synchronized(lock) {
+            relay?.stop()
             detach()
             state.value = Status(title = title)
         }
@@ -198,7 +213,7 @@ internal fun linkRunSocket(context: Context, name: String): String? {
     return File(folder, "$name-${android.os.Process.myPid()}.sock").path
 }
 
-object IrLink : CoreLink("ir", "irda-mode", "Infrared", "ir") {
+object IrLink : CoreLink("ir", "irda-mode", "Infrared", "ir", IrRelay) {
     // False once frond-68k says the running ROM can't take IR HotSync (irda-sync-support), so Infrared
     // beaming doesn't offer Sync Manager.
     @Volatile var syncWorks = true
@@ -213,7 +228,7 @@ object IrLink : CoreLink("ir", "irda-mode", "Infrared", "ir") {
 
 // Serial is lossless: the engine opens the core's socket only once the channel joins, so the Palm's DSR and DCD
 // mean the far port is open, and the far Palm's RTS low stops the link and drops this one's CTS.
-object SerialLink : CoreLink("serial", "serial-mode", "Serial", "serial")
+object SerialLink : CoreLink("serial", "serial-mode", "Serial", "serial", SerialRelay)
 
 // The running machine's Bluetooth: This Frond's radio or a connection, in the emulator's process. The link
 // engine listens on a socket in link-run and each connection the core makes there is a controller (bt-attach,

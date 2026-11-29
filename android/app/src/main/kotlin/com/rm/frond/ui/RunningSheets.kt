@@ -573,7 +573,7 @@ private fun ConnectionsSheet(model: RunningModel, state: RunningBarState, action
                     headlineContent = { Text("Infrared beaming", color = if (usable) Color.Unspecified else Faded) },
                     supportingContent = {
                         val jobs = model.irPrinter
-                        Text(if (model.beam.choice == InfraredChoice.PRINTER && jobs != null) "Printer, ${jobs.bytes} bytes received" else model.beam.text,
+                        Text(if (model.beam.choice == InfraredChoice.PRINTER && jobs != null) "Printer, ${jobs.bytes} bytes received" else portText(model.beam, model.beamRelay),
                             color = if (usable) Color.Unspecified else Faded)
                     },
                     colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -581,7 +581,7 @@ private fun ConnectionsSheet(model: RunningModel, state: RunningBarState, action
                 )
             }
             ConnRow.BLUETOOTH -> ConnItem("Bluetooth", device.bluetooth, if (device.bluetooth) bluetoothText(model.bluetooth, model.radio) else null) { choosing = LinkKind.BLUETOOTH }
-            ConnRow.SERIAL -> ConnItem("Serial port", device.serialPort, if (device.serialPort) (if (model.serialSync) "Sync Manager" else model.serial.text) else null) { choosing = LinkKind.SERIAL }
+            ConnRow.SERIAL -> ConnItem("Serial port", device.serialPort, if (device.serialPort) (if (model.serialSync) "Sync Manager" else portText(model.serial, model.serialRelay)) else null) { choosing = LinkKind.SERIAL }
             ConnRow.USB -> if (device.usbNetwork) ConnItem("USB", device.usb, if (device.usb) (if (model.usbCable) "On" else "Off") else null) { choosing = LinkKind.USB }
                 else ConnItem("USB HotSync", device.usb, if (device.usb) (if (model.usbSync) "Sync Manager" else relayText(model.usb)) else null) { choosing = LinkKind.USB }
             ConnRow.ZAURUS_USB -> {
