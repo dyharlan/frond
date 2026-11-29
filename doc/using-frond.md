@@ -95,14 +95,14 @@ On Android the controls sit in a bar along the top of the running machine. Taps 
 
 ### Linux bar and panels
 
-On Linux the bar sits at the top of Frond's window while a machine runs, above a Machine menu with the same rows as ⋮ on Android plus Full screen, Save and Save and Stop (Hard reset… is red). The device is inside Frond's window under the bar (on X11, and on Wayland through XWayland). Applications, Storage, Display and Connections open as a panel at the right of the Palm and the window grows to the right, so the Palm keeps its size. Hide bar leaves a thin strip with a tab at the top, and the choice is remembered for each machine. The Machine menu shows each row's keys. Display has Size, Smooth pixels, Show keyboard and Jog controls (TG50) and Speed (68k Palms and Dana), which change while the device runs. A click on the device gives it the keys and a click in a panel takes them back, wherever the pointer is when you type; switching to another window and back keeps the choice. If the device's window can't be embedded, it stays in its own window, with the bar and the panels in Frond's window. Ctrl+1 to Ctrl+4 open and close them, and so does the bar button or the panel's ✕.
+On Linux the bar sits at the top of Frond's window while a machine runs, above a Machine menu with the same rows as ⋮ on Android plus Full screen, Save and Save and Stop (Hard reset… is red). The device is inside Frond's window under the bar (on X11, and on Wayland through XWayland). Applications, Storage, Display and Connections open as a panel at the right of the Palm and the window grows to the right, so the Palm keeps its size. Hide bar leaves a thin strip with a tab at the top, and the choice is remembered for each machine. The Machine menu shows each row's keys. Display has Size, Smooth pixels, Show keyboard and Jog controls (TG50) and Speed, which change while the device runs. Model (Revo Plus), Rumble or Vibrate and Low-latency audio are there too where the device has them, and apply at the next start. A click on the device gives it the keys and a click in a panel takes them back, wherever the pointer is when you type; switching to another window and back keeps the choice. If the device's window can't be embedded, it stays in its own window, with the bar and the panels in Frond's window. Ctrl+1 to Ctrl+4 open and close them, and so does the bar button or the panel's ✕.
 
 F11 or the Full screen row in the Machine menu fills the screen. The bar hides after 3 seconds and comes back when the pointer touches the top edge. Panels open over the device instead of widening the window.
 
 Shortcuts work in the device window and in Frond's: Ctrl+S Save, Ctrl+Shift+S Save a copy, Ctrl+W Save and Stop, Ctrl+I Install, Ctrl+M Sound, Ctrl+B Hide bar, Ctrl+L Emulator log, Ctrl+R Reset, F12 Screenshot, Ctrl+Q Quit. With the infrared keyboard attached, and on a Dana while it has the keys, the Ctrl keys go to the device and only F11 and F12 still come back to Frond.
 
 - Applications lists the installed apps, each with Launch, Export and Delete. Double-click launches. Dropping PRC and PDB files on the window installs them.
-- Storage has the card controls below. Display also has Contrast (the grey 68k Palms and Dana), Sound, Microphone and Rotate (not on the 68k Palms and Dana). Connections has infrared beaming, Bluetooth, serial, USB HotSync, the Dana's USB port and Wi-Fi, HotSync and Pair with another Frond…, which opens Connections.
+- Storage has the card controls below. Display also has Contrast (the grey 68k Palms and Dana), Sound, Microphone and Rotate (not on the 68k Palms, Dana and Revo, which leave out the rows they don't have). Connections has infrared beaming, Bluetooth, serial, USB HotSync, the Dana's USB port and Wi-Fi, HotSync and Pair with another Frond…, which opens Connections.
 
 ### Apps
 
@@ -457,7 +457,7 @@ A 68k Palm's serial port is the cradle connector, set to Off, a PTY or a TCP por
 
 A 68k Palm reaches the network with PPP over its serial port. On Android set **Serial port** to **Direct PPP** in **Edit settings** or **Connections**, then set up Palm OS as described below. The built-in router gives the guest 10.0.2.15, with DNS at 10.0.2.3.
 
-On desktop you can also use the built-in router with `--serial ppp`, or connect a host PPP server to a PTY or TCP port:
+On desktop the Serial list has **Direct PPP** too (or `--serial ppp`), or connect a host PPP server to a PTY or TCP port:
 
 ```sh
 out/frond-68k iiix.frond --serial pty     # prints: serial: pty /dev/pts/N connected
@@ -710,7 +710,7 @@ Microphone (Zire 72, TG50 and rx1950) is off each time it starts. Turn it on und
 
 The Revo, Revo Plus and 618c run EPOC R5 from the ROM file, with no NAND and no card. They have sound (the speaker and the buzzer, no microphone), infrared, the dock's serial port, a battery and a red charge light, and no backlight, Bluetooth, USB or Wi-Fi. Fast is the default engine, and Exact is there too. The speed setting works as on the other ARM devices. The screen doesn't rotate.
 
-- Revo Plus: it has a Model setting, Revo Plus or Diamond Mako. The Mako has the US locale and key legends. A running machine takes a change at its next reset.
+- Revo Plus: it has a Model setting, Revo Plus or Diamond Mako. The Mako has the US locale and key legends. A running machine takes a change at its next start; on the desktop it is in the Display panel too.
 - 618c: it starts in Chinese. Switch input with Fn+R English, Fn+H Zhuyin and Fn+J Cangjie, or tap the A icon at the bottom right of the screen. Zhuyin and Cangjie type. Pinyin isn't checked.
 - Desktop: the window draws the Revo with its icon bar and keyboard. Click the screen, the icons round it and the keys, or type. Esc is On and wakes it, Backspace and Delete are Del, Alt is Fn and Menu or F1 is Menu. Ctrl shortcuts go to the Revo.
 - Android: tap the screen and icons, or type on the phone's keyboard or an attached one. The letters, digits and the Revo's symbols are typed, with Shift or Fn for the ones on shifted keys. Characters the Revo has no key for are dropped. The Show keyboard row draws the Revo's keyboard.
