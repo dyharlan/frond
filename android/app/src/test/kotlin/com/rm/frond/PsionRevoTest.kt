@@ -40,6 +40,14 @@ class PsionRevoTest {
         assertTrue(DevicePicker.groups().any { (group, devices) -> group == "Psion" && d in devices })
     }
 
+    @Test fun theSheetsModelRowReachesTheSavedSettings() {
+        val plus = Device.byId("psion-revo-plus")!!
+        val old = MachineSettings()
+        val next = old.copy(psionModel = PsionModel.MAKO)
+        assertEquals(PsionModel.MAKO, mergeSettingsChange(old, old, next, plus).psionModel)
+        assertEquals(PsionModel.REVO_PLUS, mergeSettingsChange(old, old, old, plus).psionModel)
+    }
+
     @Test fun theRevoHasNoRotate() {
         assertFalse(revo.rotates)
         assertFalse(Device.entries.filter { it.epoc }.any { it.rotates })

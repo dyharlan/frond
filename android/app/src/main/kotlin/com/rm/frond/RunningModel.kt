@@ -842,27 +842,7 @@ class RunningModel(
             return
         }
         try {
-            Sessions.updateSettings(activity.applicationContext, id) { cur ->
-                var s = cur
-                if (next.size != old.size) s = s.copy(size = next.size)
-                if (next.smoothing != old.smoothing) s = s.copy(smoothing = next.smoothing)
-                if (next.showMips != old.showMips) s = s.copy(showMips = next.showMips)
-                if (next.contrast != old.contrast) s = s.copy(contrast = next.contrast, contrastSet = true)
-                if (next.speed != old.speed) s = s.copy(speed = next.speed)
-                if (next.sound != old.sound && device.sound) s = s.copy(sound = next.sound)
-                if (next.showKeyboard != old.showKeyboard) s = s.copy(showKeyboard = next.showKeyboard)
-                if (next.jogControls != old.jogControls) s = s.copy(jogControls = next.jogControls)
-                if (next.jogLandscape != old.jogLandscape) s = s.copy(jogLandscape = next.jogLandscape)
-                if (next.barMode != old.barMode) s = s.copy(barMode = next.barMode)
-                if (next.fastAudio != old.fastAudio && device.lowLatencyAudio) s = s.copy(fastAudio = next.fastAudio)
-                if (next.rumble != old.rumble) s = s.copy(rumble = next.rumble)
-                if (device.voiceKey && next.recordKey != old.recordKey) s = s.copy(recordKey = next.recordKey)
-                if (next.batteryMode != old.batteryMode) s = s.copy(batteryMode = next.batteryMode)
-                if (next.batteryLevel != old.batteryLevel) s = s.copy(batteryLevel = next.batteryLevel)
-                if (next.batteryCharging != old.batteryCharging) s = s.copy(batteryCharging = next.batteryCharging)
-                if (device.headphonesSupported && next.headphonesIn != old.headphonesIn) s = s.copy(headphonesIn = next.headphonesIn)
-                s
-            }
+            Sessions.updateSettings(activity.applicationContext, id) { cur -> mergeSettingsChange(cur, old, next, device) }
             settings = machineSettings()
             FrondActivity.running?.applyDisplay()
             FrondActivity.running?.applySpeed()
@@ -1690,3 +1670,27 @@ class RunningModel(
 
 // Card folders the file view offers a shortcut to when they exist.
 private val SHORTCUTS = listOf("/PALM/Launcher", "/DCIM")
+
+// What the running sheet changed (next against old) laid onto the saved settings.
+internal fun mergeSettingsChange(cur: MachineSettings, old: MachineSettings, next: MachineSettings, device: Device): MachineSettings {
+    var s = cur
+    if (next.size != old.size) s = s.copy(size = next.size)
+    if (next.smoothing != old.smoothing) s = s.copy(smoothing = next.smoothing)
+    if (next.showMips != old.showMips) s = s.copy(showMips = next.showMips)
+    if (next.contrast != old.contrast) s = s.copy(contrast = next.contrast, contrastSet = true)
+    if (next.speed != old.speed) s = s.copy(speed = next.speed)
+    if (next.sound != old.sound && device.sound) s = s.copy(sound = next.sound)
+    if (next.showKeyboard != old.showKeyboard) s = s.copy(showKeyboard = next.showKeyboard)
+    if (next.jogControls != old.jogControls) s = s.copy(jogControls = next.jogControls)
+    if (next.jogLandscape != old.jogLandscape) s = s.copy(jogLandscape = next.jogLandscape)
+    if (next.barMode != old.barMode) s = s.copy(barMode = next.barMode)
+    if (next.fastAudio != old.fastAudio && device.lowLatencyAudio) s = s.copy(fastAudio = next.fastAudio)
+    if (next.rumble != old.rumble) s = s.copy(rumble = next.rumble)
+    if (next.psionModel != old.psionModel) s = s.copy(psionModel = next.psionModel)
+    if (device.voiceKey && next.recordKey != old.recordKey) s = s.copy(recordKey = next.recordKey)
+    if (next.batteryMode != old.batteryMode) s = s.copy(batteryMode = next.batteryMode)
+    if (next.batteryLevel != old.batteryLevel) s = s.copy(batteryLevel = next.batteryLevel)
+    if (next.batteryCharging != old.batteryCharging) s = s.copy(batteryCharging = next.batteryCharging)
+    if (device.headphonesSupported && next.headphonesIn != old.headphonesIn) s = s.copy(headphonesIn = next.headphonesIn)
+    return s
+}
