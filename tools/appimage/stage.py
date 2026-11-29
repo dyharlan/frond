@@ -16,6 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 from package_policy import DOCS, LICENCE_FILES  # noqa: E402
+from installer_shims import shim_files  # noqa: E402
 
 # The oldest glibc the AppImages run on: Debian 12's.
 GLIBC_MAX = (2, 36)
@@ -69,12 +70,9 @@ def stage(arch, binaries, appdir, strip):
                 copy(binaries / 'frond-68k', 'usr/lib/frond/frond-68k-core', 0o755),
                 copy(binaries / 'btvirt', 'usr/lib/frond/btvirt', 0o755),
                 copy(binaries / 'bluetooth-phone', 'usr/lib/frond/bluetooth-phone', 0o755)]
-    # The Windows installer helpers go beside frond-desktop when make installer-shims has built them.
-    shims = ROOT / 'out/installer-shims'
-    if shims.is_dir():
-        for source in sorted(shims.rglob('*')):
-            if source.is_file() and not source.is_symlink():
-                copy(source, 'usr/bin/installer-shims/' + source.relative_to(shims).as_posix())
+    # The Windows installer helpers go beside frond-desktop.
+    for source, name in shim_files(ROOT):
+        copy(source, 'usr/bin/installer-shims/' + name)
     # mtools dispatches on argv[0], so each command is a link to it.
     programs.append(copy(Path('/usr/bin/mtools'), 'usr/lib/frond/mtools', 0o755))
     for tool in ('mdir', 'mcopy', 'mformat'):

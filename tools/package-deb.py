@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from package_policy import DOCS, LICENCE_FILES, check_deb, check_dependencies, check_stage
+from installer_shims import shim_files
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -73,12 +74,12 @@ def package(root=ROOT, core='out/frond', desktop='out/frond-desktop',
         core = copy(core, 'usr/lib/frond/frond-core', 0o755)
         core68k = copy(core68k, 'usr/lib/frond/frond-68k-core', 0o755)
         gui = copy(desktop, 'usr/bin/frond-desktop', 0o755)
-        # The Windows installer helpers go beside frond-desktop when make installer-shims has built them.
-        shims = root / 'out/installer-shims'
-        if shims.is_dir():
-            for source in sorted(shims.rglob('*')):
-                if source.is_file() and not source.is_symlink():
-                    copy(source.relative_to(root), 'usr/bin/installer-shims/' + source.relative_to(shims).as_posix())
+        # The Windows installer helpers go beside frond-desktop.
+        for source, name in shim_files(root):
+            target = stage / 'usr/bin/installer-shims' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            target.chmod(0o644)
         radio = copy(btvirt, 'usr/lib/frond/btvirt', 0o755)
         phone = copy(phone, 'usr/lib/frond/bluetooth-phone', 0o755)
         for binary in (core, core68k, gui, radio, phone):
