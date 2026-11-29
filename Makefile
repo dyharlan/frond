@@ -745,7 +745,7 @@ test-desktop: desktop
 
 # Packages leave out the checkout lookup for btvirt and the phone peer.
 deb: DESKTOP_DEV_PATHS := OFF
-deb: desktop out/frond-68k build/bluetooth-provider/emulator/btvirt bluetooth-opp-peer
+deb: installer-shims desktop out/frond-68k build/bluetooth-provider/emulator/btvirt bluetooth-opp-peer
 	python3 tools/package-deb.py
 
 # This Frond's Bluetooth radio. The pinned BlueZ source is fetched once with
@@ -758,7 +758,7 @@ build/bluetooth-provider/emulator/btvirt: tools/bluez-bdaddr.patch
 # core/ is copied fresh to $(PKG_ROOT)/arm64/source and mounted over core/, away from the host's objects.
 ARM64_JOBS ?= 10
 .PHONY: deb-arm64
-deb-arm64:
+deb-arm64: installer-shims
 # btvirt is cross built from the BlueZ checkout as it stands, so it must carry the current patch.
 	git -C $(BLUETOOTH_PROVIDER) diff --no-ext-diff --no-color HEAD | cmp -s - tools/bluez-bdaddr.patch || \
 		{ echo "$(BLUETOOTH_PROVIDER) doesn't carry tools/bluez-bdaddr.patch: run python3 tools/build-bluetooth-provider.py" >&2; exit 1; }
@@ -769,7 +769,7 @@ deb-arm64:
 	docker run --rm --user $$(id -u):$$(id -g) -e JOBS=$(ARM64_JOBS) \
 		-e SOURCE_DATE_EPOCH=$${SOURCE_DATE_EPOCH:-$$(git log -1 --format=%ct)} \
 		-v $(CURDIR):/src -v $(abspath $(PKG_ROOT))/arm64:/src/build/arm64 -v $(abspath $(PKG_ROOT))/arm64/source:/src/core \
-		-v "$$(realpath out):/frond-package-out" -w /src frond-arm64-cross tools/arm64/build.sh
+		-v "$$(realpath out):/frond-package-out" -v "$$(realpath $(WINDOWS_SHIM_OUT)):/installer-shims:ro" -e FROND_SHIMS=/installer-shims -w /src frond-arm64-cross tools/arm64/build.sh
 
 # AppImages for x86-64 and arm64, built in Docker on Debian 12 so they run on glibc 2.36 and newer
 # (tools/appimage/). Needs Docker and the BlueZ checkout from tools/build-bluetooth-provider.py --fetch.
@@ -785,13 +785,14 @@ define build-appimage
 	docker run --rm --user $$(id -u):$$(id -g) -e JOBS=$(APPIMAGE_JOBS) -e ARCH=$(1) \
 		-e SOURCE_DATE_EPOCH=$${SOURCE_DATE_EPOCH:-$$(git log -1 --format=%ct)} \
 		-v $(CURDIR):/src -v $(abspath $(PKG_ROOT))/appimage:/src/build/appimage \
-		-v $(abspath $(PKG_ROOT))/appimage/$(1)/source:/src/core -w /src frond-appimage-$(2) tools/appimage/build.sh
+		-v $(abspath $(PKG_ROOT))/appimage/$(1)/source:/src/core \
+		-v "$$(realpath $(WINDOWS_SHIM_OUT)):/installer-shims:ro" -e FROND_SHIMS=/installer-shims -w /src frond-appimage-$(2) tools/appimage/build.sh
 	SOURCE_DATE_EPOCH=$${SOURCE_DATE_EPOCH:-$$(git log -1 --format=%ct)} python3 tools/appimage/make-appimage.py --arch $(1)
 endef
 .PHONY: appimage appimage-arm64
-appimage:
+appimage: installer-shims
 	$(call build-appimage,x86_64,amd64)
-appimage-arm64:
+appimage-arm64: installer-shims
 	$(call build-appimage,aarch64,arm64)
 
 .PHONY: test-palm-sdio-wifi
