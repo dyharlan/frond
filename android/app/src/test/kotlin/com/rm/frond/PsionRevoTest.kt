@@ -40,6 +40,13 @@ class PsionRevoTest {
         assertTrue(DevicePicker.groups().any { (group, devices) -> group == "Psion" && d in devices })
     }
 
+    @Test fun theRevoHasNoRotate() {
+        assertFalse(revo.rotates)
+        assertFalse(Device.entries.filter { it.epoc }.any { it.rotates })
+        assertFalse(Device.entries.filter { it.runs68k }.any { it.rotates })
+        assertTrue(Device.TX.rotates)
+    }
+
     @Test fun theRevoKeyboardIsNotThePalmInfraredKeyboard() {
         val d = revo
         assertFalse(d.infraredKeyboard)

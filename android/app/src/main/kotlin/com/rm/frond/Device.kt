@@ -116,6 +116,8 @@ data class Device internal constructor(
     val palmOs: Boolean get() = os == "palm-os"
     // Windows CE installs through the SD card.
     val installsToCard: Boolean get() = rx1950
+    // The core refuses rotate on the Revo; the 68k Palms have no rotate either.
+    val rotates: Boolean get() = !runs68k && !epoc
     val hardResetWorks: Boolean get() = palmOs || rx1950 || epoc
     // The USB link is a network (RNDIS): on or off, with no endpoint.
     val usbNetwork: Boolean get() = !palmOs && !zaurus && !epoc

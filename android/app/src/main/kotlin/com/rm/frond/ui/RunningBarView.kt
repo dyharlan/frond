@@ -203,7 +203,7 @@ private fun Bar(state: RunningBarState, actions: RunningBarActions) {
             if (state.soundKey) BarButton(actions.toggleSound, button) {
                 Icon(painterResource(if (state.sound) R.drawable.ic_volume_up else R.drawable.ic_volume_off), contentDescription = if (state.sound) "Mute" else "Unmute")
             }
-            if (device != null && !device.runs68k) BarButton({ state.model?.rotate() }, button) {
+            if (device != null && device.rotates) BarButton({ state.model?.rotate() }, button) {
                 Icon(painterResource(R.drawable.ic_rotate_device), contentDescription = "Rotate")
             }
             if (state.recordKey) IconButton({}, Modifier.size(button).pointerInput(Unit) {
