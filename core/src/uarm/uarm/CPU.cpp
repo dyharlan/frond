@@ -424,6 +424,7 @@ struct ArmCpu {
     // Fast blocks: an SWI returning to this address ends the JIT run at the vector (cpuArm920SetJitSwiHalt), 0 for none.
     uint32_t jitSwiHalt;
     bool jitAccessPcsStartBlocks;  // each access pc starts its block (cpuArm920SetJitAccessPcs)
+    bool jitMixedBlockKeys;  // cpuArm920SetJitMixedBlockKeys
     // Fast: code hooks (cpuArm920SetCodeHooks). The lean path and translated code stop before these pcs and leave
     // them to the step. Host only, never saved.
     uint32_t codeHooks[ARM920_MAX_CODE_HOOKS];
@@ -6102,6 +6103,9 @@ void cpuArm920JitCharge(ArmCpu *cpu, uint32_t cycles, uint32_t span) {
 uint32_t cpuArm920JitCharged(const ArmCpu *cpu) { return cpu->jitCharged; }
 
 void cpuArm920SetJitSwiHalt(ArmCpu *cpu, uint32_t returnPc) { cpu->jitSwiHalt = returnPc; }
+
+void cpuArm920SetJitMixedBlockKeys(ArmCpu *cpu, bool on) { cpu->jitMixedBlockKeys = on; }
+bool cpuArm920JitMixedBlockKeys(const ArmCpu *cpu) { return cpu->jitMixedBlockKeys; }
 
 bool cpuArm920UsrRegisters(const ArmCpu *cpu, uint32_t *sp, uint32_t *lr) {
     const unsigned mode = cpu->M & 31;

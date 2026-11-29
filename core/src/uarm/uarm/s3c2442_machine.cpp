@@ -1326,6 +1326,7 @@ bool S3c2442Machine::setFastEngine(bool fast) {
     cpuArm920SetLeanRead(cpuCore, fast ? leanRead : nullptr);
     cpuArm920SetLeanWrite(cpuCore, fast ? leanWrite : nullptr);
     cpuArm920SetJitAccessPcs(cpuCore, tickReadPcs, sizeof tickReadPcs / sizeof tickReadPcs[0], true);
+    cpuArm920SetJitMixedBlockKeys(cpuCore, true);
     if (fast && !cpuArm920SetJit(cpuCore, true)) {
         cpuArm920SetLean(cpuCore, nullptr, nullptr, this);
         return false;

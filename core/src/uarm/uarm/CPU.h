@@ -474,6 +474,10 @@ uint32_t cpuArm920JitInstructionsNow(const ArmCpu*);
 // Fast blocks: an SWI whose return address is returnPc ends the JIT run at the SWI vector, in SVC mode, as a budget
 // stop, so the board can look at the state there. 0 turns it off.
 void cpuArm920SetJitSwiHalt(ArmCpu*, uint32_t returnPc);
+// Fast blocks: find translated blocks through a mixed hash of their keys (PC, mode, PID tag) rather than the
+// raw key, for a guest whose blocks bunch up under one PC (WinCE's FCSE slots). Set before cpuArm920SetJit.
+void cpuArm920SetJitMixedBlockKeys(ArmCpu*, bool on);
+bool cpuArm920JitMixedBlockKeys(const ArmCpu*);
 // The USR/SYS bank's sp and lr, whatever the mode.
 bool cpuArm920UsrRegisters(const ArmCpu*, uint32_t* sp, uint32_t* lr);
 // Whether an IRQ or FIQ is raised, masked or not.
