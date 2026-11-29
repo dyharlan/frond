@@ -618,7 +618,7 @@ class RunningModel(
             apps = withContext(Dispatchers.IO) {
                 try { RunningSheets.applications(d.list()) } catch (e: Exception) {
                     Log.w(FrondActivity.TAG, "application list: ${e.message}")
-                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The Palm is asleep"
+                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The device is asleep"
                     emptyList()
                 }
             }
@@ -709,7 +709,7 @@ class RunningModel(
             val list = withContext(Dispatchers.IO) {
                 try { d.list() } catch (e: Exception) {
                     Log.w(FrondActivity.TAG, "database list: ${e.message}")
-                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The Palm is asleep"
+                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The device is asleep"
                     emptyList()
                 }
             }
@@ -773,7 +773,8 @@ class RunningModel(
         }
     }
 
-    private val sessionId = Sessions.forPath(activity.applicationContext, FrondActivity.running?.session)?.id
+    // The running machine's session id, null when it has none.
+    internal val sessionId = Sessions.forPath(activity.applicationContext, FrondActivity.running?.session)?.id
     private fun machineSettings() = sessionId?.let { Sessions.read(activity.applicationContext, it)?.settings } ?: MachineSettings()
 
     // The physical switch is part of the guest session, independent of machine preferences.
@@ -842,27 +843,7 @@ class RunningModel(
             return
         }
         try {
-            Sessions.updateSettings(activity.applicationContext, id) { cur ->
-                var s = cur
-                if (next.size != old.size) s = s.copy(size = next.size)
-                if (next.smoothing != old.smoothing) s = s.copy(smoothing = next.smoothing)
-                if (next.showMips != old.showMips) s = s.copy(showMips = next.showMips)
-                if (next.contrast != old.contrast) s = s.copy(contrast = next.contrast, contrastSet = true)
-                if (next.speed != old.speed) s = s.copy(speed = next.speed)
-                if (next.sound != old.sound && device.sound) s = s.copy(sound = next.sound)
-                if (next.showKeyboard != old.showKeyboard) s = s.copy(showKeyboard = next.showKeyboard)
-                if (next.jogControls != old.jogControls) s = s.copy(jogControls = next.jogControls)
-                if (next.jogLandscape != old.jogLandscape) s = s.copy(jogLandscape = next.jogLandscape)
-                if (next.barMode != old.barMode) s = s.copy(barMode = next.barMode)
-                if (next.fastAudio != old.fastAudio && device.lowLatencyAudio) s = s.copy(fastAudio = next.fastAudio)
-                if (next.rumble != old.rumble) s = s.copy(rumble = next.rumble)
-                if (device.voiceKey && next.recordKey != old.recordKey) s = s.copy(recordKey = next.recordKey)
-                if (next.batteryMode != old.batteryMode) s = s.copy(batteryMode = next.batteryMode)
-                if (next.batteryLevel != old.batteryLevel) s = s.copy(batteryLevel = next.batteryLevel)
-                if (next.batteryCharging != old.batteryCharging) s = s.copy(batteryCharging = next.batteryCharging)
-                if (device.headphonesSupported && next.headphonesIn != old.headphonesIn) s = s.copy(headphonesIn = next.headphonesIn)
-                s
-            }
+            Sessions.updateSettings(activity.applicationContext, id) { cur -> mergeSettingsChange(cur, old, next, device) }
             settings = machineSettings()
             FrondActivity.running?.applyDisplay()
             FrondActivity.running?.applySpeed()
@@ -964,7 +945,7 @@ class RunningModel(
                 val list = l.request("db-list", timeoutSeconds = 30)
                 if (list.ok && !PalmDatabases.keyboardDriverInstalled(PalmDatabases.parseList(list.message)))
                     activity.runOnUiThread {
-                        alert = "No keyboard driver" to "Install Palm's Universal Wireless Keyboard driver 1.13 in the Palm and turn it on in Keyboard."
+                        alert = "No keyboard driver" to "Install Palm's Universal Wireless Keyboard driver 1.13 in the device and turn it on in Keyboard."
                     }
             }
             if (reply.ok) null else reply.message
@@ -1029,7 +1010,12 @@ class RunningModel(
     var beam by mutableStateOf(IrLink.status.value)
         private set
 
+    // Infrared Wait for a peer, as its relay says.
+    var beamRelay by mutableStateOf(IrRelay.status.value)
+        private set
+
     fun watchBeam() {
+        activity.lifecycleScope.launch { IrRelay.status.collect { beamRelay = it } }
         activity.lifecycleScope.launch {
             IrLink.status.collect {
                 val changed = it.active != beam.active
@@ -1055,6 +1041,8 @@ class RunningModel(
     // The serial port over a connection, as SerialLink says, and USB HotSync over the network, as its relay says.
     var serial by mutableStateOf(SerialLink.status.value)
         private set
+    var serialRelay by mutableStateOf(SerialRelay.status.value)
+        private set
     var usb by mutableStateOf(UsbLink.status.value)
         private set
 
@@ -1064,6 +1052,7 @@ class RunningModel(
 
     fun watchLinks() {
         activity.lifecycleScope.launch { SerialLink.status.collect { serial = it } }
+        activity.lifecycleScope.launch { SerialRelay.status.collect { serialRelay = it } }
         activity.lifecycleScope.launch { UsbLink.status.collect { usb = it } }
         activity.lifecycleScope.launch { DebugLink.status.collect { debugger = it } }
     }
@@ -1690,3 +1679,27 @@ class RunningModel(
 
 // Card folders the file view offers a shortcut to when they exist.
 private val SHORTCUTS = listOf("/PALM/Launcher", "/DCIM")
+
+// What the running sheet changed (next against old) laid onto the saved settings.
+internal fun mergeSettingsChange(cur: MachineSettings, old: MachineSettings, next: MachineSettings, device: Device): MachineSettings {
+    var s = cur
+    if (next.size != old.size) s = s.copy(size = next.size)
+    if (next.smoothing != old.smoothing) s = s.copy(smoothing = next.smoothing)
+    if (next.showMips != old.showMips) s = s.copy(showMips = next.showMips)
+    if (next.contrast != old.contrast) s = s.copy(contrast = next.contrast, contrastSet = true)
+    if (next.speed != old.speed) s = s.copy(speed = next.speed)
+    if (next.sound != old.sound && device.sound) s = s.copy(sound = next.sound)
+    if (next.showKeyboard != old.showKeyboard) s = s.copy(showKeyboard = next.showKeyboard)
+    if (next.jogControls != old.jogControls) s = s.copy(jogControls = next.jogControls)
+    if (next.jogLandscape != old.jogLandscape) s = s.copy(jogLandscape = next.jogLandscape)
+    if (next.barMode != old.barMode) s = s.copy(barMode = next.barMode)
+    if (next.fastAudio != old.fastAudio && device.lowLatencyAudio) s = s.copy(fastAudio = next.fastAudio)
+    if (next.rumble != old.rumble) s = s.copy(rumble = next.rumble)
+    if (next.psionModel != old.psionModel) s = s.copy(psionModel = next.psionModel)
+    if (device.voiceKey && next.recordKey != old.recordKey) s = s.copy(recordKey = next.recordKey)
+    if (next.batteryMode != old.batteryMode) s = s.copy(batteryMode = next.batteryMode)
+    if (next.batteryLevel != old.batteryLevel) s = s.copy(batteryLevel = next.batteryLevel)
+    if (next.batteryCharging != old.batteryCharging) s = s.copy(batteryCharging = next.batteryCharging)
+    if (device.headphonesSupported && next.headphonesIn != old.headphonesIn) s = s.copy(headphonesIn = next.headphonesIn)
+    return s
+}

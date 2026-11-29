@@ -58,7 +58,7 @@ inline State state(const QString& text) {
 // where a flow needs the answer before it goes on (Save a Copy's card check).
 struct Reply { bool ok{}; QString message; };
 inline Reply request(DesktopClient& client, const QString& command, const QString& argument = {}) {
-    QEventLoop loop; QTimer poll, deadline; Reply out{false, QObject::tr("Couldn't reach the Palm.")}; bool sent = false;
+    QEventLoop loop; QTimer poll, deadline; Reply out{false, QObject::tr("Couldn't reach the device.")}; bool sent = false;
     deadline.setSingleShot(true); deadline.start(120000);
     const auto done = QObject::connect(&client, &DesktopClient::result, &loop, [&](const QString& name, bool ok, const QString&, const QString& message) {
         if (sent && name == command) { out = {ok, message}; loop.quit(); }

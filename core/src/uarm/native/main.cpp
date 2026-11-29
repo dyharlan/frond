@@ -1738,6 +1738,9 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             });
             return text;
         };
+        // The rumble setting from the desktop, set on the guest thread and read by the loop that drives the controllers.
+        std::atomic<bool> rumbleOff{options.disableRumble};
+        commandContext.setRumble = [&rumbleOff](bool on) { rumbleOff.store(!on); };
         // Display changes from the guest thread wait here for the SDL thread.
         mutex displayMutex;
         optional<DisplayChange> displayRequest;
@@ -2153,7 +2156,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
 #ifdef __ANDROID__
                     if (changed) frondGuestAttentionChanged(shown.ledColour, shown.vibrate, shown.led);
 #else
-                    const bool on = current.vibrate && !options.disableRumble && !sdlEventHandler.InBackground();
+                    const bool on = current.vibrate && !rumbleOff.load() && !sdlEventHandler.InBackground();
                     const bool controller = sdlEventHandler.Rumble(on, timestampUsec());
                     if (desktop) {
                         desktop->rumbleChanged(on && !controller);

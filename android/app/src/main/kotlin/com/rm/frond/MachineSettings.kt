@@ -346,7 +346,8 @@ internal object SessionMetadata {
         writeUnlocked(file, json)
     }
 
-    private fun writeUnlocked(file: File, json: JSONObject) {
+    // Only inside locked().
+    internal fun writeUnlocked(file: File, json: JSONObject) {
         val temporary = File(file.path + ".tmp")
         try {
             temporary.outputStream().use { output ->

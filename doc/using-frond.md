@@ -95,14 +95,14 @@ On Android the controls sit in a bar along the top of the running machine. Taps 
 
 ### Linux bar and panels
 
-On Linux the bar sits at the top of Frond's window while a machine runs, above a Machine menu with the same rows as ⋮ on Android plus Full screen, Save and Save and Stop (Hard reset… is red). The device is inside Frond's window under the bar (on X11, and on Wayland through XWayland). Applications, Storage, Display and Connections open as a panel at the right of the Palm and the window grows to the right, so the Palm keeps its size. Hide bar leaves a thin strip with a tab at the top, and the choice is remembered for each machine. The Machine menu shows each row's keys. Display has Size, Smooth pixels, Show keyboard and Jog controls (TG50) and Speed (68k Palms and Dana), which change while the device runs. A click on the device gives it the keys and a click in a panel takes them back, wherever the pointer is when you type; switching to another window and back keeps the choice. If the device's window can't be embedded, it stays in its own window, with the bar and the panels in Frond's window. Ctrl+1 to Ctrl+4 open and close them, and so does the bar button or the panel's ✕.
+On Linux the bar sits at the top of Frond's window while a machine runs, above a Machine menu with the same rows as ⋮ on Android plus Full screen, Save and Save and Stop (Hard reset… is red). The device is inside Frond's window under the bar (on X11, and on Wayland through XWayland). Applications, Storage, Display and Connections open as a panel at the right of the Palm and the window grows to the right, so the Palm keeps its size. Hide bar leaves a thin strip with a tab at the top, and the choice is remembered for each machine. The Machine menu shows each row's keys. Display has Size, Smooth pixels, Show keyboard and Jog controls (TG50) and Speed, which change while the device runs. Rumble or Vibrate is there too where the device has it, and changes while the device runs. Model (Revo Plus) and Low-latency audio are there as well and apply at the next start. A click on the device gives it the keys and a click in a panel takes them back, wherever the pointer is when you type; switching to another window and back keeps the choice. If the device's window can't be embedded, it stays in its own window, with the bar and the panels in Frond's window. Ctrl+1 to Ctrl+4 open and close them, and so does the bar button or the panel's ✕.
 
 F11 or the Full screen row in the Machine menu fills the screen. The bar hides after 3 seconds and comes back when the pointer touches the top edge. Panels open over the device instead of widening the window.
 
 Shortcuts work in the device window and in Frond's: Ctrl+S Save, Ctrl+Shift+S Save a copy, Ctrl+W Save and Stop, Ctrl+I Install, Ctrl+M Sound, Ctrl+B Hide bar, Ctrl+L Emulator log, Ctrl+R Reset, F12 Screenshot, Ctrl+Q Quit. With the infrared keyboard attached, and on a Dana while it has the keys, the Ctrl keys go to the device and only F11 and F12 still come back to Frond.
 
 - Applications lists the installed apps, each with Launch, Export and Delete. Double-click launches. Dropping PRC and PDB files on the window installs them.
-- Storage has the card controls below. Display also has Contrast (the grey 68k Palms and Dana), Sound, Microphone and Rotate (not on the 68k Palms and Dana). Connections has infrared beaming, Bluetooth, serial, USB HotSync, the Dana's USB port and Wi-Fi, HotSync and Pair with another Frond…, which opens Connections.
+- Storage has the card controls below. Display also has Contrast (the grey 68k Palms and Dana), Sound, Microphone and Rotate (not on the 68k Palms, Dana and Revo, which leave out the rows they don't have). Connections has infrared beaming, Bluetooth, serial, USB HotSync, the Dana's USB port and Wi-Fi, HotSync and Pair with another Frond…, which opens Connections.
 
 ### Apps
 
@@ -142,7 +142,8 @@ Set these when you add a machine, or in Edit settings while it's stopped. On And
 | Top bar (Android) | Auto-hide or Own space. See above. |
 | Smooth pixels | Softens the LCD. Pixels are sharp by default. |
 | Show speed | Not on the 68k Palms and Dana. Shows the clock in MHz the emulated device is running at (the Zodiac shows million instructions a second), in a small box at the bottom right of the screen, updated every second. Where the device can't be embedded in the window (Wayland, Windows, macOS) it follows the engine under the machine name instead, like "Fast · 312 MHz". Off by default. It is in the Display panel too and is saved with the machine. |
-| Show keyboard, Jog controls, Jog in landscape | TG50 only. Jog controls are Hidden, Left of screen or Left of keyboard; with the game controller in, Left of keyboard puts them left of the controller. Jog in landscape is where they go once the game controller's grips are either side of the screen: Hidden, Left of controller, Under screen or Over screen. Under and over turn them on their side, with jog up on the left. |
+| Show keyboard | TG50 and the Revos. On the Revo it draws the keyboard under the screen. |
+| Jog controls, Jog in landscape | TG50 only. Jog controls are Hidden, Left of screen or Left of keyboard; with the game controller in, Left of keyboard puts them left of the controller. Jog in landscape is where they go once the game controller's grips are either side of the screen: Hidden, Left of controller, Under screen or Over screen. Under and over turn them on their side, with jog up on the left. |
 | Sound | Turns Palm sound on or off. It can also be switched in the Display panel or the bar. |
 | Low-latency audio | Less delay between a tap and the sound. See below. |
 | Music output | Zodiac only. Where the games' music goes. See [Music output](#music-output). |
@@ -195,7 +196,7 @@ Keys, with the infrared keyboard detached (attached, they go to the Palm's keybo
 
 On the Zodiac, F1 to F4 are the Action buttons and Enter and F10 press the stick's centre. On the TG50 type with the computer keyboard, left Alt is Blue and right Alt is Red. Its jog wheel, jog press and Back are on the side tab. Help → Hardware Keyboard Controls lists the same keys.
 
-**Game controller** (TG50, in the Machine menu on Linux and the corner menu on Android) plugs Sony's CLIÉ game controller into the connector or takes it out while the machine runs. It's drawn in place of the keyboard, and after Rotate its grips sit either side of the upright screen. The TG50's own driver runs it. It's saved for each machine; a session loaded later brings its own state. It's greyed while serial, infrared or USB has the connector. While it's in, the arrows are its arrows, Z and X are A and B, A and S are X and Y, Q is Home, W is Menu and H moves the Hold slide, and these keys no longer type. A game controller works it too: the d-pad or left stick, A, B, X and Y, Start for Home, Back for Menu and the right shoulder button for Hold. On Android, a game controller's d-pad, A, B, X, Y, Start (Home), Select (Menu) and R3 (Hold) press the CLIÉ controller's buttons while it's in, and the CLIÉ's own Home and Menu while it's out, and Settings → Controller → Set controls lists them for the TG50.
+**Game controller** (TG50, in the Machine menu on Linux and the corner menu on Android) plugs Sony's CLIÉ game controller into the connector or takes it out while the machine runs. It's drawn in place of the keyboard, and after Rotate its grips sit either side of the upright screen. The TG50's own driver runs it. It's saved for each machine; a session loaded later brings its own state. It's greyed while serial, infrared or USB has the connector. While it's in, the arrows are its arrows, Z and X are A and B, A and S are X and Y, Q is Home, W is Menu and H moves the Hold slide, and these keys no longer type. A game controller works it too: the d-pad or left stick, A, B, X and Y, Start for Home, Back for Menu and the right shoulder button for Hold. On Android, a game controller's d-pad, A, B, X, Y, Start (Home), Select (Menu) and R3 (Hold) press the CLIÉ controller's buttons while it's in, and the CLIÉ's own Home and Menu while it's out, and Settings → Controller → Set controls lists them for a TG50 machine.
 
 The 68k Palms have the four app buttons, the scroll rocker and power under the screen, and the Applications, Menu, Calculator, Find and Graffiti areas on the silkscreen, each drawn after its own device. The m520's screen is 320×320. Typed text from the computer keyboard goes into the Palm. Hold power for about two seconds to turn the backlight on or off. The cradle's HotSync button is HotSync in the Connections panel (Linux) or in the Connections sheet (Android). On the CLIÉ T415, F1 to F4 are the app buttons and, while its jog controls are shown, Page Up and Page Down turn the Jog Dial, End presses it and Home is Back.
 
@@ -203,7 +204,7 @@ The CLIÉ T415 plays FM MIDI and sampled audio through its Sony Sound Library. S
 
 **Hold** (TG50) latches the device's Hold switch, which turns off the screen and controls, and audio keeps playing. It's saved with the machine.
 
-On Android a game controller presses the device's buttons. The d-pad and left stick are the five-way, A is select, L1, X, Y and R1 are the four app buttons and Select is Menu. To change them go to Settings → Controller → Set controls, tap a device button, then press the controller key. Reset to defaults puts them back.
+On Android a game controller presses the device's buttons. The d-pad and left stick are the five-way, A is select, L1, X, Y and R1 are the four app buttons and Select is Menu. To change them go to Settings → Controller, pick the machine's Set controls (or Game controller → Set controls in the running Settings sheet), tap a device button, then press the controller key. Each machine keeps its own map, as on the desktop. A machine set up before this version starts with the map its device had. Reset to defaults puts them back.
 
 ### Dana screen and keyboard
 
@@ -390,7 +391,7 @@ Android asks for the local network permission when Connections opens and when a 
 
 In a machine's settings (Edit settings… on Linux, Edit settings on Android) and in the Connections panel while it runs, the Infrared, Serial and Bluetooth rows list Off, the local choices, then the connections by name:
 
-- Infrared and Serial: on Linux Off, Terminal (PTY), Wait for a peer, then This computer and the paired installs. On Android Off, then the paired installs.
+- Infrared and Serial: on Linux Off, Terminal (PTY), Wait for a peer, then This computer and the paired installs. On Android Off, Wait for a peer, then the paired installs.
 - Bluetooth: Off, This Frond, then the paired installs. On Linux there is also Controller socket. This computer isn't listed, as machines on one computer share This Frond's radio.
 
 Pick the same kind on both sides, for example Infrared on the E2 set to your phone's name and Infrared on the phone's machine set to the computer's name. A machine whose connection has been forgotten shows "Unknown connection" and acts as Off. The choice is saved with each machine and applied every time it starts.
@@ -400,7 +401,7 @@ The status line says what is happening:
 - "Infrared: Pixel 8, joined to Tungsten E2", the other machine is there.
 - "waiting for a machine on Pixel 8", the link is up or coming up but nothing on that install is set to you. It joins when the other machine starts.
 - "Infrared on Pixel 8 is in use by Palm TX", only one machine per install can use a kind for a connection, and the first one has it. This is "busy".
-- "Pixel 8 not found", and "Palm asleep", "Palm paused" or "port closed" when the far side is asleep, in the background or has closed its serial port.
+- "Pixel 8 not found", and "device asleep", "device paused" or "port closed" when the far side is asleep, in the background or has closed its serial port.
 - "key changed, pair again" and "pair again with Pixel 8" as in the list above.
 
 Infrared is byte for byte, so Palm OS's normal Beam works, with the receiver on in both. Serial passes bytes with flow control, and the far Palm's port counts as open only once both ends are joined. Baud rate and the separate RTS and DTR lines aren't carried. A link that drops loses the bytes in flight. Changing the choice on a running machine takes effect at once.
@@ -409,17 +410,17 @@ Bluetooth over a connection uses one radio for the pair. Bluetooth radio in the 
 
 ### Endpoints
 
-Without a connection, serial, USB HotSync and infrared beaming have an endpoint setting on Linux:
+Without a connection, serial, USB HotSync and infrared beaming have an endpoint setting:
 
 - Off (the default).
-- Terminal (PTY), where Frond prints a `/dev/pts/N` path for a terminal program or pilot-link.
+- Terminal (PTY), where Frond prints a `/dev/pts/N` path for a terminal program or pilot-link (Linux only).
 - Wait for a peer listens on a port on 127.0.0.1 and takes one client at a time.
 
 The choice is saved with each machine. A status line shows the endpoint and whether a peer is connected. Changing the choice while the machine runs closes the old connection. Nothing from the host is saved in a session, and reset, true sleep and loading a session close the connection.
 
 On Android, infrared, Bluetooth, serial, USB HotSync and the gdb server all go over the network, to another Frond or to the link tools below on a computer. Wait for a peer on Android has an Allow network peers switch. Without it the port only takes connections from the device itself, and the status line says "network connections are off". A Wait for a peer saved before the switch existed keeps taking network peers.
 
-Android has no PTYs. Its USB HotSync row has Off, Wait for a peer (all addresses, port 5034, and it shows the phone's address) and Connect to an address, to reach a link tool on a computer. Infrared, serial and Bluetooth on Android use connections only.
+Android has no PTYs. Its USB HotSync row has Off, Wait for a peer (all addresses, port 5034, and it shows the phone's address) and Connect to an address, to reach a link tool on a computer. Serial and infrared have Wait for a peer too, on port 5023 and 5030 to start with, with the same switch, for pilot-link or a script on a computer (`link-pty.py PHONE:5023` gives it a PTY). Bluetooth on Android uses connections only.
 
 The link tools stay for scripts and for USB HotSync from a phone:
 
@@ -457,7 +458,7 @@ A 68k Palm's serial port is the cradle connector, set to Off, a PTY or a TCP por
 
 A 68k Palm reaches the network with PPP over its serial port. On Android set **Serial port** to **Direct PPP** in **Edit settings** or **Connections**, then set up Palm OS as described below. The built-in router gives the guest 10.0.2.15, with DNS at 10.0.2.3.
 
-On desktop you can also use the built-in router with `--serial ppp`, or connect a host PPP server to a PTY or TCP port:
+On desktop the Serial list has **Direct PPP** too (or `--serial ppp`), or connect a host PPP server to a PTY or TCP port:
 
 ```sh
 out/frond-68k iiix.frond --serial pty     # prints: serial: pty /dev/pts/N connected
@@ -511,9 +512,9 @@ Disconnect hangs up. Loading a session saved while online gives NO CARRIER, as i
 
 ### HotSync by modem
 
-On Android, assign the machine a Sync Manager profile and set **Serial port** to **Modem**. In the HotSync app select **Modem** and dial 4687962 to sync straight to that profile. For Network HotSync, set **Connection** to **Network** in **Sync settings**, then tap Frond's HotSync button or reopen the machine. Use 10.0.2.2 as the Primary PC Address in the guest and select the dial-up service in **Modem Sync Prefs**.
+On Linux and Android, assign the machine a Sync Manager profile and set **Serial port** to **Modem**. In the HotSync app select **Modem** and dial 4687962 to sync straight to that profile. For Network HotSync, set **Connection** to **Network** in **Sync settings**, then tap Frond's HotSync button or reopen the machine. Use 10.0.2.2 as the Primary PC Address in the guest and select the dial-up service in **Modem Sync Prefs**.
 
-On Linux the modem can HotSync with pilot-link two ways. The state line shows the PTY for the first, for example "Modem: idle, HotSync on /dev/pts/5".
+On Linux a machine without a profile can HotSync with pilot-link two ways. The state line shows the PTY for the first, for example "Modem: idle, HotSync on /dev/pts/5".
 
 - Modem Sync to a number: dial 4687962 (HOTSYNC on a keypad) and the call goes straight to that PTY. Run `pilot-xfer -p /dev/pts/5 -l` (or another pilot-link command), then in the HotSync app tap Modem, enter 4687962 as the phone number, keep Palm Modem US/Canada and tap the HotSync button. With a dial prefix like `9,` it still works.
 - Network HotSync: set up a dial-up connection as above. In the HotSync app open Menu, Primary PC Setup and enter 10.0.2.2 as the Primary PC Address and any name (a Modem Sync with `pilot-install-netsync -p /dev/pts/5 -e -n frond -a 10.0.2.2` sets the same). Then tap Modem, Menu, Modem Sync Prefs, Network, then Select Service and pick your Network service. Run `pilot-xfer -p net:127.0.0.1 -l` and tap the HotSync button: the Palm dials the service and reaches pilot-link through 10.0.2.2.
@@ -532,14 +533,14 @@ The state line reads "Mobile phone: idle", "linked" once the Palm has found the 
 
 ### Mobile phone over Bluetooth
 
-Devices with Bluetooth can use **Mobile phone** in the Bluetooth list on Android and Linux. Look for "Frond Phone", which offers Dial-up Networking and has the same modem and internet as the infrared phone. On Android the phone uses a radio private to the running machine's Sync Manager profile. On Linux the phone shares This Frond's radio.
+Devices with Bluetooth can use **Mobile phone** in the Bluetooth list on Android and Linux. Look for "Frond Phone", which offers Dial-up Networking and has the same modem and internet as the infrared phone. With a Sync Manager profile assigned, the phone uses a radio private to the running machine. Without one, on Linux, the phone shares This Frond's radio.
 
 1. In Prefs, Connection, make a connection to a phone via Bluetooth, and find Frond Phone with Device. Pair with the passkey 1234.
 2. Dial any number, with PPP and Query DNS as above, and Connect.
 
 The phone status shows "idle", then "dialling" and "online at 33600" during a call. The Android app and Debian package include the phone. A Linux source checkout builds it with `make bluetooth-opp-peer` once `btvirt` is built.
 
-For Zodiac Network HotSync over Bluetooth dial-up on Android, assign a profile in **Sync settings** and select **Mobile phone**. On Linux, start the phone peer with a Sync Manager folder:
+For Zodiac Network HotSync over Bluetooth dial-up on Android and Linux, assign a profile in **Sync settings** and select **Mobile phone**. To use the phone with something else on Linux, start the phone peer with a Sync Manager folder:
 
 ```sh
 build/bluetooth-opp-peer/bluetooth-opp-peer RADIO-SOCKET --dun --sync-folder PROFILE-FOLDER
@@ -575,7 +576,7 @@ Use Frond CSV to keep all fields and data when exporting records. Contacts also 
 
 In Sync Manager, open **Install queue** and choose **Queue files…** on desktop or **Queue install** on Android. Pick a Palm database, a Windows Mobile CAB, a ZIP or a Windows installer with an embedded CAB. For an archive or installer, choose the files for your device. Some Windows installers contain CABs for several processors. The rx1950 uses ARM. ZIP files can contain other ZIP files or Windows installers. On desktop, install 7-Zip to open 7z and RAR archives and unpack installers it supports. On Linux and macOS, unshield adds InstallShield cabinets and msiinfo from msitools lets Frond read the file names inside MSI cabinets. Keep external MSI cabinets beside the MSI. Install innoextract to unpack supported Inno Setup installers on desktop. On Linux, 7-Zip also prepares the InstallShield setup bundled in older WinZip installers before running it through Wine.
 
-On desktop, **Run Windows installer…** opens an EXE or MSI that expects Palm Desktop or ActiveSync. Choose which one it expects and finish its setup, then pick the files it hands over. If a Palm installer leaves a background app running, close any remaining installer windows and click **Finish** in Frond. On Linux this needs Wine and the Windows shims beside Frond. A source build can put the shims there with `make installer-shims` and the MinGW-w64 C++ compiler. If a Palm installer registers a conduit, Frond keeps it with the selected sync profile and runs it during HotSync. On Linux, that profile keeps the Wine files the conduit needs. If several Palm users sync to the profile, choose one for the installer’s desktop files. Clear **Run Palm conduits** in **Install queue** to skip them for the profile. Retry an interrupted Palm installer in the same profile. Frond pauses that profile’s conduits on Linux and all profiles in that sync folder on Windows until the installer finishes. If Frond offers **Finish**, close the installer’s remaining windows before choosing it. On Windows, some installers, such as Documents To Go and SimCity 2000, only finish when Frond runs as administrator. Otherwise choose **Extract files**.
+On desktop, **Run Windows installer…** opens an EXE or MSI that expects Palm Desktop or ActiveSync. Choose which one it expects and finish its setup, then pick the files it hands over. If a Palm installer leaves a background app running, close any remaining installer windows and click **Finish** in Frond. On Linux this needs Wine and the Windows shims beside Frond. `make desktop` builds the shims into `out/installer-shims` when the MinGW-w64 C++ compiler is installed, and the deb and AppImage carry them. When something is missing, the button stays grey and its tooltip and a line under the Install queue say what (Wine, wineserver or the helpers). **Queue files…** on a setup program with no install files inside points you to this button. If a Palm installer registers a conduit, Frond keeps it with the selected sync profile and runs it during HotSync. On Linux, that profile keeps the Wine files the conduit needs. If several Palm users sync to the profile, choose one for the installer’s desktop files. Clear **Run Palm conduits** in **Install queue** to skip them for the profile. Retry an interrupted Palm installer in the same profile. Frond pauses that profile’s conduits on Linux and all profiles in that sync folder on Windows until the installer finishes. If Frond offers **Finish**, close the installer’s remaining windows before choosing it. On Windows, some installers, such as Documents To Go and SimCity 2000, only finish when Frond runs as administrator. Otherwise choose **Extract files**.
 
 Documents To Go needs a first desktop run for the handheld’s Palm user. HotSync once to record the user. If setup opens the desktop and shows a missing-component warning, dismiss the warning and close the app. After setup, select the same sync profile and use **Run Windows installer…** to open the installed `DocsToGo.exe`. On Linux, look for it in the profile’s `conduits/wine/drive_c/Program Files/Documents To Go` folder. Some Wine prefixes use `Program Files (x86)`. Choose **Palm Desktop** and select the same Palm user if asked. Dismiss the vendor’s optional handheld-app window, close Documents To Go and HotSync again. Use Frond’s install queue for the handheld apps.
 
@@ -609,7 +610,7 @@ On a Psion Revo the top bar has a **Sync** button. Click it to sync the Revo's C
 
 - Open Contacts on the Revo once first, so its file exists. The Agenda is C:\Documents\Agenda. If that doesn't exist yet, only Contacts sync.
 - Frond closes Contacts, Agenda and the other programs during the sync and starts them again. A new alarm only reaches the alarm server when Agenda is next opened.
-- The profile only keeps its changes once the whole sync has worked. If it fails or you cancel, the Revo and the profile both go back to how they were. Cancel is in the busy dialog on Android. On Linux the only way to stop it is to stop the machine.
+- The profile only keeps its changes once the whole sync has worked. If it fails or you cancel, the Revo and the profile both go back to how they were. Cancel is in the busy dialog on Android and on Linux. Backup, restore and file copies have the same Cancel.
 - The result line says how many went each way, for example "Contacts synced: 2 to the Psion, 5 from it, 1 deleted." A change made on both sides is kept as a copy. The Agenda line also says what it left alone.
 - Contacts map title, names, company, job title, web page, notes, both addresses and the phone and e-mail fields. The Birthday, the display name and fields Frond doesn't know stay on the Revo as they are.
 - The Agenda maps timed and untimed entries, events, anniversaries, repeats a Palm can hold (with their exceptions), alarms on timed entries, titles and notes, and private entries as secret. To-dos become tasks, with the to-do list as the category. Repeating entries a Palm can't express, entries over several days, repeating to-dos and alarms over 99 minutes, hours or days stay on the Revo, and the result line counts them.
@@ -710,10 +711,10 @@ Microphone (Zire 72, TG50 and rx1950) is off each time it starts. Turn it on und
 
 The Revo, Revo Plus and 618c run EPOC R5 from the ROM file, with no NAND and no card. They have sound (the speaker and the buzzer, no microphone), infrared, the dock's serial port, a battery and a red charge light, and no backlight, Bluetooth, USB or Wi-Fi. Fast is the default engine, and Exact is there too. The speed setting works as on the other ARM devices. The screen doesn't rotate.
 
-- Revo Plus: it has a Model setting, Revo Plus or Diamond Mako. The Mako has the US locale and key legends. A running machine takes a change at its next reset.
+- Revo Plus: it has a Model setting, Revo Plus or Diamond Mako. The Mako has the US locale and key legends. A running machine takes a change at its next start; on the desktop it is in the Display panel too.
 - 618c: it starts in Chinese. Switch input with Fn+R English, Fn+H Zhuyin and Fn+J Cangjie, or tap the A icon at the bottom right of the screen. Zhuyin and Cangjie type. Pinyin isn't checked.
 - Desktop: the window draws the Revo with its icon bar and keyboard. Click the screen, the icons round it and the keys, or type. Esc is On and wakes it, Backspace and Delete are Del, Alt is Fn and Menu or F1 is Menu. Ctrl shortcuts go to the Revo.
-- Android: tap the screen and icons, or type on the phone's keyboard or an attached one. The letters, digits and the Revo's symbols are typed, with Shift or Fn for the ones on shifted keys. Characters the Revo has no key for are dropped. The Show keyboard row draws the Revo's keyboard.
+- Android: tap the screen and icons, or type on the phone's keyboard or an attached one. The letters, digits and the Revo's symbols are typed, with Shift or Fn for the ones on shifted keys. Characters the Revo has no key for are dropped. The Show keyboard row draws the Revo's keyboard, on Linux too (Display panel and Edit settings).
 - Beam, on Android, and Infrared on Linux: Off, Mobile phone, Printer or a connection. See [Mobile phone over infrared](#mobile-phone-over-infrared) and [Printing over infrared](#printing-over-infrared).
 - Serial is the dock port: Off, Modem or a connection on Android, and on Linux also the endpoint choices.
 

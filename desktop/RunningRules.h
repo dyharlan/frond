@@ -33,9 +33,12 @@ struct Traits {
     bool controls{false};
     // Has a voice or record key (keyIdVoice).
     bool voiceKey{false};
+    // Show keyboard setting: the TG50's and the Revo's.
+    bool keyboardChoice{false};
 };
 
-inline Traits traitsFor(frondFirmware::Device device) {
+// powerSupported is false for firmware whose core ignores the Power button (the de-NVFS E2).
+inline Traits traitsFor(frondFirmware::Device device, bool powerSupported = true) {
     const auto& profile = frondFirmware::profile(device);
     const auto caps = frondFirmware::capabilities(device);
     Traits t;
@@ -51,14 +54,15 @@ inline Traits traitsFor(frondFirmware::Device device) {
     t.palmOs = frondFirmware::palmOs(device);
     t.guestServices = t.palmOs && frondFirmware::guestServices(device);
     t.cardInstall = frondFirmware::installsToCard(device);
-    t.hardReset = t.guestServices || frondFirmware::ceHardReset(device);
+    t.hardReset = t.guestServices || frondFirmware::ceHardReset(device) || frondFirmware::isPsion(device);
     t.saveCopy = !frondFirmware::isZaurus(device);
     t.cardSlot = profile.frontend.sdSlot || profile.frontend.memoryStick;
-    t.powerKey = frondFirmware::isZaurus(device) ||
-                 QString::fromLatin1(profile.frontend.buttons).split('|').contains(QLatin1String("power"));
+    t.powerKey = powerSupported && (frondFirmware::isZaurus(device) ||
+                 QString::fromLatin1(profile.frontend.buttons).split('|').contains(QLatin1String("power")));
     t.gamepad = profile.frontend.clieGamepad;
     t.controls = !controllerPalmKeys(profile).empty();
     t.voiceKey = frondFirmware::hasVoiceKey(device);
+    t.keyboardChoice = device == frondFirmware::deviceFromId("sony-clie-tg50") || frondFirmware::isPsion(device);
     return t;
 }
 

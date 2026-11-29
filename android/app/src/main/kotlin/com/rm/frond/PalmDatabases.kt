@@ -151,7 +151,7 @@ class PalmDatabases(private val context: Context, private val link: ControlLink)
 
         // The core's reply as a message. Not ready means the guest is in the middle of something.
         fun message(reply: ControlLink.Reply): String =
-            if (reply.code == "not-ready") "Palm OS isn't ready. Go back to the Palm, let it finish what it's doing, then try again."
+            if (reply.code == "not-ready") "Palm OS isn't ready. Go back to the device, let it finish what it's doing, then try again."
             else reply.message
     }
 }

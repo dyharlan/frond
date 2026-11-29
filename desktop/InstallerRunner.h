@@ -11,6 +11,8 @@ class QWidget;
 namespace frondInstallerRunner {
 
 bool available();
+// What is missing when available() is false (Wine, wineserver or the helpers), else empty.
+QString unavailableReason();
 QString conduitHostPath();
 struct RunResult {
     std::vector<frondSync::InstallerFile> files;

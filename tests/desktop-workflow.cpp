@@ -47,6 +47,7 @@
 #include "ConnectionsWindow.h"
 #include "CardsWindow.h"
 #include "SyncWindow.h"
+#include "InstallerRunner.h"
 #include "SyncFiles.h"
 #include <QDialogButtonBox>
 #include <QTableWidget>
@@ -488,6 +489,8 @@ for line in s.makefile('rb'):
         if pathlib.Path(name).name.startswith('bad'):
             s.sendall(i+b'\terror\tinstall\t'+b'Not a Palm database.'.hex().encode()+b'\n'); continue
     message={b'keyboard-state':b'detached',b'network-state':b'disabled',b'sd-state':b'inserted'}.get(cmd,b'done')
+    dev=log.with_name('device')
+    if cmd==b'device-state' and dev.exists(): message=dev.read_bytes()
     s.sendall(i+b'\tok\tresult\t'+message.hex().encode()+b'\n')
     if cmd==b'quit': break
 )PY");
@@ -2043,6 +2046,24 @@ for line in s.makefile('rb'):
             QCOMPARE(prefs.contrast, 70); QVERIFY(prefs.uncapped);
             QCOMPARE(frondSessions::describe(managedSession("Palm IIIx 2")).device, QString("palm-iiix"));
             QCOMPARE(digest(managedSession("Palm IIIx 2")), digest(managedSession("Palm IIIx")));
+        }
+        {
+            // With a Sync Manager profile assigned, the modem's HotSync number goes to the profile.
+            QFile ids(frondSessions::syncIdPath(managedSession("Palm IIIx")));
+            QVERIFY(ids.open(QIODevice::ReadOnly));
+            const auto machine = ids.readAll().trimmed().toStdString();
+            ids.close();
+            frondSync::SyncLibrary library;
+            QString error;
+            QVERIFY2(frondDesktopSync::openLibrary(library, error), qPrintable(error));
+            frondSync::ProfileInfo profile;
+            std::string problem;
+            QVERIFY(library.CreateProfile("Modem profile", profile, problem));
+            QVERIFY(library.Assign(frondSync::MachineDeviceKey(machine), profile.id, problem, "palm"));
+            MainWindow window(arm.fileName()); window.show(); window.openSession(managedSession("Palm IIIx"), true);
+            QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("stop")->isEnabled(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(read(".args").contains("--modem-sync\nsync\n"), 5000);
+            window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 5000);
         }
         QVERIFY(!QFileInfo::exists(arm.fileName() + ".started"));
         qunsetenv("FROND_ENGINE_SETTING");
@@ -3905,6 +3926,7 @@ def emitsync():
         s.sendall(b'0\tevent\tsync\t'+text.hex().encode()+b'\n')
 threading.Thread(target=emitsync,daemon=True).start()
 mic=b'off'
+hung=None
 for line in s.makefile('rb'):
     i,cmd,arg=line.rstrip(b'\n').split(b'\t')
     text=bytes.fromhex(arg.decode())
@@ -3912,6 +3934,10 @@ for line in s.makefile('rb'):
     if cmd not in (b'keyboard-state',b'network-state',b'device-state',b'sd-state',b'microphone-state',b'gamepad-state',b'battery-state',b'app-active'):
         log.write(cmd.decode()+' '+text.decode()+'\n'); log.flush()
     if cmd==b'microphone-mode': mic=text
+    # A "hang" file makes a Psion job run until it is cancelled.
+    if cmd==b'psion-sync' and os.path.exists(here+'/hang'): hung=i; continue
+    if cmd==b'cancel-files' and hung:
+        s.sendall(hung+b'\terror\tcancelled\t'+b'Cancelled.'.hex().encode()+b'\n'); hung=None; continue
     if cmd==b'camera-mode':
         if text.endswith(b'bad'): s.sendall(i+b'\terror\tcamera\t'+b'The picture could not be read.'.hex().encode()+b'\n'); continue
         cam=text.split(b':')[0]
@@ -3943,6 +3969,66 @@ for line in s.makefile('rb'):
 )PY").replace("DEVICE", device));
         core.close();
         QVERIFY(core.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+    // Sync on a Revo shows a progress dialog whose Cancel sends cancel-files; Rumble is sent to the core at once.
+    void psionCancelAndLiveRumble() {
+        QSettings().clear(); QSettings().setValue("resume", false);
+        QDir(managedFolder()).removeRecursively();
+        putSession("Revo", 6, "psion-revo", 0);
+        QTemporaryDir files;
+        const auto sent = files.path() + "/sent";
+        menuCore(files.path(), "psion-revo");
+        if (QTest::currentTestFailed()) return;
+        { QFile hang(files.path() + "/hang"); QVERIFY(hang.open(QIODevice::WriteOnly)); }
+        auto commands = [&] {
+            QFile f(sent); if (!f.open(QIODevice::ReadOnly)) return QStringList();
+            return QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+        };
+        frondSync::SyncLibrary library;
+        QString error;
+        QVERIFY2(frondDesktopSync::openLibrary(library, error), qPrintable(error));
+        frondSync::ProfileInfo profile;
+        std::string problem;
+        QVERIFY(library.CreateProfile("Revo profile", profile, problem));
+        MainWindow window(files.path() + "/core"); window.show(); window.openSession(managedSession("Revo"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("save")->isEnabled(), 10000);
+        auto* sync = window.findChild<RunningBar*>("runningBar")->findChild<QAction*>("barSync");
+        QVERIFY(sync);
+        QTRY_VERIFY_WITH_TIMEOUT(sync->isVisible() && sync->isEnabled(), 10000);
+        QFile ids(frondSessions::syncIdPath(managedSession("Revo")));
+        QTRY_VERIFY_WITH_TIMEOUT(ids.exists(), 5000);
+        QVERIFY(ids.open(QIODevice::ReadOnly));
+        const auto machine = ids.readAll().trimmed().toStdString();
+        ids.close();
+        QVERIFY(library.Assign(frondSync::MachineDeviceKey(machine), profile.id, problem, "psion"));
+        sync->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(commands().contains("psion-sync "), 5000);
+        QProgressDialog* progress = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((progress = window.findChild<QProgressDialog*>("cardProgress")) && progress->isVisible(), 5000);
+        progress->findChild<QPushButton*>()->click();
+        QTRY_VERIFY_WITH_TIMEOUT(commands().filter("cancel-files ").size() == 1, 5000);
+        window.close();
+    }
+    // The core takes Rumble from the panel while it runs.
+    void rumbleIsLive() {
+        QSettings().clear(); QSettings().setValue("resume", false);
+        QDir(managedFolder()).removeRecursively();
+        putSession("Zod", 6, "tapwave-zodiac-2", 0);
+        QTemporaryDir files;
+        const auto sent = files.path() + "/sent";
+        menuCore(files.path(), "tapwave-zodiac-2");
+        if (QTest::currentTestFailed()) return;
+        auto commands = [&] {
+            QFile f(sent); if (!f.open(QIODevice::ReadOnly)) return QStringList();
+            return QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+        };
+        MainWindow window(files.path() + "/core"); window.show(); window.openSession(managedSession("Zod"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("save")->isEnabled(), 10000);
+        auto* rumble = window.findChild<QCheckBox*>("runningRumble");
+        QVERIFY(rumble->isChecked());
+        rumble->click();
+        QTRY_VERIFY_WITH_TIMEOUT(commands().contains("rumble off"), 5000);
+        window.close();
     }
     // Keys pressed over the Palm come back as shortcut events and do what the bar does.
     void shortcuts() {
@@ -4180,7 +4266,7 @@ for line in s.makefile('rb'):
             QVERIFY(holder && !holder->isVisible() && !holder->embedded());
             // The log names the core's refusal, and the core goes back to following the Palm's size.
             auto* log = window.findChild<QPlainTextEdit*>("logText");
-            QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains("The Palm stays in its own window: The window is not an X11 window."), 4000);
+            QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains("The device stays in its own window: The window is not an X11 window."), 4000);
             QTRY_VERIFY_WITH_TIMEOUT(commands().contains("display fit=none"), 4000);
             // The core's window started hidden, and the core is asked to show it before the fit goes.
             {
@@ -4238,7 +4324,7 @@ for line in s.makefile('rb'):
             auto* bar = window.findChild<RunningBar*>("runningBar");
             QTRY_VERIFY_WITH_TIMEOUT(bar->isVisible() && window.findChild<QAction*>("machineSave")->isEnabled(), 5000);
             auto* log = window.findChild<QPlainTextEdit*>("logText");
-            QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains("The Palm stays in its own window: window 4242 couldn't be embedded."), 4000);
+            QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains("The device stays in its own window: window 4242 couldn't be embedded."), 4000);
             QVERIFY(!log->toPlainText().contains("not an X11 window"));
             QVERIFY(!window.findChild<PalmHolder*>("palmHolder")->embedded());
             QTRY_VERIFY_WITH_TIMEOUT(commands().contains("display fit=none"), 4000);
@@ -4976,7 +5062,7 @@ for line in s.makefile('rb'):
         QFile(files.filePath("asleep")).open(QIODevice::WriteOnly);
         press("Ctrl+1");
         QTRY_COMPARE_WITH_TIMEOUT(apps->names(), QStringList(), 5000);
-        QCOMPARE(apps->findChild<QLabel*>("appsEmpty")->text(), QString("The Palm is asleep"));
+        QCOMPARE(apps->findChild<QLabel*>("appsEmpty")->text(), QString("The device is asleep"));
         QVERIFY(apps->findChild<QLabel*>("appsEmpty")->isVisible());
         QCOMPARE(commands().filter(QRegularExpression("^db-list")).last(), QString("db-list "));
         for (auto* box : window.findChildren<QMessageBox*>()) QVERIFY(!box->isVisible());
@@ -6439,6 +6525,43 @@ for line in s.makefile('rb'):
             window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 5000);
         }
         {
+            QDir(managedFolder()).removeRecursively();
+            putSession("PhoneTx", 6, "palm-tx", 0);
+            const auto session = managedSession("PhoneTx");
+            MainWindow window(core.fileName()); window.show(); window.openSession(session, true);
+            auto* mode = window.findChild<QComboBox*>("bluetoothMode");
+            const auto pick = [mode](const char* value) {
+                mode->setCurrentIndex(mode->findData(value));
+                QMetaObject::invokeMethod(mode, "activated", Q_ARG(int, mode->currentIndex()));
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(mode->isEnabled(), 5000);
+            // With a Sync Manager profile assigned the phone gets a radio of its own and the machine's profile.
+            QFile ids(frondSessions::syncIdPath(session));
+            QVERIFY(ids.open(QIODevice::ReadOnly));
+            const auto machine = ids.readAll().trimmed();
+            ids.close();
+            frondSync::SyncLibrary library;
+            QString error;
+            QVERIFY2(frondDesktopSync::openLibrary(library, error), qPrintable(error));
+            frondSync::ProfileInfo profile;
+            std::string problem;
+            QVERIFY(library.CreateProfile("Phone profile", profile, problem));
+            QVERIFY(library.Assign(frondSync::MachineDeviceKey(machine.toStdString()), profile.id, problem, "palm"));
+            pick("phone");
+            const auto runtime = qEnvironmentVariable("XDG_RUNTIME_DIR") + "/frond";
+            const auto ownPhone = [&] {
+                for (const auto& name : QDir(runtime).entryList({"radio-*"}, QDir::Dirs)) {
+                    const auto text = read(runtime + "/" + name + "/phone");
+                    if (!text.isEmpty()) return QString::fromUtf8(text);
+                }
+                return QString();
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(ownPhone().contains("--dun\n--sync-folder\n" + QString::fromStdString(library.Root()) + "\n--sync-machine\n" + machine + "\n"), 15000);
+            pick("radio");
+            QTRY_VERIFY_WITH_TIMEOUT(ownPhone().isEmpty(), 10000);
+            window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 5000);
+        }
+        {
             frondSessions::Preferences prefs;
             prefs.bluetooth = "phone";
             MachineSettingsDialog dialog(frondFirmware::Device::tx, prefs); dialog.show();
@@ -7755,6 +7878,111 @@ for line in s.makefile('rb'):
         window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 10000);
         QDir(managedFolder()).removeRecursively();
         QSettings().clear();
+    }
+    // The Revo installs .sis files from the Applications panel and by drop, can hard reset, and lists only the
+    // hardware it has.
+    void revoInstallAndRows() {
+        cardsReset();
+        QSettings().clear(); QSettings().setValue("resume", false);
+        QTemporaryDir files;
+        const auto core = fakeInstallCore(files.path());
+        { QFile id(files.filePath("device")); QVERIFY(id.open(QIODevice::WriteOnly)); id.write("psion-revo"); }
+        const auto machine = cardsMachine("Psion Revo", false, "psion-revo");
+        MainWindow window(core);
+        window.show();
+        window.openSession(machine + "/Psion Revo.frond", true);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("installApp")->isEnabled(), 20000);
+        QVERIFY(window.findChild<QWidget*>("appsPanel")->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(!window.findChild<QWidget*>("otherApp")->isEnabled(), 3000);
+        QVERIFY(window.findChild<QPushButton*>("hardReset")->isEnabled());
+        for (const char* name : {"networkMode", "keyboardAttached", "usbMode", "bluetoothMode", "microphone"})
+            QVERIFY2(window.findChild<QWidget*>(name)->isHidden(), name);
+        QVERIFY(window.findChild<QWidget*>("sdState") == nullptr || window.findChild<QWidget*>("sdState")->isHidden());
+        QFile(files.filePath("App.sis")).open(QIODevice::WriteOnly);
+        QFile(files.filePath("App.prc")).open(QIODevice::WriteOnly);
+        auto* mime = new QMimeData;
+        mime->setUrls({QUrl::fromLocalFile(files.filePath("App.sis")), QUrl::fromLocalFile(files.filePath("App.prc"))});
+        QDragEnterEvent enter(QPoint(5, 5), Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&window, &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(QPointF(5, 5), Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&window, &drop);
+        const auto log = files.path() + "/installs";
+        const auto read = [&] { QFile f(log); return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts) : QStringList(); };
+        QTRY_COMPARE_WITH_TIMEOUT(read(), QStringList({files.filePath("App.sis")}), 5000);
+        delete mime;
+        window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 10000);
+        QDir(managedFolder()).removeRecursively();
+        QSettings().clear();
+    }
+    // Run Windows installer… is greyed with the reason as its tooltip and under the Install queue: Wine first, then the helpers.
+    void installerMissing() {
+        const auto path = qgetenv("PATH");
+        QTemporaryDir bin;
+        QVERIFY(bin.isValid());
+        auto check = [](const QString& expected) {
+            auto* manager = new SyncWindow;
+            auto* run = manager->findChild<QPushButton*>("runInstaller");
+            auto* label = manager->findChild<QLabel*>("installerMissing");
+            QVERIFY(run && label);
+            QVERIFY(!run->isEnabled());
+            QCOMPARE(run->toolTip(), expected);
+            QCOMPARE(label->text(), expected);
+            QCOMPARE(frondInstallerRunner::unavailableReason(), expected);
+            delete manager;
+        };
+        qputenv("PATH", bin.path().toLocal8Bit());
+        check("Run Windows installer needs Wine, which isn't installed.");
+        auto fake = [&](const char* name) {
+            QFile file(bin.filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("#!/bin/sh\nexit 0\n");
+            file.close();
+            file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        };
+        fake("wine");
+        check("Run Windows installer needs wineserver, which isn't installed (it comes with Wine).");
+        fake("wineserver");
+        const auto helpers = QCoreApplication::applicationDirPath() + "/installer-shims";
+        if (QDir(helpers).exists("RunInstaller.exe")) {
+            qputenv("PATH", path);
+            QSKIP("installer-shims sits beside the test binary");
+        }
+        check(QString("Run Windows installer needs the helper programs in %1. Build them with make installer-shims (needs the MinGW-w64 "
+                      "compilers), or use a Frond package that has them.").arg(QDir::toNativeSeparators(helpers)));
+        qputenv("PATH", path);
+    }
+    // Serial lists Direct PPP on a 68k Palm only; the Display panel's Model, Rumble and Low-latency audio rows follow the device.
+    void parityRows() {
+        struct Row { const char* id; const char* name; bool ppp, model, rumble, fastAudio, keyboard; };
+        for (const auto& row : {Row{"palm-iiix", "Palm IIIx", true, false, false, false, false},
+                                Row{"palm-tx", "Palm TX", false, false, false, true, false},
+                                Row{"psion-revo-plus", "Psion Revo Plus", false, true, false, false, true},
+                                Row{"tapwave-zodiac-2", "Zodiac 2", false, false, true, true, false}}) {
+            cardsReset();
+            QSettings().clear(); QSettings().setValue("resume", false);
+            QTemporaryDir files;
+            const auto core = fakeInstallCore(files.path());
+            { QFile id(files.filePath("device")); QVERIFY(id.open(QIODevice::WriteOnly)); id.write(row.id); }
+            const auto machine = cardsMachine(row.name, false, row.id);
+            MainWindow window(core, core);
+            window.show();
+            window.openSession(machine + "/" + row.name + ".frond", true);
+            QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("stop")->isEnabled(), 20000);
+            auto* serial = window.findChild<QComboBox*>("serialMode");
+            QVERIFY2((serial->findData("ppp") >= 0) == row.ppp, row.id);
+            if (row.ppp) QVERIFY(serial->findData("ppp") > serial->findData("tcp"));
+            const auto shown = [&](const char* name) { auto* w = window.findChild<QWidget*>(name); return w && !w->isHidden(); };
+            QCOMPARE(shown("runningPsionModel"), row.model);
+            QCOMPARE(shown("runningRumble"), row.rumble);
+            QCOMPARE(shown("runningFastAudio"), row.fastAudio);
+            QCOMPARE(shown("runningShowKeyboard"), row.keyboard);
+            // The Zodiac has no low-latency path: the row is there, greyed.
+            if (row.fastAudio) QCOMPARE(window.findChild<QWidget*>("runningFastAudio")->isEnabled(), std::string(row.id) == "palm-tx");
+            window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 10000);
+            QDir(managedFolder()).removeRecursively();
+            QSettings().clear();
+        }
     }
     // Help ends with a FrondBench submenu holding Install on This Device and Save FrondBench.prc…; Install sends the bundled PRC through
     // the normal install path and is greyed out until the device can install.

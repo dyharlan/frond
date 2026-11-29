@@ -101,6 +101,23 @@ def check_psion_jobs(c, root):
     text = c.ok('psion-restore', str(backup), code='done')
     assert text.startswith('Restored '), text
     assert 'Menu.txt' in names(c.ok('psion-files', '/Documents', code='files'))
+    # Show keyboard goes through the display command.
+    assert c.ok('display', 'keyboard=on', code='display') == 'queued'
+    assert c.ok('display', 'keyboard=off', code='display') == 'queued'
+    c.fails('display', 'keyboard=maybe', code='argument')
+    # A cancel-files for the running job stops it between slices; the Psion is as it was.
+    cancelled = root / 'cancelled'
+    c.serial += 1
+    job = c.serial
+    c.connection.sendall(f'{job}\tpsion-backup\t{str(cancelled).encode().hex()}\n'.encode())
+    c.connection.sendall(f'0\tcancel-files\t{str(job).encode().hex()}\n'.encode())
+    while True:
+        fields = c.stream.readline().rstrip(b'\n').split(b'\t')
+        if fields[0] == str(job).encode():
+            break
+    assert fields[1] == b'error', 'cancelled backup reported ok'
+    assert 'ancel' in bytes.fromhex(fields[3].decode()).decode(), fields
+    assert 'Menu.txt' in names(c.ok('psion-files', '/Documents', code='files'))
     # A failed job loads the checkpoint from before it.
     bad = root / 'bad.sis'
     bad.write_bytes(b'not a sis')

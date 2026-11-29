@@ -411,7 +411,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
         connect(n ? sd2Eject : sdEject, &QPushButton::clicked, this, [this, n] {
             if (QMessageBox::question(this, tr("Eject the card?"), frondFirmware::isZaurus(runningDevice)
                                           ? tr("Unmount the SD card in the Zaurus before ejecting it here.")
-                                          : tr("Close any files open on the Palm first."),
+                                          : tr("Close any files open on the device first."),
                                       QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) send(cardCommand("eject", n));
         });
         connect(n ? sd2Reinsert : sdReinsert, &QPushButton::clicked, this, [this, n] { send(cardCommand("reinsert", n)); });
@@ -647,14 +647,14 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     network = new QComboBox(root);
     network->setObjectName("networkMode");
     fillNetworkModes(false);
-    network->setToolTip(tr("Virtual Wi-Fi uses the Palm networking stack and a Frond access point. Internet via host forwards a subset of 68k NetLib calls. Changing mode closes connections."));
+    network->setToolTip(tr("Virtual Wi-Fi uses the device's networking stack and a Frond access point. Internet via host forwards a subset of 68k NetLib calls. Changing mode closes connections."));
     connect(network, qOverload<int>(&QComboBox::activated), this, [this](int index) {
         send("network-mode", network->itemData(index).toString());
     });
     networkLabel = label(tr("Network"), 2);
     keyboard = new QCheckBox(tr("Attached"),root);
     keyboard->setObjectName("keyboardAttached");
-    keyboard->setToolTip(tr("Needs Palm's Universal Wireless Keyboard driver 1.13 in the Palm, turned on in Keyboard."));
+    keyboard->setToolTip(tr("Needs Palm's Universal Wireless Keyboard driver 1.13 in the device, turned on in Keyboard."));
     connect(keyboard,&QCheckBox::clicked,this,[this](bool attached) { send("keyboard-attach",attached?"on":"off"); });
     keyboardLabel = label(tr("Infrared keyboard"), 3);
     serial = new QComboBox(root);
@@ -696,7 +696,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     usb->addItem(tr("Terminal (PTY)"), "pty");
     usb->addItem(tr("Wait for a peer"), "tcp");
     usb->addItem(tr("Sync Manager"), "sync");
-    usb->setToolTip(tr("Plugs the Palm into a host that moves its HotSync bytes to a PTY or TCP port, for pilot-link and the like."));
+    usb->setToolTip(tr("Plugs the device into a host that moves its HotSync bytes to a PTY or TCP port, for pilot-link and the like."));
     usbPort = new QSpinBox(root);
     usbPort->setObjectName("usbPort");
     usbPort->setRange(1, 65535);
@@ -822,6 +822,38 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     speedBox->setObjectName("runningSpeed");
     fillSpeedBox(speedBox, false, "original");
     displayGrid->addWidget(speedBox, 13, 1, 1, 2);
+    psionModelLabel = label(tr("Model"), 17, displayGrid);
+    psionModelBox = new QComboBox(root);
+    psionModelBox->setObjectName("runningPsionModel");
+    psionModelBox->addItem(tr("Revo Plus"), QStringLiteral("revo-plus"));
+    psionModelBox->addItem(tr("Diamond Mako"), QStringLiteral("mako"));
+    psionModelBox->setToolTip(tr("Applies at next start"));
+    displayGrid->addWidget(psionModelBox, 17, 1, 1, 2);
+    rumbleToggle = new QCheckBox(tr("Rumble"), root);
+    rumbleToggle->setObjectName("runningRumble");
+    displayGrid->addWidget(rumbleToggle, 18, 0, 1, 3);
+    fastAudioToggle = new QCheckBox(tr("Low-latency audio"), root);
+    fastAudioToggle->setObjectName("runningFastAudio");
+    fastAudioToggle->setToolTip(tr("Applies at next start"));
+    displayGrid->addWidget(fastAudioToggle, 19, 0, 1, 3);
+    for (auto* w : std::initializer_list<QWidget*>{psionModelBox, rumbleToggle, fastAudioToggle}) runningButtons << w;
+    // These only change the machine's settings; the core reads them when it starts.
+    auto savedSetting = [this](auto change) {
+        auto prefs = runningPreferences;
+        change(prefs);
+        if (const auto error = frondSessions::writePreferences(sessionPath, prefs); !error.isEmpty()) { liveDisplay({}); return failure(error); }
+        runningPreferences = prefs;
+    };
+    connect(psionModelBox, qOverload<int>(&QComboBox::activated), this, [this, savedSetting] {
+        savedSetting([this](auto& prefs) { prefs.mako = psionModelBox->currentData() == "mako"; });
+    });
+    connect(rumbleToggle, &QCheckBox::clicked, this, [this] {
+        liveDisplay("rumble");
+        palmHolder->setRumble(runningPreferences.rumble && rumbleCue);
+    });
+    connect(fastAudioToggle, &QCheckBox::clicked, this, [this, savedSetting](bool on) {
+        savedSetting([on](auto& prefs) { prefs.fastAudio = on; });
+    });
     batteryLabel = label(tr("Battery"), 10, displayGrid);
     batteryBox = new QComboBox(root);
     batteryBox->setObjectName("runningBattery");
@@ -1025,7 +1057,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     helpMenu = help;
     help->addAction(tr("Hardware &Keyboard Controls"), this, [this] {
         QMessageBox::information(this, tr("Hardware Keyboard Controls"),
-            tr("With the Palm window focused and the infrared keyboard detached:\n\n"
+            tr("With the device window focused and the infrared keyboard detached:\n\n"
                "Arrow keys: five-way navigation\nEnter: centre select\n"
                "F1: Home\nF2: Calendar\nF3: Contacts\nF4: Web\n"
                "On the Tungsten E2 and E3, F1 to F4 are Calendar, Contacts, Tasks and Note Pad.\n"
@@ -1035,12 +1067,12 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
                "On the Tapwave Zodiac, the arrow keys push the stick, Enter and F10 press its centre, F1 to F4 are the Action buttons (bottom, right, left, top), F6 is Home, F7 is Function, and F8 and F9 are the left and right triggers.\n"
                "On the HP iPAQ rx1950, F5 is the record button.\n"
                "Escape: Power, on devices with a power key in the button bar, except the de-NVFS E2\n\n"
-               "Shortcuts, in the Palm window and in this one:\n"
+               "Shortcuts, in the device window and in this one:\n"
                "Ctrl+S: Save. Ctrl+Shift+S: Save a copy. Ctrl+W: Save and Stop. Ctrl+I: Install.\n"
                "Ctrl+1 to Ctrl+4: Applications, Card, Display and Connections panels.\n"
                "Ctrl+M: Sound on or off. Ctrl+B: Hide or show the bar. Ctrl+L: Emulator log. Ctrl+R: Reset.\n"
                "F12: Screenshot. Ctrl+Q: Quit.\n"
-               "With the infrared keyboard attached, the Ctrl keys go to the Palm and only F12 is a shortcut.\n\n"
+               "With the infrared keyboard attached, the Ctrl keys go to the device and only F12 is a shortcut.\n\n"
                "Palm OS button assignments may change what the application buttons do."));
     });
     help->addAction(tr("&About Frond"), this, [this] {
@@ -1149,7 +1181,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     connect(&client, &DesktopClient::usbState, this, [this](const QString& state) { showUsb(state); });
     connect(&client, &DesktopClient::syncState, this, &MainWindow::showSyncStatus);
     connect(&client, &DesktopClient::bluetoothState, this, &MainWindow::showBluetooth);
-    connect(&client, &DesktopClient::rumbleState, this, [this](bool on) { palmHolder->setRumble(on); });
+    connect(&client, &DesktopClient::rumbleState, this, [this](bool on) { rumbleCue = on; palmHolder->setRumble(on && runningPreferences.rumble); });
     connect(&client,&DesktopClient::infraredState,this,[this](const QString& state){showIrda(state);});
     // A Bluetooth switch waiting for the core to be free goes once the current request is done.
     connect(&client, &DesktopClient::result, this, [this] { QTimer::singleShot(0, this, [this] {
@@ -1210,7 +1242,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
             sendPartnershipAnswer();
         });
         // The answer is the map the core now uses, already saved; nothing to show.
-        if (command == "controller-map") {
+        if (command == "controller-map" || command == "rumble") {
             if (!ok) log->appendPlainText(command + ": " + message);
             if (stopping) save();
             return;
@@ -1410,7 +1442,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
         if (internalJob.active && !stopping && (command == "install" || command == "export-db" || command == "delete-db" ||
                                                 command == "psion-put" || command == "psion-get" || command == "psion-mkdir" ||
                                                 command == "psion-delete" || command == "psion-rename")) {
-            internalReply(ok, message);
+            internalReply(ok, message, code == "cancelled");
             return;
         }
         // Windows CE: install takes the SD card out and puts it back, so once the last file is done the core is
@@ -1947,6 +1979,7 @@ void MainWindow::refresh() {
     note(soundToggle, caps.sound, {});
     // A 68k device's missing hardware isn't shown at all; on the others it's greyed.
     const bool m68k = frondFirmware::runs68k(currentDevice());
+    const bool listsPresentOnly = runningRules::traitsFor(currentDevice()).listsPresentOnly;
     auto shown = [&](bool present, std::initializer_list<QWidget*> widgets) {
         for (auto* w : widgets) w->setVisible(present);
     };
@@ -1960,23 +1993,29 @@ void MainWindow::refresh() {
         const QSignalBlocker blocked(serial);
         const auto mode = serial->currentData();
         frondLink::setModemChoice(serial, caps.modem);
+        frondLink::setPppChoice(serial, m68k && caps.serial);
         frondLink::setKeyboardChoice(serial, m68k && caps.serial, frondFirmware::serialKeyboard(currentDevice()));
         if (const int at = serial->findData(mode); at >= 0) serial->setCurrentIndex(at);
     }
     shown(!frondFirmware::serialAbsent(currentDevice()), {serialLabel, serial, serialPort});
     if (frondFirmware::serialAbsent(currentDevice())) serialState->setVisible(false);
-    shown(!m68k || supportsNetwork, {networkLabel, network});
-    shown(!m68k || infraredKeyboard, {keyboardLabel, keyboard});
-    shown(!m68k || caps.usb, {usbLabel, usb, usbPort});
-    shown(!m68k || caps.bluetooth, {bluetoothLabel, bluetooth, bluetoothSocket});
-    shown(!m68k || caps.microphone, {microphoneLabel, microphoneToggle});
+    shown(!listsPresentOnly || supportsNetwork, {networkLabel, network});
+    shown(!listsPresentOnly || infraredKeyboard, {keyboardLabel, keyboard});
+    shown(!listsPresentOnly || caps.usb, {usbLabel, usb, usbPort});
+    shown(!listsPresentOnly || caps.bluetooth, {bluetoothLabel, bluetooth, bluetoothSocket});
+    shown(!listsPresentOnly || caps.microphone, {microphoneLabel, microphoneToggle});
     shown(frondFirmware::profile(currentDevice()).frontend.camera, {cameraLabel, cameraBox});
     if (!frondFirmware::profile(currentDevice()).frontend.camera) cameraState->setVisible(false);
-    if (m68k) for (auto* state : {usbState, bluetoothState}) state->setVisible(false);
+    if (listsPresentOnly) for (auto* state : {usbState, bluetoothState}) state->setVisible(false);
     shown(frondFirmware::lcdContrast(currentDevice()), {contrastLabel, contrast});
     shown(!m68k, {mipsToggle});
     shown(embedded, {sizeLabel, sizeSlider});
-    shown(currentDevice() == frondFirmware::deviceFromId("sony-clie-tg50"), {keyboardShow});
+    shown(runningRules::traitsFor(currentDevice()).keyboardChoice, {keyboardShow});
+    shown(currentDevice() == frondFirmware::deviceFromId("psion-revo-plus"), {psionModelLabel, psionModelBox});
+    shown(caps.vibrate, {rumbleToggle});
+    rumbleToggle->setText(frondFirmware::profile(currentDevice()).board == DeviceBoard5::imx1Zodiac ? tr("Rumble") : tr("Vibrate"));
+    shown(!listsPresentOnly || frondAudio::lowLatencyAvailable(currentDevice()), {fastAudioToggle});
+    fastAudioToggle->setEnabled(enabled && frondAudio::lowLatencyAvailable(currentDevice()));
     const auto& jogFrontend = frondFirmware::profile(currentDevice()).frontend;
     shown(frondSessions::jogControlsShown(jogFrontend), {jogLabel, jogBox});
     shown(frondSessions::jogLandscapeShown(jogFrontend), {jogLandscapeLabel, jogLandscapeBox});
@@ -2054,7 +2093,7 @@ void MainWindow::refresh() {
     irdaPort->setVisible(!irda->currentData().toString().startsWith("link:"));
     bluetooth->setEnabled(editable && caps.bluetooth);
     bluetoothSocket->setEnabled(caps.bluetooth && bluetooth->currentData() == "socket"); bluetoothSocket->setReadOnly(!editable);
-    if (!m68k || caps.bluetooth) bluetoothSocket->setVisible(bluetooth->currentData() == "socket");
+    if (!listsPresentOnly || caps.bluetooth) bluetoothSocket->setVisible(bluetooth->currentData() == "socket");
     bluetooth->setToolTip(caps.bluetooth ? QString() : reason);
     // Which card buttons show follows the card's state, as on Android.
     const bool memoryStick = this->memoryStick();
@@ -2063,13 +2102,14 @@ void MainWindow::refresh() {
     storageHeading->setText(second ? tr("Card 1") : memoryStick ? tr("Memory Stick") : tr("SD card"));
     panels->setTitle(1, tr("Storage"));
     internalButton->setEnabled(enabled && !internalFiles);
-    auto traits = runningRules::traitsFor(currentDevice());
+    auto traits = runningRules::traitsFor(currentDevice(), powerSupported);
     traits.syncManager = protocol != frondDesktopSync::Protocol::none;
     const bool guest = traits.guestServices;
-    appsPanel->setEnabled(enabled && (guest || traits.cardInstall || zaurus));
+    const bool sisInstall = frondFirmware::isPsion(currentDevice());
+    appsPanel->setEnabled(enabled && (guest || traits.cardInstall || zaurus || sisInstall));
     appsPanel->setInstallOnly(!guest, !guest && traits.cardInstall);
     appsPanel->setPackageQueue(zaurus);
-    appsPanel->setToolTip(guest || traits.cardInstall || zaurus ? QString() : reason);
+    appsPanel->setToolTip(guest || traits.cardInstall || zaurus || sisInstall ? QString() : reason);
     zaurusSdFamilyRow->setVisible(zaurus && supported);
     zaurusSdFamily->setEnabled(enabled && !cardInserted && !zaurusSdFamilyState.isEmpty());
     const bool psion = frondFirmware::isPsion(currentDevice());
@@ -2118,7 +2158,7 @@ void MainWindow::refresh() {
     installBenchAction->setEnabled(enabled && guest);
     hardResetButton->setEnabled(runningRules::hardResetEnabled(enabled, traits));
     hardResetButton->setToolTip(traits.hardReset ? QString() : reason);
-    storageHeading->setVisible(!m68k || linkedCards);
+    storageHeading->setVisible(!listsPresentOnly || linkedCards);
     storageHeading->setEnabled(supported);
     sdStatus->setEnabled(supported);
     const bool known = sdKnown && running && supported;
@@ -2127,7 +2167,7 @@ void MainWindow::refresh() {
     palmWifiCard->setText(palmWifiInserted ? tr("Eject Palm Wi-Fi Card") : tr("Insert Palm Wi-Fi Card"));
     sdStatus->setText(!supported ? tr("Not available yet") : !known ? tr("Not known") : !cardPresent ? tr("No card") : cardInserted ? tr("Inserted") : tr("Ejected"));
     // The picker button already says "No card" or the card's name, and Eject shows it's in.
-    sdStatus->setVisible((!m68k || linkedCards) && (!known || (cardPresent && !cardInserted)));
+    sdStatus->setVisible((!listsPresentOnly || linkedCards) && (!known || (cardPresent && !cardInserted)));
     sdReinsert->setVisible(known && cardPresent && !cardInserted);
     sdExchange->setVisible(known && cardPresent && (!zaurus || !cardInserted));
     sdEject->setVisible(known && cardInserted);
@@ -2405,8 +2445,8 @@ void MainWindow::embedReply(bool ok, const QString& message) {
     const auto id = ok ? runningRules::parseWindowId(message, QGuiApplication::platformName()) : 0;
     embedded = id && palmHolder->embed(id);
     if (!embedded) {
-        log->appendPlainText(!ok || !id ? tr("The Palm stays in its own window: %1").arg(message)
-                                        : tr("The Palm stays in its own window: window %1 couldn't be embedded.").arg(id));
+        log->appendPlainText(!ok || !id ? tr("The device stays in its own window: %1").arg(message)
+                                        : tr("The device stays in its own window: window %1 couldn't be embedded.").arg(id));
         // A hidden bar couldn't be brought back there; the saved choice stays for the next embedding.
         runningBar->setBarShown(true);
         refresh();
@@ -2438,6 +2478,12 @@ void MainWindow::liveDisplay(const QString& what) {
         mipsToggle->setChecked(runningPreferences.showMips);
         updateMips();
         keyboardShow->setChecked(runningPreferences.showKeyboard);
+        {
+            const QSignalBlocker g(psionModelBox), h(rumbleToggle), i(fastAudioToggle);
+            psionModelBox->setCurrentIndex(runningPreferences.mako ? 1 : 0);
+            rumbleToggle->setChecked(runningPreferences.rumble);
+            fastAudioToggle->setChecked(runningPreferences.fastAudio && frondAudio::lowLatencyAvailable(currentDevice()));
+        }
         jogBox->setCurrentIndex(std::max(0, jogBox->findData(int(runningPreferences.jogControls))));
         jogLandscapeBox->setCurrentIndex(std::max(0, jogLandscapeBox->findData(int(runningPreferences.jogLandscape))));
         speedBox->setCurrentIndex(std::max(0, speedBox->findData(frondSessions::speedForCore(
@@ -2457,6 +2503,7 @@ void MainWindow::liveDisplay(const QString& what) {
         return;
     }
     else if (what == "keyboard") { prefs.showKeyboard = keyboardShow->isChecked(); argument = "keyboard=" + onOff(prefs.showKeyboard); }
+    else if (what == "rumble") { prefs.rumble = rumbleToggle->isChecked(); command = "rumble"; argument = onOff(prefs.rumble); }
     else if (what == "jog") {
         prefs.jogControls = frondSessions::JogControls(jogBox->currentData().toInt());
         argument = "jog=" + frondSessions::jogControlsName(prefs.jogControls);
@@ -3301,7 +3348,7 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
     // A core left running by a Frond that stopped still holds the session while it saves.
     if (frondSessions::coreRunning(sessionPath)) {
         sessionLock.reset();
-        return failure(tr("The Palm that last ran this session is still saving it. Try again in a moment."));
+        return failure(tr("The device that last ran this session is still saving it. Try again in a moment."));
     }
     if (!QFileInfo::exists(frondSessions::preferencesPath(target)) && !arguments.isEmpty() &&
         frondSessions::readPreferences(arguments.first(), &runningPreferences)) {
@@ -3329,8 +3376,8 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
         if (irda->currentData() == "sync") irda->setCurrentIndex(irda->findData("off"));
     }
     if (caps.serial && serialArgument() != "off") arguments << "--serial" << serialArgument();
-    // A PTY for Modem Sync calls to the HotSync number, there whenever the modem is picked.
-    if (caps.modem && frondFirmware::runs68k(startDevice)) arguments << "--modem-sync" << "pty";
+    // Calls to the HotSync number go to the machine's Sync Manager profile, or to a PTY without one.
+    if (caps.modem && frondFirmware::runs68k(startDevice)) arguments << "--modem-sync" << modemSyncArgument();
     if (caps.usb && usbArgument() != "off") arguments << "--usb" << usbArgument();
     if(caps.infrared && irdaArgument()!="off")arguments << "--irda" << irdaArgument();
     // This Frond and connections start off: the hub listens first, then bluetooth-mode points the core at it.
@@ -3364,6 +3411,7 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
                                             deviceProfileHasPalmBoardInputs5(int(runningDevice))))
         arguments << "--headphones-in";
     const auto sourceSession = !arguments.isEmpty() && !arguments.first().startsWith("--") ? arguments.first() : QString();
+    powerSupported = frondAudio::powerButtonSupported(startDevice, sourceSession, frondFirmware::storedNor(firmwareRoot(), startDevice));
     if (!m68k && runningPreferences.fastAudio) {
         const auto option = frondAudio::lowLatencyOption(startDevice, sourceSession,
             frondFirmware::storedNor(firmwareRoot(), startDevice));
@@ -3390,7 +3438,7 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
         const QSignalBlocker blocked(contrast);
         contrast->setValue(runningPreferences.contrast);
     }
-    if (startDevice == frondFirmware::deviceFromId("sony-clie-tg50") && !runningPreferences.showKeyboard)
+    if (runningRules::traitsFor(startDevice).keyboardChoice && !runningPreferences.showKeyboard)
         arguments << "--hide-keyboard";
     if (startDevice == frondFirmware::deviceFromId("psion-revo-plus"))
         arguments << "--psion-model" << (runningPreferences.mako ? "mako" : "revo-plus");
@@ -3447,7 +3495,7 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
     const bool launched = client.start(coreFor(startDevice), arguments, environment);
     if (!launched) { busy = false; sessionLock.reset(); }
     else { attachInfrared(); attachSerial(); attachBluetooth(); }
-    refresh(); notify(launched ? tr("Starting the Palm…") : tr("Could not start the Palm."));
+    refresh(); notify(launched ? tr("Starting the device…") : tr("Could not start the device."));
 }
 QString MainWindow::bluetoothChoice() const {
     const auto mode = bluetooth->currentData().toString();
@@ -3494,11 +3542,21 @@ void MainWindow::attachBluetooth() {
                          {"socket", bluetoothArgument()}};
     // The phone is a second device on this Frond's radio, which the hub runs beside it.
     if (choice == "phone") op["phone"] = true;
+    // With a Sync Manager profile assigned the phone gets a radio private to this machine and syncs to it.
+    if (choice == "phone" && !syncMachineId.isEmpty()) {
+        frondSync::SyncLibrary library;
+        QString error;
+        if (frondDesktopSync::openLibrary(library, error) &&
+            library.FindAssignment(frondSync::MachineDeviceKey(syncMachineId.toStdString()))) {
+            op["syncFolder"] = QString::fromStdString(std::string(library.Root()));
+            op["syncMachine"] = syncMachineId;
+        }
+    }
     if (op == bluetoothAttach) return;
     bluetoothAttach = op;
     bluetoothListening = false;
     bluetoothLinkText = choice == "radio"   ? tr("Bluetooth: This Frond's radio")
-                        : choice == "phone" ? tr("Bluetooth: This Frond's radio, with the mobile phone")
+                        : choice == "phone" ? tr("Bluetooth: %1, with the mobile phone").arg(phoneRadioName())
                                             : tr("Bluetooth: connecting to %1").arg(frondLink::connectionName(choice.mid(5)));
     link.setSticky("bt", op);
     if (bluetoothCore == bluetoothArgument()) bluetoothState->setText(bluetoothLinkText);
@@ -3511,6 +3569,10 @@ void MainWindow::applyBluetoothLink() {
     if (argument == bluetoothCore || !client.available()) return;
     if (send("bluetooth-mode", argument)) bluetoothSent = argument;
 }
+// A machine with a Sync Manager profile gets a radio of its own for the phone; others share the app's.
+QString MainWindow::phoneRadioName() const {
+    return bluetoothAttach.contains("syncMachine") ? tr("This machine's own radio") : tr("This Frond's radio");
+}
 void MainWindow::showBluetoothLink(const QJsonObject& s) {
     const auto peer = s.value("peer").toString(), state = s.value("state").toString();
     QString text;
@@ -3518,10 +3580,11 @@ void MainWindow::showBluetoothLink(const QJsonObject& s) {
     else if (state == "radio" && bluetoothChoice() == "phone") {
         // The phone's call: idle, dialling or online SPEED, once the phone has said.
         const auto call = s.value("call").toString().split(' ');
-        text = call[0] == "online" && call.size() > 1 ? tr("Bluetooth: This Frond's radio, Mobile phone: online at %1").arg(call[1])
-               : call[0] == "dialling" ? tr("Bluetooth: This Frond's radio, Mobile phone: dialling")
-               : call[0] == "idle" ? tr("Bluetooth: This Frond's radio, Mobile phone: idle")
-                                    : tr("Bluetooth: This Frond's radio, with the mobile phone");
+        const auto radioName = phoneRadioName();
+        text = call[0] == "online" && call.size() > 1 ? tr("Bluetooth: %1, Mobile phone: online at %2").arg(radioName, call[1])
+               : call[0] == "dialling" ? tr("Bluetooth: %1, Mobile phone: dialling").arg(radioName)
+               : call[0] == "idle" ? tr("Bluetooth: %1, Mobile phone: idle").arg(radioName)
+                                    : tr("Bluetooth: %1, with the mobile phone").arg(radioName);
     }
     else if (state == "radio") text = tr("Bluetooth: This Frond's radio");
     else if (state == "noradio") text = tr("Bluetooth: this Frond has no radio (btvirt is missing)");
@@ -3617,8 +3680,8 @@ void MainWindow::showIrdaLink(const QJsonObject& s) {
     const auto peer = s.value("peer").toString(), state = s.value("state").toString(), far = s.value("far").toString();
     const auto machine = s.value("machine").toString().isEmpty() ? s.value("device").toString() : s.value("machine").toString();
     QString text;
-    if (state == "joined") text = far == "asleep" ? tr("Infrared: %1, Palm asleep").arg(peer) :
-                                  far == "paused" ? tr("Infrared: %1, Palm paused").arg(peer) :
+    if (state == "joined") text = far == "asleep" ? tr("Infrared: %1, device asleep").arg(peer) :
+                                  far == "paused" ? tr("Infrared: %1, device paused").arg(peer) :
                                   tr("Infrared: %1, joined to %2").arg(peer, machine);
     else if (state == "waiting") text = tr("Infrared: waiting for a machine on %1").arg(peer);
     else if (state == "busy") text = tr("Infrared on %1 is in use by %2").arg(peer, s.value("busyBy").toString());
@@ -3675,6 +3738,14 @@ void MainWindow::showSyncManager() {
     syncWindow->activateWindow();
 }
 
+QString MainWindow::modemSyncArgument() {
+    if (syncMachineId.isEmpty()) return "pty";
+    frondSync::SyncLibrary library;
+    QString error;
+    if (!frondDesktopSync::openLibrary(library, error)) return "pty";
+    return library.FindAssignment(frondSync::MachineDeviceKey(syncMachineId.toStdString())) ? "sync" : "pty";
+}
+
 bool MainWindow::editSyncSettings(const QString& session, QWidget* parent) {
     QString error;
     const auto id = client.running() ? syncMachineId : frondDesktopSync::machineId(session, error);
@@ -3687,6 +3758,8 @@ bool MainWindow::editSyncSettings(const QString& session, QWidget* parent) {
                                        frondDesktopSync::cradleHotSync(device) &&
                                            deviceProfileNetworkHotSync5(frondFirmware::profile(device)))) return false;
     if (syncWindow) syncWindow->refresh();
+    if (client.available() && frondFirmware::capabilities(runningDevice).modem && frondFirmware::runs68k(runningDevice)) send("modem-sync", modemSyncArgument());
+    if (client.running()) attachBluetooth();
     return true;
 }
 
@@ -3814,7 +3887,7 @@ void MainWindow::showSerialLink(const QJsonObject& s) {
     const auto machine = s.value("machine").toString().isEmpty() ? s.value("device").toString() : s.value("machine").toString();
     QString text;
     if (state == "joined") text = far == "asleep" ? tr("Serial: %1, port closed").arg(peer) :
-                                  far == "paused" ? tr("Serial: %1, Palm paused").arg(peer) :
+                                  far == "paused" ? tr("Serial: %1, device paused").arg(peer) :
                                   tr("Serial: %1, joined to %2").arg(peer, machine);
     else if (state == "waiting") text = tr("Serial: waiting for a machine on %1").arg(peer);
     else if (state == "busy") text = tr("Serial on %1 is in use by %2").arg(peer, s.value("busyBy").toString());
@@ -3852,6 +3925,7 @@ void MainWindow::showSerial(const QString& state) {
         serialState->setText(phase == "ready" ? tr("Keyboard: ready") : phase == "pulsing" ? tr("Keyboard: waking the driver")
                              : phase == "asleep" ? tr("Keyboard: no driver answered") : tr("Keyboard: low power"));
     }
+    else if (parts[0] == "ppp") serialState->setText(parts.size() > 1 ? tr("Direct PPP: %1").arg(state.mid(4)) : tr("Direct PPP"));
     else if (parts[0] == "modem" && parts.size() > 1) {
         // "modem STATE [SPEED]; hotsync pty /dev/pts/N connected|waiting" with a HotSync link.
         const auto modem = state.section("; ", 0, 0).split(' ');
@@ -3869,6 +3943,7 @@ void MainWindow::loadSerialSettings() {
     const auto& value = runningPreferences.serial;
     const QSignalBlocker blocked(serial);
     frondLink::setModemChoice(serial, frondFirmware::capabilities(runningDevice).modem);
+    frondLink::setPppChoice(serial, frondFirmware::runs68k(runningDevice) && frondFirmware::capabilities(runningDevice).serial);
     frondLink::setKeyboardChoice(serial, frondFirmware::runs68k(runningDevice) && frondFirmware::capabilities(runningDevice).serial,
                                  frondFirmware::serialKeyboard(runningDevice));
     frondLink::addConnectionChoices(serial, value);
@@ -4140,7 +4215,7 @@ void MainWindow::databasesReply(bool ok, const QString& code, const QString& mes
     if (keyboardDriverCheck) {
         keyboardDriverCheck = false;
         if (ok && !runningRules::keyboardDriverInstalled(all))
-            notify(tr("No keyboard driver in the Palm: install Palm's Universal Wireless Keyboard driver 1.13 and turn it on in Keyboard."), 15000);
+            notify(tr("No keyboard driver in the device: install Palm's Universal Wireless Keyboard driver 1.13 and turn it on in Keyboard."), 15000);
         else notify(QString());
     }
     if (deleteApp.active && deleteApp.lookup) { deleteLookup(ok, message, all); return; }
@@ -4152,7 +4227,7 @@ void MainWindow::databasesReply(bool ok, const QString& code, const QString& mes
     // A list isn't asked for on a sleeping Palm, which would wake it; the panel says it's asleep.
     if (!ok && code == "asleep") {
         knownDatabases.clear();
-        appsPanel->setDatabases({}, tr("The Palm is asleep"));
+        appsPanel->setDatabases({}, tr("The device is asleep"));
         // A plain db-list never wakes it; ask again until the Palm is on, while the panel stays open.
         if (!appsRetryTimer) {
             appsRetryTimer = new QTimer(this);
@@ -4313,7 +4388,8 @@ void MainWindow::internalNext() {
     }
     internalDone();
 }
-void MainWindow::internalReply(bool ok, const QString& message) {
+void MainWindow::internalReply(bool ok, const QString& message, bool cancelled) {
+    if (cancelled) internalJob.queue.clear();
     if (ok) internalJob.done++;
     else {
         internalJob.failed << internalJob.current + ": " + message;
@@ -4440,23 +4516,25 @@ void MainWindow::dropEvent(QDropEvent* event) {
     event->acceptProposedAction();
     installFiles(paths);
 }
-// Drops install on the same devices Ctrl+I does: Palm OS with guest services, or Windows CE onto the SD card.
+// Drops install on the same devices Ctrl+I does: Palm OS with guest services, Windows CE onto the SD card, or a Psion (.sis).
 bool MainWindow::installDropAllowed() const {
     const auto device = currentDevice();
     return client.running() && ((frondFirmware::palmOs(device) && frondFirmware::guestServices(device)) ||
-                                frondFirmware::installsToCard(device) || frondFirmware::isZaurus(device));
+                                frondFirmware::installsToCard(device) || frondFirmware::isZaurus(device) ||
+                                frondFirmware::isPsion(device));
 }
 // Palm databases, or any file for a device that installs onto its SD card.
 QStringList MainWindow::installPaths(const QMimeData* data) const {
     const auto device = currentDevice();
     const bool anyFile = frondFirmware::installsToCard(device);
+    const bool psion = frondFirmware::isPsion(device);
     const bool zaurus = frondFirmware::isZaurus(device);
     QStringList out;
     for (const auto& url : data->urls()) {
         const auto path = url.toLocalFile();
         const auto suffix = QFileInfo(path).suffix().toLower();
         if (path.isEmpty() || !QFileInfo(path).isFile()) continue;
-        if (anyFile || (zaurus ? suffix == "ipk" : suffix == "prc" || suffix == "pdb" || suffix == "pqa")) out << path;
+        if (anyFile || (psion ? suffix == "sis" : zaurus ? suffix == "ipk" : suffix == "prc" || suffix == "pdb" || suffix == "pqa")) out << path;
     }
     return out;
 }
@@ -4577,6 +4655,19 @@ bool MainWindow::send(const QString& command, const QString& argument) {
         cardProgress->setMinimumDuration(500);
         cardProgress->setValue(0);
         connect(cardProgress, &QProgressDialog::canceled, this, [this] { client.cancelFiles(); });
+    } else if (QStringList{"psion-sync", "psion-backup", "psion-restore", "psion-put", "psion-get"}.contains(command)) {
+        // The core stops these between slices; no percent is reported, so the bar just runs.
+        delete cardProgress;
+        cardProgress = new QProgressDialog(command == "psion-sync" ? tr("Syncing…") :
+                                           command == "psion-backup" ? tr("Backing up C:…") :
+                                           command == "psion-restore" ? tr("Restoring C:…") : tr("Copying files…"),
+                                           tr("Cancel"), 0, 0, this);
+        cardProgress->setObjectName("cardProgress");
+        cardProgress->setWindowTitle(tr("Psion"));
+        cardProgress->setWindowModality(Qt::WindowModal);
+        cardProgress->setAutoClose(false); cardProgress->setAutoReset(false);
+        cardProgress->setMinimumDuration(500);
+        connect(cardProgress, &QProgressDialog::canceled, this, [this] { client.cancelFiles(); });
     }
     return true;
 }
@@ -4693,7 +4784,7 @@ void MainWindow::beginExchange(int n) {
     if (!client.available() || stopping || !present(n) || exchangeStage != ExchangeStage::None || cardMove.stage != CardMove::None) return;
     if (frondFirmware::isZaurus(runningDevice) && inserted(n)) return;
     if (inserted(n) && QMessageBox::question(this, tr("Open the card's files?"),
-            tr("Close any files open on the Palm first. The card is ejected while Files is open and goes back in when you close it."),
+            tr("Close any files open on the device first. The card is ejected while Files is open and goes back in when you close it."),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
     // The Palm window can request shutdown while the confirmation is open.
     if (!client.available() || stopping || !present(n) || exchangeStage != ExchangeStage::None || cardMove.stage != CardMove::None) return;
@@ -4901,7 +4992,7 @@ void MainWindow::changeCard(const QString& in) {
         return failure(tr("Unmount the SD card in the Zaurus and eject it before changing cards."));
     cardMove = {CardMove::None, in};
     if (present(cardSlot) && inserted(cardSlot)) {
-        if (QMessageBox::question(this, tr("Eject the card?"), tr("Close any files open on the Palm first."),
+        if (QMessageBox::question(this, tr("Eject the card?"), tr("Close any files open on the device first."),
                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
             cardMove = {};
             return refresh();
@@ -4935,7 +5026,7 @@ void MainWindow::putInCard(const QString& in) {
     }
     cardMove = {CardMove::PutIn, in};
     const auto argument = putInArgument(cardSlot, QString::fromLatin1(card.identity.leftJustified(32, '\0', true).toHex()), card.writeProtected);
-    if (!send(cardCommand("put-in"), argument)) cardMoveFailed(cardCommand("put-in"), tr("Couldn't reach the Palm."));
+    if (!send(cardCommand("put-in"), argument)) cardMoveFailed(cardCommand("put-in"), tr("Couldn't reach the device."));
     if (cardsWindow) cardsWindow->refresh();
 }
 // True when the result was a step of a card move and has been dealt with.

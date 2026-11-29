@@ -98,7 +98,7 @@ class SdCard(private val context: Context, private val link: ControlLink, privat
     private fun run(command: String, argument: String = "") {
         if (jobCancelled) throw Failed("File transfer cancelled.", "cancelled")
         val reply = link.request(command, argument, timeoutSeconds = 120, cancelRequested = { jobCancelled })
-        if (!reply.ok) throw Failed(if (reply.code == "not-ready") "Open Date Book on the Palm, then try again." else reply.message, reply.code)
+        if (!reply.ok) throw Failed(if (reply.code == "not-ready") "Open Date Book on the device, then try again." else reply.message, reply.code)
     }
 
     fun eject() = run(command("eject"))
@@ -227,7 +227,7 @@ class SdCard(private val context: Context, private val link: ControlLink, privat
     fun beginEdit() {
         folder.mkdirs()
         if (slot == 0 && pendingFor(context, session) != null && !restorePending(context, link, session)) {
-            throw Failed("The last edit of this card wasn't put back in the Palm. Close the emulator and open it again.")
+            throw Failed("The last edit of this card wasn't put back in the device. Close the emulator and open it again.")
         }
         discard()
         val path = session ?: throw Failed("Save the machine before opening its card.")

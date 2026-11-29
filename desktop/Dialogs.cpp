@@ -634,6 +634,7 @@ MachineSettings::MachineSettings(const frondSessions::Preferences& prefs, bool a
     infrared->setCurrentIndex(std::max(0, infrared->findData(prefs.infrared.startsWith("tcp:") ? QString("tcp") : prefs.infrared)));
     if (prefs.infrared == "phone") { frondLink::setPhoneChoice(infrared, true); infrared->setCurrentIndex(infrared->findData("phone")); }
     if (prefs.serial == "modem") { frondLink::setModemChoice(serial, true); serial->setCurrentIndex(serial->findData("modem")); }
+    if (prefs.serial == "ppp") { frondLink::setPppChoice(serial, true); serial->setCurrentIndex(serial->findData("ppp")); }
     if (prefs.serial == "keyboard") { frondLink::setKeyboardChoice(serial, true, true); serial->setCurrentIndex(serial->findData("keyboard")); }
     bluetoothLabel = new QLabel(tr("Bluetooth"), peripherals);
     bluetooth = new QComboBox(peripherals);
@@ -732,6 +733,10 @@ int fittingScaleQuarters(Device device, bool keyboard, frondSessions::JogControl
         const bool hidden = jog == frondSessions::JogControls::hidden, beside = keyboard && jog == frondSessions::JogControls::keyboard;
         width = hidden || beside ? 320 : 358;
         height = keyboard ? (beside ? 518 : hidden ? 544 : 571) : (hidden ? 368 : 374);
+    } else if (frondFirmware::isPsion(device)) {
+        // The core's Revo body: 551 across, the lid 246 high and the keyboard 188 more.
+        width = 551;
+        height = keyboard ? 246 + 188 : 246;
     } else if (frondSessions::jogBesideButtons(display)) {
         // Hidden takes the tab off; beside the buttons the LCD spans the width and the silkscreen
         // and strip shrink beside the tab, rounded as the core does: the silkscreen to whole rows,
@@ -819,7 +824,7 @@ void MachineSettings::offerSync(bool serialSync, bool infraredSync) {
         }
         if (saved == "sync") combo->setCurrentIndex(at);
     };
-    offer(serial, serialSync, originalPreferences.serial, {"tcp", "modem", "keyboard"});
+    offer(serial, serialSync, originalPreferences.serial, {"tcp", "modem", "ppp", "keyboard"});
     offer(infrared, infraredSync, originalPreferences.infrared, {"tcp", "printer", "phone"});
 }
 void MachineSettings::showPeripherals(bool shown) {
@@ -853,6 +858,7 @@ void MachineSettings::setDevice(Device device) {
         const QSignalBlocker blocked(serial);
         const auto mode = serial->currentData();
         frondLink::setModemChoice(serial, known && frondFirmware::capabilities(device).modem);
+        frondLink::setPppChoice(serial, hasSerial && frondFirmware::runs68k(device));
         frondLink::setKeyboardChoice(serial, known && frondFirmware::runs68k(device) && frondFirmware::capabilities(device).serial,
                                      known && frondFirmware::serialKeyboard(device));
         if (const int at = serial->findData(mode); at >= 0) serial->setCurrentIndex(at);
@@ -864,7 +870,7 @@ void MachineSettings::setDevice(Device device) {
     windowScale->setVisible(!dana); scaleLabel->setVisible(!dana);
     const bool tg50 = device == frondFirmware::deviceFromId("sony-clie-tg50");
     const auto& frontend = frondFirmware::profile(device).frontend;
-    showKeyboard->setVisible(tg50);
+    showKeyboard->setVisible(tg50 || frondFirmware::isPsion(device));
     const bool revoPlus = device == frondFirmware::deviceFromId("psion-revo-plus");
     psionModelLabel->setVisible(revoPlus);
     psionModel->setVisible(revoPlus);
@@ -901,6 +907,7 @@ void MachineSettings::setDevice(Device device) {
     audio->setToolTip(soundSupported ? QString() : device == Device::automatic ? tr("Choose firmware first") :
         tr("Not available on the %1 yet").arg(frondFirmware::deviceName(device)));
     const bool supported = frondAudio::lowLatencyAvailable(device);
+    fastAudio->setVisible(!m68k && (supported || device == Device::automatic || !frondFirmware::isPsion(device)));
     fastAudio->setEnabled(supported);
     fastAudio->setToolTip(supported ? QString() : device == Device::automatic ? tr("Choose firmware first") :
         tr("Not available on the %1 yet").arg(frondFirmware::deviceName(device)));

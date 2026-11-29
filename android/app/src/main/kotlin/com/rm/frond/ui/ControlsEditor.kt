@@ -29,11 +29,13 @@ import com.rm.frond.PadAxis
 import com.rm.frond.PalmButton
 import com.rm.frond.ZodiacStick
 
-// Edits one device's controller map and saves each change. `device` is the one shown; `mapDevice` is the
-// one whose buttons and defaults apply once its firmware is known. Used by Settings and the running sheet.
+// Edits one machine's controller map and saves each change. `machine` is its session id and `title` its
+// name; `device` is the device it was added as, `mapDevice` the one whose buttons and defaults apply once
+// its firmware is known. Used by Settings and the running sheet.
 // While `capturing` is set, the host sends the next controller key or stick direction to assign().
-class ControlsEditor(private val context: Context, val device: Device, val mapDevice: Device = device) {
-    var map by mutableStateOf(ControllerMap.load(context, mapDevice))
+class ControlsEditor(private val context: Context, val machine: String?, val title: String, val device: Device,
+                     val mapDevice: Device = device) {
+    var map by mutableStateOf(ControllerMap.load(context, machine, mapDevice, device))
         private set
     var capturing by mutableStateOf<PalmButton?>(null)
 
@@ -44,7 +46,7 @@ class ControlsEditor(private val context: Context, val device: Device, val mapDe
     }
 
     // Reads the saved map again, after the session changed it.
-    fun reload() { map = ControllerMap.load(context, mapDevice) }
+    fun reload() { map = ControllerMap.load(context, machine, mapDevice, device) }
 
     fun removeKey(key: Int) = change(map.remove(key))
 
@@ -66,12 +68,12 @@ class ControlsEditor(private val context: Context, val device: Device, val mapDe
 
     fun reset() {
         capturing = null
-        ControllerMap.reset(context, device)
+        ControllerMap.reset(context, machine, mapDevice)
         map = ControllerMap.defaults(mapDevice)
     }
 
     private fun change(changed: ControllerMap) {
-        ControllerMap.save(context, device, changed)
+        ControllerMap.save(context, machine, changed)
         map = changed
     }
 }

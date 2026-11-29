@@ -924,7 +924,7 @@ class DesktopControl {
             command == "ms-mkdir" || command == "ms-delete" || command == "ms-rename";
         const bool fileCommand = command == "save" || (command == "install" || command == "install-copy") || (command == "export" || command == "export-db") || command == "sd-insert" || command == "sd-export" || command == "sd2-insert" || command == "sd2-export" || command == "ms-insert" || command == "ms-export" || command == "input-replay";
         if (fileCommand && !frondPosix::IsAbsolutePath(path)) return {false, "argument", "An absolute file path is required."};
-        if (!fileCommand && !msFilesCommand && command != "sd-create" && command != "ms-create" && command != "sd-put-in" && command != "ms-put-in" && command != "sd2-create" && command != "sd2-put-in" && command != "ms-read-only" && command != "launch-app" && command != "delete-db" && command != "db-list" && command != "network-mode" && command != "keyboard-attach" && command != "keyboard-key" && command != "gamepad" && command != "gamepad-key" && command != "controller-map" && command != "app-active" && command != "serial-mode" && command != "usb-mode" && command != "irda-mode" && command != "irprinter" && command != "serialprinter" && command != "printer" && command != "bluetooth-mode" && command != "sound-mode" && command != "display" && command != "microphone-mode" && command != "camera-mode" && command != "hold" && command != "battery" && command != "zaurus-lid" && command != "zaurus-battery-door" && command != "headphones" && command != "headphones-preference" && command != "zaurus-remote" && command != "zaurus-remote-key" && command != "cradle-button" && command != "voice-key" && command != "cradle" && command != "speed" && command != "sync-profile" && command != "sync-start" && command != "activesync-start" && command != "activesync-answer" && !path.empty()) return {false, "argument", "This command takes no argument."};
+        if (!fileCommand && !msFilesCommand && command != "sd-create" && command != "ms-create" && command != "sd-put-in" && command != "ms-put-in" && command != "sd2-create" && command != "sd2-put-in" && command != "ms-read-only" && command != "launch-app" && command != "delete-db" && command != "db-list" && command != "network-mode" && command != "keyboard-attach" && command != "keyboard-key" && command != "gamepad" && command != "gamepad-key" && command != "controller-map" && command != "rumble" && command != "app-active" && command != "serial-mode" && command != "usb-mode" && command != "irda-mode" && command != "irprinter" && command != "serialprinter" && command != "printer" && command != "bluetooth-mode" && command != "sound-mode" && command != "display" && command != "microphone-mode" && command != "camera-mode" && command != "hold" && command != "battery" && command != "zaurus-lid" && command != "zaurus-battery-door" && command != "headphones" && command != "headphones-preference" && command != "zaurus-remote" && command != "zaurus-remote-key" && command != "cradle-button" && command != "voice-key" && command != "cradle" && command != "speed" && command != "sync-profile" && command != "sync-start" && command != "activesync-start" && command != "activesync-answer" && !path.empty()) return {false, "argument", "This command takes no argument."};
         if (command == "install-copy" && !ctx.soc->InstallsToCard())
             return {false, "unsupported", "Install to SD is unavailable for this device."};
         if ((command == "install" || command == "install-copy") && ctx.soc->InstallsToCard()) {
@@ -1825,6 +1825,12 @@ class DesktopControl {
             if (ctx.setAppActive) ctx.setAppActive(path == "on");
             return {true, "app-active", path};
         }
+        if (command == "rumble") {
+            if (!ctx.setRumble) return {false, "unsupported", "There is no window to rumble."};
+            if (path != "on" && path != "off") return {false, "argument", "Use on or off."};
+            ctx.setRumble(path == "on");
+            return {true, "rumble", path};
+        }
         if (command == "controller-map") {
             // KEY:BUTTON,... or none; entries the device can't use are dropped.
             if (!ctx.setControllerMap) return {false, "unsupported", "This device takes no game controller."};
@@ -1835,7 +1841,7 @@ class DesktopControl {
             if (!ctx.changeDisplay) return {false, "unsupported", "There is no window to change."};
             DisplayChange change;
             std::string error;
-            if (!parseDisplayChange(path, ctx.soc->GetDeviceType() == deviceTypeTG50, change, error))
+            if (!parseDisplayChange(path, ctx.soc->GetDeviceType() == deviceTypeTG50 || deviceTypeIsPsionRevo5(ctx.soc->GetDeviceType()), change, error))
                 return {false, "argument", error};
             ctx.changeDisplay(change);
             return {true, "display", "queued"};

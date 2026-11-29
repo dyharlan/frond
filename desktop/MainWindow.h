@@ -120,6 +120,7 @@ class MainWindow : public QMainWindow {
     bool bluetoothViaHub() const;
     void attachBluetooth();
     void applyBluetoothLink();
+    QString phoneRadioName() const;
     void showBluetoothLink(const QJsonObject& status);
     QString irdaArgument() const;
     void showIrda(const QString& state);
@@ -224,7 +225,7 @@ class MainWindow : public QMainWindow {
     // Backs C: up to, or restores it from, a folder the user picks.
     void psionBackup(bool restore);
     void internalNext();
-    void internalReply(bool ok, const QString& message);
+    void internalReply(bool ok, const QString& message, bool cancelled = false);
     void internalDone();
     void exportDatabase(const QString& name);
     void otherDatabase();
@@ -262,6 +263,10 @@ class MainWindow : public QMainWindow {
     int baseWidth{0};  // the window's width with no panel open, while the Palm is embedded
     bool contrastPending{false};
     QCheckBox *smoothToggle{nullptr}, *mipsToggle{nullptr}, *keyboardShow{nullptr};
+    // Saved to the machine and used at the next start: Revo Plus model, Rumble or Vibrate, Low-latency audio.
+    QLabel* psionModelLabel{nullptr};
+    QComboBox* psionModelBox{nullptr};
+    QCheckBox *rumbleToggle{nullptr}, *fastAudioToggle{nullptr};
     QSlider* sizeSlider{nullptr};
     QComboBox *jogBox{nullptr}, *jogLandscapeBox{nullptr}, *speedBox{nullptr};
     QLabel *sizeLabel{nullptr}, *jogLabel{nullptr}, *jogLandscapeLabel{nullptr}, *speedLabel{nullptr};
@@ -455,6 +460,8 @@ class MainWindow : public QMainWindow {
     QString networkTip, keyboardTip, serialTip, usbTip, irdaTip;
     QWidget* home;
     bool startupHandled{false}, busy{false}, stopping{false}, closeAfterStop{false}, allowClose{false};
+    // False when the running firmware ignores the Power button (the de-NVFS E2).
+    bool powerSupported{true}, rumbleCue{false};
     // Cards: the final save before quit succeeded, so a linked card can go back to the drawer.
     bool finalSaved{false};
     // A linked card held by another machine while this one runs with an empty slot.
@@ -471,6 +478,7 @@ class MainWindow : public QMainWindow {
     bool syncRunning{false};
     QPushButton* syncSettingsButton{nullptr};
     void showSyncManager();
+    QString modemSyncArgument();
     // The running machine's controller map, saved and sent to the core on each change.
     void showControls();
     // A map the core hasn't taken yet, sent once its request slot is free; empty for none.

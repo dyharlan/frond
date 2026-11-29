@@ -92,12 +92,13 @@ class HomeModel(private val activity: HomeActivity) {
     // The device each shown device's controller map is for, once its firmware is resolved.
     var controllerDevices by mutableStateOf(emptyMap<Device, Device>())
         private set
-    // The editor for the device whose controls Settings is showing, if any.
+    // The editor for the machine whose controls Settings is showing, if any.
     var controls by mutableStateOf<ControlsEditor?>(null)
         private set
 
-    fun openControls(device: Device) {
-        controls = ControlsEditor(activity, device, controllerDevices[device] ?: device)
+    fun openControls(session: Session) {
+        val device = session.device ?: return
+        controls = ControlsEditor(activity, session.id, session.name, device, controllerDevices[device] ?: device)
     }
 
     fun closeControls() {
@@ -107,6 +108,8 @@ class HomeModel(private val activity: HomeActivity) {
 
     // Devices with at least one session, in Device.shown order.
     val added get() = Device.shown.filter { d -> sessions.any { it.device == d } }
+    // Machines whose controller map Settings can set, by device in Device.shown order, then by name.
+    val controllerMachines get() = controllerMachines(sessions)
 
     fun update(changed: Settings) {
         settings = changed

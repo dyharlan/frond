@@ -419,8 +419,18 @@ object InfraredChoice {
 
     fun linkId(value: String): String? = value.removePrefix("link:").takeIf { value.startsWith("link:") && it.isNotEmpty() && it != "local" }
 
-    // What a saved value means here: anything that isn't a link is off.
-    fun normalise(value: String?): String = if (value != null && linkId(value) != null) value else OFF
+    // Wait for a peer: the core's port on a TCP port of this device through SerialRelay or IrRelay, as the
+    // desktop's tcp:PORT. Saved as listen-local:PORT (loopback) or listen-network:PORT (BeamMode.encode).
+    fun listen(value: String?): BeamMode.Listen? =
+        if (value != null && (value.startsWith("listen-local:") || value.startsWith("listen-network:"))) BeamMode.decode(value) as? BeamMode.Listen
+        else null
+
+    // The Wait for a peer row: the current listen value, or loopback on defaultPort.
+    fun listenChoice(current: String, defaultPort: Int): Pair<String, String> =
+        (listen(current)?.encode() ?: BeamMode.Listen(defaultPort).encode()) to "Wait for a peer"
+
+    // What a saved value means here: anything that isn't a link or Wait for a peer is off.
+    fun normalise(value: String?): String = if (value != null && (linkId(value) != null || listen(value) != null)) value else OFF
 
     // The infrared port's saved value: the same, phone, printer or Sync Manager (IR HotSync).
     fun normaliseInfrared(value: String?): String =
@@ -443,23 +453,27 @@ object InfraredChoice {
         if (linkId(current) != null && none { it.first == current }) add(current to "Unknown connection")
     }
 
+    // listenPort: offer Wait for a peer after Off, starting on that port.
     fun serialChoices(current: String, paired: List<Pair<String, String>>, modem: Boolean,
-                      sync: Boolean = false, ppp: Boolean = false, keyboard: Boolean = false): List<Pair<String, String>> =
+                      sync: Boolean = false, ppp: Boolean = false, keyboard: Boolean = false,
+                      listenPort: Int? = null): List<Pair<String, String>> =
         choices(current, paired).toMutableList().also {
             if (keyboard) it.add(1, KEYBOARD to "Palm Portable Keyboard")
             if (ppp) it.add(1, PPP to "Direct PPP")
             if (modem) it.add(1, MODEM to "Modem")
             if (sync) it.add(1, SYNC_MANAGER to "Sync Manager")
+            if (listenPort != null) it.add(1, listenChoice(current, listenPort))
         }
 
     // The infrared rows: the same, with Mobile phone after Off on a device that has an infrared phone, then Printer,
     // then Sync Manager on a HotSync device (IR HotSync).
     fun infraredChoices(current: String, paired: List<Pair<String, String>>, phone: Boolean, printer: Boolean = true,
-                        sync: Boolean = false): List<Pair<String, String>> =
+                        sync: Boolean = false, listenPort: Int? = null): List<Pair<String, String>> =
         choices(current, paired).toMutableList().also {
             if (sync) it.add(1, SYNC_MANAGER to "Sync Manager")
             if (printer) it.add(1, PRINTER to "Printer")
             if (phone) it.add(1, PHONE to "Mobile phone")
+            if (listenPort != null) it.add(1, listenChoice(current, listenPort))
         }
 
     // Infrared Sync Manager in a machine's settings: a HotSync device with infrared, unless frond-68k said the ROM

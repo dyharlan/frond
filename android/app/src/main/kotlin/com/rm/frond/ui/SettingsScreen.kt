@@ -92,12 +92,12 @@ private fun SettingsList(model: HomeModel) {
             }
             Header("Controller", Modifier.padding(top = 16.dp))
             SwitchRow("Hide touch controls with a controller", s.hideTouchWithController) { v -> model.update(s.copy(hideTouchWithController = v)) }
-            val added = model.added
-            if (added.isEmpty()) EmptyNote("Add a device to set its controls.")
-            for (device in added) {
+            val machines = model.controllerMachines
+            if (machines.isEmpty()) EmptyNote("Add a device to set its controls.")
+            for (session in machines) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(device.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                    TextButton(onClick = { model.openControls(device) }) { Text("Set controls") }
+                    Text(session.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    TextButton(onClick = { model.openControls(session) }) { Text("Set controls") }
                 }
             }
         }
@@ -142,7 +142,7 @@ private fun ControlsScreen(model: HomeModel, editor: ControlsEditor) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("${editor.device.label} controls") },
+                title = { Text("${editor.title} controls") },
                 navigationIcon = {
                     IconButton(onClick = { model.closeControls() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
