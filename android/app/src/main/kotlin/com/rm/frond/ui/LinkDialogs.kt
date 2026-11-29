@@ -197,8 +197,8 @@ fun CardEjectDialog(model: RunningModel, files: Boolean, n: Int = 0, onDismiss: 
         title = { Text("Eject the card?") },
         text = { Text(when {
             model.device.zaurus -> "Unmount the card in Qtopia first."
-            files -> "Close any files open on the Palm first. Frond saves a recovery session before the exchange."
-            else -> "Close any files open on the Palm first."
+            files -> "Close any files open on the device first. Frond saves a recovery session before the exchange."
+            else -> "Close any files open on the device first."
         }) },
         confirmButton = {
             TextButton(onClick = {
@@ -233,7 +233,7 @@ fun CardPickerDialogs(model: RunningModel) {
         AlertDialog(
             onDismissRequest = { model.confirmChange(false) },
             title = { Text("Eject the card?") },
-            text = { Text(if (model.device.zaurus) "Unmount the card in Qtopia first." else "Close any files open on the Palm first.") },
+            text = { Text(if (model.device.zaurus) "Unmount the card in Qtopia first." else "Close any files open on the device first.") },
             confirmButton = { TextButton(onClick = { model.confirmChange(true) }) { Text("Eject") } },
             dismissButton = { TextButton(onClick = { model.confirmChange(false) }) { Text("Cancel") } },
         )

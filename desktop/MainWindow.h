@@ -120,6 +120,7 @@ class MainWindow : public QMainWindow {
     bool bluetoothViaHub() const;
     void attachBluetooth();
     void applyBluetoothLink();
+    QString phoneRadioName() const;
     void showBluetoothLink(const QJsonObject& status);
     QString irdaArgument() const;
     void showIrda(const QString& state);

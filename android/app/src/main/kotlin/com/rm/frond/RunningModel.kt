@@ -618,7 +618,7 @@ class RunningModel(
             apps = withContext(Dispatchers.IO) {
                 try { RunningSheets.applications(d.list()) } catch (e: Exception) {
                     Log.w(FrondActivity.TAG, "application list: ${e.message}")
-                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The Palm is asleep"
+                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The device is asleep"
                     emptyList()
                 }
             }
@@ -709,7 +709,7 @@ class RunningModel(
             val list = withContext(Dispatchers.IO) {
                 try { d.list() } catch (e: Exception) {
                     Log.w(FrondActivity.TAG, "database list: ${e.message}")
-                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The Palm is asleep"
+                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The device is asleep"
                     emptyList()
                 }
             }
@@ -944,7 +944,7 @@ class RunningModel(
                 val list = l.request("db-list", timeoutSeconds = 30)
                 if (list.ok && !PalmDatabases.keyboardDriverInstalled(PalmDatabases.parseList(list.message)))
                     activity.runOnUiThread {
-                        alert = "No keyboard driver" to "Install Palm's Universal Wireless Keyboard driver 1.13 in the Palm and turn it on in Keyboard."
+                        alert = "No keyboard driver" to "Install Palm's Universal Wireless Keyboard driver 1.13 in the device and turn it on in Keyboard."
                     }
             }
             if (reply.ok) null else reply.message

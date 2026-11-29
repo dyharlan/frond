@@ -411,7 +411,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
         connect(n ? sd2Eject : sdEject, &QPushButton::clicked, this, [this, n] {
             if (QMessageBox::question(this, tr("Eject the card?"), frondFirmware::isZaurus(runningDevice)
                                           ? tr("Unmount the SD card in the Zaurus before ejecting it here.")
-                                          : tr("Close any files open on the Palm first."),
+                                          : tr("Close any files open on the device first."),
                                       QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) send(cardCommand("eject", n));
         });
         connect(n ? sd2Reinsert : sdReinsert, &QPushButton::clicked, this, [this, n] { send(cardCommand("reinsert", n)); });
@@ -647,14 +647,14 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     network = new QComboBox(root);
     network->setObjectName("networkMode");
     fillNetworkModes(false);
-    network->setToolTip(tr("Virtual Wi-Fi uses the Palm networking stack and a Frond access point. Internet via host forwards a subset of 68k NetLib calls. Changing mode closes connections."));
+    network->setToolTip(tr("Virtual Wi-Fi uses the device's networking stack and a Frond access point. Internet via host forwards a subset of 68k NetLib calls. Changing mode closes connections."));
     connect(network, qOverload<int>(&QComboBox::activated), this, [this](int index) {
         send("network-mode", network->itemData(index).toString());
     });
     networkLabel = label(tr("Network"), 2);
     keyboard = new QCheckBox(tr("Attached"),root);
     keyboard->setObjectName("keyboardAttached");
-    keyboard->setToolTip(tr("Needs Palm's Universal Wireless Keyboard driver 1.13 in the Palm, turned on in Keyboard."));
+    keyboard->setToolTip(tr("Needs Palm's Universal Wireless Keyboard driver 1.13 in the device, turned on in Keyboard."));
     connect(keyboard,&QCheckBox::clicked,this,[this](bool attached) { send("keyboard-attach",attached?"on":"off"); });
     keyboardLabel = label(tr("Infrared keyboard"), 3);
     serial = new QComboBox(root);
@@ -696,7 +696,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     usb->addItem(tr("Terminal (PTY)"), "pty");
     usb->addItem(tr("Wait for a peer"), "tcp");
     usb->addItem(tr("Sync Manager"), "sync");
-    usb->setToolTip(tr("Plugs the Palm into a host that moves its HotSync bytes to a PTY or TCP port, for pilot-link and the like."));
+    usb->setToolTip(tr("Plugs the device into a host that moves its HotSync bytes to a PTY or TCP port, for pilot-link and the like."));
     usbPort = new QSpinBox(root);
     usbPort->setObjectName("usbPort");
     usbPort->setRange(1, 65535);
@@ -1057,7 +1057,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     helpMenu = help;
     help->addAction(tr("Hardware &Keyboard Controls"), this, [this] {
         QMessageBox::information(this, tr("Hardware Keyboard Controls"),
-            tr("With the Palm window focused and the infrared keyboard detached:\n\n"
+            tr("With the device window focused and the infrared keyboard detached:\n\n"
                "Arrow keys: five-way navigation\nEnter: centre select\n"
                "F1: Home\nF2: Calendar\nF3: Contacts\nF4: Web\n"
                "On the Tungsten E2 and E3, F1 to F4 are Calendar, Contacts, Tasks and Note Pad.\n"
@@ -1067,12 +1067,12 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
                "On the Tapwave Zodiac, the arrow keys push the stick, Enter and F10 press its centre, F1 to F4 are the Action buttons (bottom, right, left, top), F6 is Home, F7 is Function, and F8 and F9 are the left and right triggers.\n"
                "On the HP iPAQ rx1950, F5 is the record button.\n"
                "Escape: Power, on devices with a power key in the button bar, except the de-NVFS E2\n\n"
-               "Shortcuts, in the Palm window and in this one:\n"
+               "Shortcuts, in the device window and in this one:\n"
                "Ctrl+S: Save. Ctrl+Shift+S: Save a copy. Ctrl+W: Save and Stop. Ctrl+I: Install.\n"
                "Ctrl+1 to Ctrl+4: Applications, Card, Display and Connections panels.\n"
                "Ctrl+M: Sound on or off. Ctrl+B: Hide or show the bar. Ctrl+L: Emulator log. Ctrl+R: Reset.\n"
                "F12: Screenshot. Ctrl+Q: Quit.\n"
-               "With the infrared keyboard attached, the Ctrl keys go to the Palm and only F12 is a shortcut.\n\n"
+               "With the infrared keyboard attached, the Ctrl keys go to the device and only F12 is a shortcut.\n\n"
                "Palm OS button assignments may change what the application buttons do."));
     });
     help->addAction(tr("&About Frond"), this, [this] {
@@ -2445,8 +2445,8 @@ void MainWindow::embedReply(bool ok, const QString& message) {
     const auto id = ok ? runningRules::parseWindowId(message, QGuiApplication::platformName()) : 0;
     embedded = id && palmHolder->embed(id);
     if (!embedded) {
-        log->appendPlainText(!ok || !id ? tr("The Palm stays in its own window: %1").arg(message)
-                                        : tr("The Palm stays in its own window: window %1 couldn't be embedded.").arg(id));
+        log->appendPlainText(!ok || !id ? tr("The device stays in its own window: %1").arg(message)
+                                        : tr("The device stays in its own window: window %1 couldn't be embedded.").arg(id));
         // A hidden bar couldn't be brought back there; the saved choice stays for the next embedding.
         runningBar->setBarShown(true);
         refresh();
@@ -3348,7 +3348,7 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
     // A core left running by a Frond that stopped still holds the session while it saves.
     if (frondSessions::coreRunning(sessionPath)) {
         sessionLock.reset();
-        return failure(tr("The Palm that last ran this session is still saving it. Try again in a moment."));
+        return failure(tr("The device that last ran this session is still saving it. Try again in a moment."));
     }
     if (!QFileInfo::exists(frondSessions::preferencesPath(target)) && !arguments.isEmpty() &&
         frondSessions::readPreferences(arguments.first(), &runningPreferences)) {
@@ -3495,7 +3495,7 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
     const bool launched = client.start(coreFor(startDevice), arguments, environment);
     if (!launched) { busy = false; sessionLock.reset(); }
     else { attachInfrared(); attachSerial(); attachBluetooth(); }
-    refresh(); notify(launched ? tr("Starting the Palm…") : tr("Could not start the Palm."));
+    refresh(); notify(launched ? tr("Starting the device…") : tr("Could not start the device."));
 }
 QString MainWindow::bluetoothChoice() const {
     const auto mode = bluetooth->currentData().toString();
@@ -3556,7 +3556,7 @@ void MainWindow::attachBluetooth() {
     bluetoothAttach = op;
     bluetoothListening = false;
     bluetoothLinkText = choice == "radio"   ? tr("Bluetooth: This Frond's radio")
-                        : choice == "phone" ? tr("Bluetooth: This Frond's radio, with the mobile phone")
+                        : choice == "phone" ? tr("Bluetooth: %1, with the mobile phone").arg(phoneRadioName())
                                             : tr("Bluetooth: connecting to %1").arg(frondLink::connectionName(choice.mid(5)));
     link.setSticky("bt", op);
     if (bluetoothCore == bluetoothArgument()) bluetoothState->setText(bluetoothLinkText);
@@ -3569,6 +3569,10 @@ void MainWindow::applyBluetoothLink() {
     if (argument == bluetoothCore || !client.available()) return;
     if (send("bluetooth-mode", argument)) bluetoothSent = argument;
 }
+// A machine with a Sync Manager profile gets a radio of its own for the phone; others share the app's.
+QString MainWindow::phoneRadioName() const {
+    return bluetoothAttach.contains("syncMachine") ? tr("This machine's own radio") : tr("This Frond's radio");
+}
 void MainWindow::showBluetoothLink(const QJsonObject& s) {
     const auto peer = s.value("peer").toString(), state = s.value("state").toString();
     QString text;
@@ -3576,10 +3580,11 @@ void MainWindow::showBluetoothLink(const QJsonObject& s) {
     else if (state == "radio" && bluetoothChoice() == "phone") {
         // The phone's call: idle, dialling or online SPEED, once the phone has said.
         const auto call = s.value("call").toString().split(' ');
-        text = call[0] == "online" && call.size() > 1 ? tr("Bluetooth: This Frond's radio, Mobile phone: online at %1").arg(call[1])
-               : call[0] == "dialling" ? tr("Bluetooth: This Frond's radio, Mobile phone: dialling")
-               : call[0] == "idle" ? tr("Bluetooth: This Frond's radio, Mobile phone: idle")
-                                    : tr("Bluetooth: This Frond's radio, with the mobile phone");
+        const auto radioName = phoneRadioName();
+        text = call[0] == "online" && call.size() > 1 ? tr("Bluetooth: %1, Mobile phone: online at %2").arg(radioName, call[1])
+               : call[0] == "dialling" ? tr("Bluetooth: %1, Mobile phone: dialling").arg(radioName)
+               : call[0] == "idle" ? tr("Bluetooth: %1, Mobile phone: idle").arg(radioName)
+                                    : tr("Bluetooth: %1, with the mobile phone").arg(radioName);
     }
     else if (state == "radio") text = tr("Bluetooth: This Frond's radio");
     else if (state == "noradio") text = tr("Bluetooth: this Frond has no radio (btvirt is missing)");
@@ -3675,8 +3680,8 @@ void MainWindow::showIrdaLink(const QJsonObject& s) {
     const auto peer = s.value("peer").toString(), state = s.value("state").toString(), far = s.value("far").toString();
     const auto machine = s.value("machine").toString().isEmpty() ? s.value("device").toString() : s.value("machine").toString();
     QString text;
-    if (state == "joined") text = far == "asleep" ? tr("Infrared: %1, Palm asleep").arg(peer) :
-                                  far == "paused" ? tr("Infrared: %1, Palm paused").arg(peer) :
+    if (state == "joined") text = far == "asleep" ? tr("Infrared: %1, device asleep").arg(peer) :
+                                  far == "paused" ? tr("Infrared: %1, device paused").arg(peer) :
                                   tr("Infrared: %1, joined to %2").arg(peer, machine);
     else if (state == "waiting") text = tr("Infrared: waiting for a machine on %1").arg(peer);
     else if (state == "busy") text = tr("Infrared on %1 is in use by %2").arg(peer, s.value("busyBy").toString());
@@ -3882,7 +3887,7 @@ void MainWindow::showSerialLink(const QJsonObject& s) {
     const auto machine = s.value("machine").toString().isEmpty() ? s.value("device").toString() : s.value("machine").toString();
     QString text;
     if (state == "joined") text = far == "asleep" ? tr("Serial: %1, port closed").arg(peer) :
-                                  far == "paused" ? tr("Serial: %1, Palm paused").arg(peer) :
+                                  far == "paused" ? tr("Serial: %1, device paused").arg(peer) :
                                   tr("Serial: %1, joined to %2").arg(peer, machine);
     else if (state == "waiting") text = tr("Serial: waiting for a machine on %1").arg(peer);
     else if (state == "busy") text = tr("Serial on %1 is in use by %2").arg(peer, s.value("busyBy").toString());
@@ -4210,7 +4215,7 @@ void MainWindow::databasesReply(bool ok, const QString& code, const QString& mes
     if (keyboardDriverCheck) {
         keyboardDriverCheck = false;
         if (ok && !runningRules::keyboardDriverInstalled(all))
-            notify(tr("No keyboard driver in the Palm: install Palm's Universal Wireless Keyboard driver 1.13 and turn it on in Keyboard."), 15000);
+            notify(tr("No keyboard driver in the device: install Palm's Universal Wireless Keyboard driver 1.13 and turn it on in Keyboard."), 15000);
         else notify(QString());
     }
     if (deleteApp.active && deleteApp.lookup) { deleteLookup(ok, message, all); return; }
@@ -4222,7 +4227,7 @@ void MainWindow::databasesReply(bool ok, const QString& code, const QString& mes
     // A list isn't asked for on a sleeping Palm, which would wake it; the panel says it's asleep.
     if (!ok && code == "asleep") {
         knownDatabases.clear();
-        appsPanel->setDatabases({}, tr("The Palm is asleep"));
+        appsPanel->setDatabases({}, tr("The device is asleep"));
         // A plain db-list never wakes it; ask again until the Palm is on, while the panel stays open.
         if (!appsRetryTimer) {
             appsRetryTimer = new QTimer(this);
@@ -4779,7 +4784,7 @@ void MainWindow::beginExchange(int n) {
     if (!client.available() || stopping || !present(n) || exchangeStage != ExchangeStage::None || cardMove.stage != CardMove::None) return;
     if (frondFirmware::isZaurus(runningDevice) && inserted(n)) return;
     if (inserted(n) && QMessageBox::question(this, tr("Open the card's files?"),
-            tr("Close any files open on the Palm first. The card is ejected while Files is open and goes back in when you close it."),
+            tr("Close any files open on the device first. The card is ejected while Files is open and goes back in when you close it."),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
     // The Palm window can request shutdown while the confirmation is open.
     if (!client.available() || stopping || !present(n) || exchangeStage != ExchangeStage::None || cardMove.stage != CardMove::None) return;
@@ -4987,7 +4992,7 @@ void MainWindow::changeCard(const QString& in) {
         return failure(tr("Unmount the SD card in the Zaurus and eject it before changing cards."));
     cardMove = {CardMove::None, in};
     if (present(cardSlot) && inserted(cardSlot)) {
-        if (QMessageBox::question(this, tr("Eject the card?"), tr("Close any files open on the Palm first."),
+        if (QMessageBox::question(this, tr("Eject the card?"), tr("Close any files open on the device first."),
                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
             cardMove = {};
             return refresh();
@@ -5021,7 +5026,7 @@ void MainWindow::putInCard(const QString& in) {
     }
     cardMove = {CardMove::PutIn, in};
     const auto argument = putInArgument(cardSlot, QString::fromLatin1(card.identity.leftJustified(32, '\0', true).toHex()), card.writeProtected);
-    if (!send(cardCommand("put-in"), argument)) cardMoveFailed(cardCommand("put-in"), tr("Couldn't reach the Palm."));
+    if (!send(cardCommand("put-in"), argument)) cardMoveFailed(cardCommand("put-in"), tr("Couldn't reach the device."));
     if (cardsWindow) cardsWindow->refresh();
 }
 // True when the result was a step of a card move and has been dealt with.

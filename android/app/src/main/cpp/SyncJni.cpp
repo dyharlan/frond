@@ -247,7 +247,10 @@ bool run(const std::string& root, JsonObjectConst in, JsonObject out, std::strin
         InstallerFile file{str("name"), readFile(str("path"))};
         if (op != "install") {
             std::vector<InstallerFile> files;
-            if (!UnpackInstaller(file.name, file.bytes, files, error)) return false;
+            if (!UnpackInstaller(file.name, file.bytes, files, error)) {
+                if (error == kNoInstallFiles) error = "No install files inside. Run this installer on a desktop instead.";
+                return false;
+            }
             if (op == "installer-files") {
                 auto rows = out.createNestedArray("rows");
                 for (size_t i = 0; i < files.size(); ++i) {
@@ -273,7 +276,7 @@ bool run(const std::string& root, JsonObjectConst in, JsonObject out, std::strin
         }
         const bool cab = IsCabFileName(file.name);
         if (!device.empty() && !assignedToProfile(device, cab ? "winmo" : "palm")) {
-            error = cab ? "Choose a Windows Mobile device assigned to this profile." : "Choose a Palm assigned to this profile.";
+            error = cab ? "Choose a Windows Mobile device assigned to this profile." : "Choose a device assigned to this profile.";
             return false;
         }
         InstallItem item;

@@ -401,7 +401,7 @@ The status line says what is happening:
 - "Infrared: Pixel 8, joined to Tungsten E2", the other machine is there.
 - "waiting for a machine on Pixel 8", the link is up or coming up but nothing on that install is set to you. It joins when the other machine starts.
 - "Infrared on Pixel 8 is in use by Palm TX", only one machine per install can use a kind for a connection, and the first one has it. This is "busy".
-- "Pixel 8 not found", and "Palm asleep", "Palm paused" or "port closed" when the far side is asleep, in the background or has closed its serial port.
+- "Pixel 8 not found", and "device asleep", "device paused" or "port closed" when the far side is asleep, in the background or has closed its serial port.
 - "key changed, pair again" and "pair again with Pixel 8" as in the list above.
 
 Infrared is byte for byte, so Palm OS's normal Beam works, with the receiver on in both. Serial passes bytes with flow control, and the far Palm's port counts as open only once both ends are joined. Baud rate and the separate RTS and DTR lines aren't carried. A link that drops loses the bytes in flight. Changing the choice on a running machine takes effect at once.

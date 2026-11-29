@@ -154,11 +154,11 @@ class SerialChoiceTest {
             ir = LinkWire.IrStatus("joined", "Desk", machine = "Palm TX", far = far)).text
         assertEquals("Serial: Desk, joined to Palm TX", joined("running"))
         assertEquals("Serial: Desk, port closed", joined("asleep"))
-        assertEquals("Serial: Desk, Palm paused", joined("paused"))
+        assertEquals("Serial: Desk, device paused", joined("paused"))
         assertEquals("Serial: waiting for a machine on Desk", LinkWire.channelText("Serial", LinkWire.IrStatus("waiting", "Desk")))
         assertEquals("Serial on Desk is in use by Palm E2", LinkWire.channelText("Serial", LinkWire.IrStatus("busy", "Desk", busyBy = "Palm E2")))
         // Infrared keeps its own words.
-        assertEquals("Infrared: Desk, Palm asleep", LinkWire.irText(LinkWire.IrStatus("joined", "Desk", far = "asleep")))
+        assertEquals("Infrared: Desk, device asleep", LinkWire.irText(LinkWire.IrStatus("joined", "Desk", far = "asleep")))
         assertEquals("Serial", SerialLink.status.value.title)
         assertEquals("Infrared", IrLink.status.value.title)
     }

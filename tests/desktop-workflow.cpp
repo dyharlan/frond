@@ -4265,7 +4265,7 @@ for line in s.makefile('rb'):
             QVERIFY(holder && !holder->isVisible() && !holder->embedded());
             // The log names the core's refusal, and the core goes back to following the Palm's size.
             auto* log = window.findChild<QPlainTextEdit*>("logText");
-            QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains("The Palm stays in its own window: The window is not an X11 window."), 4000);
+            QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains("The device stays in its own window: The window is not an X11 window."), 4000);
             QTRY_VERIFY_WITH_TIMEOUT(commands().contains("display fit=none"), 4000);
             // The core's window started hidden, and the core is asked to show it before the fit goes.
             {
@@ -4323,7 +4323,7 @@ for line in s.makefile('rb'):
             auto* bar = window.findChild<RunningBar*>("runningBar");
             QTRY_VERIFY_WITH_TIMEOUT(bar->isVisible() && window.findChild<QAction*>("machineSave")->isEnabled(), 5000);
             auto* log = window.findChild<QPlainTextEdit*>("logText");
-            QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains("The Palm stays in its own window: window 4242 couldn't be embedded."), 4000);
+            QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains("The device stays in its own window: window 4242 couldn't be embedded."), 4000);
             QVERIFY(!log->toPlainText().contains("not an X11 window"));
             QVERIFY(!window.findChild<PalmHolder*>("palmHolder")->embedded());
             QTRY_VERIFY_WITH_TIMEOUT(commands().contains("display fit=none"), 4000);
@@ -5061,7 +5061,7 @@ for line in s.makefile('rb'):
         QFile(files.filePath("asleep")).open(QIODevice::WriteOnly);
         press("Ctrl+1");
         QTRY_COMPARE_WITH_TIMEOUT(apps->names(), QStringList(), 5000);
-        QCOMPARE(apps->findChild<QLabel*>("appsEmpty")->text(), QString("The Palm is asleep"));
+        QCOMPARE(apps->findChild<QLabel*>("appsEmpty")->text(), QString("The device is asleep"));
         QVERIFY(apps->findChild<QLabel*>("appsEmpty")->isVisible());
         QCOMPARE(commands().filter(QRegularExpression("^db-list")).last(), QString("db-list "));
         for (auto* box : window.findChildren<QMessageBox*>()) QVERIFY(!box->isVisible());

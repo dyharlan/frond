@@ -250,8 +250,8 @@ object LinkWire {
         val far = s.machine.ifEmpty { s.device }
         return when (s.state) {
             "joined" -> when (s.far) {
-                "asleep" -> if (title == "Serial") "$title: ${s.peer}, port closed" else "$title: ${s.peer}, Palm asleep"
-                "paused" -> "$title: ${s.peer}, Palm paused"
+                "asleep" -> if (title == "Serial") "$title: ${s.peer}, port closed" else "$title: ${s.peer}, device asleep"
+                "paused" -> "$title: ${s.peer}, device paused"
                 else -> "$title: ${s.peer}, joined to $far"
             }
             "waiting" -> "$title: waiting for a machine on ${s.peer}"

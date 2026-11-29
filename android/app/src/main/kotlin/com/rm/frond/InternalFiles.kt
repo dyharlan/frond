@@ -68,7 +68,7 @@ class InternalFiles(
             }
             busy = null
             listed.let { all ->
-                if (all == null) summary = if (asleep) "The Palm is asleep" else "Couldn't read the databases"
+                if (all == null) summary = if (asleep) "The device is asleep" else "Couldn't read the databases"
                 else {
                     val (shown, by) = entriesOf(all)
                     entries = shown
