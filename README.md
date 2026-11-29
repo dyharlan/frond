@@ -2,7 +2,7 @@
 
 Frond is a PDA emulator for Linux and Android, for running apps and games and writing your own. There are builds for Windows and macOS too, untested.
 
-It runs Palm OS devices from the Palm III to the T|X, the Sony CLIÉs, the AlphaSmart Dana and the Tapwave Zodiac, and the HP iPAQ rx1950 on Windows Mobile 5, with sound, memory cards, infrared, Bluetooth, application install, PIM sync, printing, networking and saved sessions. The table below shows what each one has. Some peripherals are still in progress and more devices are on the way.
+It runs Palm OS devices from the Palm III to the T|X, the Sony CLIÉs, the AlphaSmart Dana and the Tapwave Zodiac, the HP iPAQ rx1950 on Windows Mobile 5, the Psion Revos on EPOC and the Sharp Zaurus SL-C3000 on Linux, with sound, memory cards, infrared, Bluetooth, application install, PIM sync, printing, networking and saved sessions. The table below shows what each one has. Some peripherals are still in progress and more devices are on the way.
 
 It's built on [CloudpilotEmu](https://github.com/cloudpilot-emu/cloudpilot-emu) and [uARM](https://github.com/uARM-Palm/uARM), but expands on them by supporting new devices, increasing speed of emulation, and offering more options for simulating attached hardware/integrated peripherals. You need your own firmware for each device, none is included.
 
