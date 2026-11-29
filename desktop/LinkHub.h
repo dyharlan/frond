@@ -171,6 +171,8 @@ class Hub : public QObject {
     // The phone runs while a machine on this Frond's radio asks for it, and goes with the hub.
     bool phoneWanted() const;
     void phoneTick();
+    void ownTick(Attach* a);
+    void stopOwn(Attach* a);
     QString radioSocket() const;
     QString peerBluetooth(const QString& hex) const;
     // Discovery

@@ -3376,8 +3376,8 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
         if (irda->currentData() == "sync") irda->setCurrentIndex(irda->findData("off"));
     }
     if (caps.serial && serialArgument() != "off") arguments << "--serial" << serialArgument();
-    // A PTY for Modem Sync calls to the HotSync number, there whenever the modem is picked.
-    if (caps.modem && frondFirmware::runs68k(startDevice)) arguments << "--modem-sync" << "pty";
+    // Calls to the HotSync number go to the machine's Sync Manager profile, or to a PTY without one.
+    if (caps.modem && frondFirmware::runs68k(startDevice)) arguments << "--modem-sync" << modemSyncArgument();
     if (caps.usb && usbArgument() != "off") arguments << "--usb" << usbArgument();
     if(caps.infrared && irdaArgument()!="off")arguments << "--irda" << irdaArgument();
     // This Frond and connections start off: the hub listens first, then bluetooth-mode points the core at it.
@@ -3542,6 +3542,16 @@ void MainWindow::attachBluetooth() {
                          {"socket", bluetoothArgument()}};
     // The phone is a second device on this Frond's radio, which the hub runs beside it.
     if (choice == "phone") op["phone"] = true;
+    // With a Sync Manager profile assigned the phone gets a radio private to this machine and syncs to it.
+    if (choice == "phone" && !syncMachineId.isEmpty()) {
+        frondSync::SyncLibrary library;
+        QString error;
+        if (frondDesktopSync::openLibrary(library, error) &&
+            library.FindAssignment(frondSync::MachineDeviceKey(syncMachineId.toStdString()))) {
+            op["syncFolder"] = QString::fromStdString(std::string(library.Root()));
+            op["syncMachine"] = syncMachineId;
+        }
+    }
     if (op == bluetoothAttach) return;
     bluetoothAttach = op;
     bluetoothListening = false;
@@ -3723,6 +3733,14 @@ void MainWindow::showSyncManager() {
     syncWindow->activateWindow();
 }
 
+QString MainWindow::modemSyncArgument() {
+    if (syncMachineId.isEmpty()) return "pty";
+    frondSync::SyncLibrary library;
+    QString error;
+    if (!frondDesktopSync::openLibrary(library, error)) return "pty";
+    return library.FindAssignment(frondSync::MachineDeviceKey(syncMachineId.toStdString())) ? "sync" : "pty";
+}
+
 bool MainWindow::editSyncSettings(const QString& session, QWidget* parent) {
     QString error;
     const auto id = client.running() ? syncMachineId : frondDesktopSync::machineId(session, error);
@@ -3735,6 +3753,8 @@ bool MainWindow::editSyncSettings(const QString& session, QWidget* parent) {
                                        frondDesktopSync::cradleHotSync(device) &&
                                            deviceProfileNetworkHotSync5(frondFirmware::profile(device)))) return false;
     if (syncWindow) syncWindow->refresh();
+    if (client.available() && frondFirmware::capabilities(runningDevice).modem && frondFirmware::runs68k(runningDevice)) send("modem-sync", modemSyncArgument());
+    if (client.running()) attachBluetooth();
     return true;
 }
 

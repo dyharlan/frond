@@ -79,6 +79,15 @@ struct Hub::Attach {
     ChannelKind kind{ChannelKind::Infrared};
     QString machine, device, link, socketPath;
     bool phone{false};  // Bluetooth on this Frond's radio with the mobile phone
+    // A phone tied to the machine's Sync Manager profile has a radio of its own, with the phone started
+    // with --sync-folder and --sync-machine.
+    QString syncFolder, syncMachine;
+    bool privateRadio() const { return phone && !syncMachine.isEmpty(); }
+    QProcess* ownRadio{nullptr};
+    QProcess* ownPhone{nullptr};
+    QString ownFolder, ownCall;
+    QByteArray ownOutput;
+    qint64 ownStarted{-100000};
     QLocalSocket* core{nullptr};
     bool coreUp{false};
     qint64 nextCoreTry{0};
@@ -1168,6 +1177,12 @@ QJsonObject Hub::status(const Attach* a) const {
         o["controllers"] = int(std::count_if(controllers.begin(), controllers.end(), [a](const Controller* k) { return k->owner == a; }));
         if (a->link == QLatin1String("radio")) {
             o["peer"] = QCoreApplication::translate("frondLink", "This Frond");
+            if (a->privateRadio()) {
+                o["state"] = radioProgram().isEmpty() ? "noradio" : phoneProgram().isEmpty() ? "nophone" : "radio";
+                o["private"] = true;
+                if (!a->ownCall.isEmpty()) o["call"] = a->ownCall;
+                return o;
+            }
             o["state"] = radioProgram().isEmpty() ? "noradio" : a->phone && phoneProgram().isEmpty() ? "nophone" : "radio";
             if (a->phone && !phoneCall.isEmpty()) o["call"] = phoneCall;
             return o;
@@ -1397,6 +1412,11 @@ void Hub::btAttach(Client* c, const QJsonObject& op) {
     a->link = op.value("link").toString();
     a->socketPath = op.value("socket").toString();
     a->phone = a->link == QLatin1String("radio") && op.value("phone").toBool();
+    if (a->phone) {
+        a->syncFolder = op.value("syncFolder").toString();
+        a->syncMachine = op.value("syncMachine").toString();
+        if (a->syncFolder.isEmpty()) a->syncMachine.clear();
+    }
     attaches.push_back(a);
     a->btServer = new QLocalServer(this);
     a->btServer->setSocketOptions(QLocalServer::UserAccessOption);
@@ -1405,7 +1425,9 @@ void Hub::btAttach(Client* c, const QJsonObject& op) {
         QLocalServer::removeServer(a->socketPath);
         a->btServer->listen(a->socketPath);
     }
-    if (a->link == QLatin1String("radio")) {
+    if (a->privateRadio()) {
+        phoneTick();
+    } else if (a->link == QLatin1String("radio")) {
         startRadio();
         phoneTick();
     } else if (a->link != QLatin1String("local")) {
@@ -1414,7 +1436,81 @@ void Hub::btAttach(Client* c, const QJsonObject& op) {
     }
 }
 
+void Hub::stopOwn(Attach* a) {
+    for (auto** process : {&a->ownPhone, &a->ownRadio}) {
+        if (!*process) continue;
+        (*process)->disconnect(this);
+        if ((*process)->state() != QProcess::NotRunning) {
+            (*process)->terminate();
+            if (!(*process)->waitForFinished(1000)) (*process)->kill();
+        }
+        (*process)->deleteLater();
+        *process = nullptr;
+    }
+    a->ownCall.clear();
+    a->ownOutput.clear();
+    if (!a->ownFolder.isEmpty()) QDir(a->ownFolder).removeRecursively();
+    a->ownFolder.clear();
+}
+
+// Runs the private radio and phone of a machine with a Sync Manager profile.
+void Hub::ownTick(Attach* a) {
+    const bool radioUp = a->ownRadio && a->ownRadio->state() != QProcess::NotRunning;
+    if (!radioUp) {
+        const auto program = radioProgram();
+        const auto runtime = runtimeFolder();
+        if (program.isEmpty() || runtime.isEmpty() || now() - a->ownStarted < kRadioStartMs) return;
+        stopOwn(a);
+        a->ownFolder = runtime + "/radio-" + QString::number(qHash(a->syncMachine), 16);
+        QDir(a->ownFolder).removeRecursively();
+        QDir().mkpath(a->ownFolder);
+        QFile::setPermissions(a->ownFolder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        a->ownRadio = new QProcess(this);
+        a->ownRadio->setProgram(program);
+        a->ownRadio->setArguments({"-s" + a->ownFolder});
+        a->ownRadio->setStandardOutputFile(QProcess::nullDevice());
+        a->ownRadio->setStandardErrorFile(QProcess::nullDevice());
+#ifdef Q_OS_LINUX
+        a->ownRadio->setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGTERM); });
+#endif
+        a->ownStarted = now();
+        a->ownRadio->start();
+        if (!a->ownRadio->waitForStarted(2000)) stopOwn(a);
+        return;
+    }
+    if (a->ownPhone && a->ownPhone->state() != QProcess::NotRunning) return;
+    if (now() - a->ownStarted < kRadioStartMs) return;
+    const auto program = phoneProgram();
+    if (program.isEmpty()) return;
+    if (a->ownPhone) { a->ownPhone->disconnect(this); a->ownPhone->deleteLater(); }
+    a->ownCall.clear();
+    a->ownOutput.clear();
+    auto* process = a->ownPhone = new QProcess(this);
+    process->setProgram(program);
+    process->setArguments({a->ownFolder + "/bt-server-bredr", "--dun", "--sync-folder", a->syncFolder, "--sync-machine", a->syncMachine});
+    process->setStandardErrorFile(QProcess::nullDevice());
+    connect(process, &QProcess::readyReadStandardOutput, this, [this, a, process] {
+        if (!attaches.contains(a) || process != a->ownPhone) return;
+        a->ownOutput += process->readAllStandardOutput();
+        for (int end; (end = a->ownOutput.indexOf('\n')) >= 0;) {
+            const auto line = QString::fromUtf8(a->ownOutput.left(end)).trimmed();
+            a->ownOutput.remove(0, end + 1);
+            if (line.startsWith("DUN_STATE ")) {
+                a->ownCall = line.mid(10);
+                if (a->ownCall == "off") a->ownCall = "idle";
+            }
+        }
+        if (a->ownOutput.size() > 4096) a->ownOutput.clear();
+    });
+    connect(process, &QProcess::started, this, [a, process] { if (process == a->ownPhone && a->ownCall.isEmpty()) a->ownCall = "idle"; });
+#ifdef Q_OS_LINUX
+    process->setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGTERM); });
+#endif
+    process->start();
+}
+
 void Hub::dropAttachBt(Attach* a) {
+    stopOwn(a);
     for (auto* k : QList<Controller*>(controllers)) if (k->owner == a) dropController(k);
     if (a->btServer) { a->btServer->disconnect(this); a->btServer->close(); a->btServer->deleteLater(); a->btServer = nullptr; }
 }
@@ -1492,7 +1588,10 @@ void Hub::btChannelEvent(Controller* k, const ChannelEvent& e) {
 void Hub::btRadioConnect(Controller* k) {
     k->radioTry = now() + kRadioRetryMs;
     if (k->radioSock) return;
-    if (!startRadio()) return;  // shown as no radio; it waits
+    if (k->owner && k->owner->privateRadio()) {
+        // The private radio's socket exists once its btvirt has made it.
+        if (!k->owner->ownRadio || k->owner->ownRadio->state() == QProcess::NotRunning) return;
+    } else if (!startRadio()) return;  // shown as no radio; it waits
     auto* s = new QLocalSocket(this);
     k->radioSock = s;
     s->setReadBufferSize(kBluetoothAhead);
@@ -1517,7 +1616,9 @@ void Hub::btRadioConnect(Controller* k) {
         s->deleteLater();
         k->radioSock = nullptr;
         // btvirt makes its socket a moment after it starts: try again for a while, else the controller is lost.
-        const bool starting = radio && radio->state() != QProcess::NotRunning && now() - radioStarted < kRadioStartMs;
+        const auto* own = k->owner && k->owner->privateRadio() ? k->owner->ownRadio : nullptr;
+        const bool starting = own ? own->state() != QProcess::NotRunning && now() - k->owner->ownStarted < kRadioStartMs
+                                  : radio && radio->state() != QProcess::NotRunning && now() - radioStarted < kRadioStartMs;
         if (k->radioUp || !starting) { dropController(k); return; }
         k->radioTry = now() + kRadioRetryMs;
     };
@@ -1525,7 +1626,7 @@ void Hub::btRadioConnect(Controller* k) {
     connect(s, &QLocalSocket::errorOccurred, this, [s, gone](QLocalSocket::LocalSocketError) {
         if (s->state() != QLocalSocket::ConnectedState) gone();
     });
-    s->connectToServer(radioSocket());
+    s->connectToServer(k->owner && k->owner->privateRadio() ? k->owner->ownFolder + "/bt-server-bredr" : radioSocket());
 }
 
 void Hub::btPipe(QLocalSocket* from, QLocalSocket* to) {
@@ -1634,7 +1735,7 @@ void Hub::btReroute(const QString& hex) {
 
 bool Hub::radioWanted() const {
     for (const auto* k : controllers) if (k->wantsRadio) return true;
-    for (const auto* a : attaches) if (a->bt() && a->link == QLatin1String("radio")) return true;
+    for (const auto* a : attaches) if (a->bt() && a->link == QLatin1String("radio") && !a->privateRadio()) return true;
     return false;
 }
 
@@ -1668,12 +1769,13 @@ bool Hub::startRadio() {
 }
 
 bool Hub::phoneWanted() const {
-    return std::any_of(attaches.begin(), attaches.end(), [](const Attach* a) { return a->bt() && a->phone; });
+    return std::any_of(attaches.begin(), attaches.end(), [](const Attach* a) { return a->bt() && a->phone && !a->privateRadio(); });
 }
 
 // Starts the phone once the radio runs, again a while after it stops (as when the radio restarts),
 // and stops it when no machine wants it.
 void Hub::phoneTick() {
+    for (auto* a : attaches) if (a->bt() && a->privateRadio()) ownTick(a);
     const bool running = phone && phone->state() != QProcess::NotRunning;
     if (!phoneWanted() || !radio || radio->state() == QProcess::NotRunning) {
         if (!phone) return;

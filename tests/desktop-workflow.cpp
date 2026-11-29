@@ -2046,6 +2046,24 @@ for line in s.makefile('rb'):
             QCOMPARE(frondSessions::describe(managedSession("Palm IIIx 2")).device, QString("palm-iiix"));
             QCOMPARE(digest(managedSession("Palm IIIx 2")), digest(managedSession("Palm IIIx")));
         }
+        {
+            // With a Sync Manager profile assigned, the modem's HotSync number goes to the profile.
+            QFile ids(frondSessions::syncIdPath(managedSession("Palm IIIx")));
+            QVERIFY(ids.open(QIODevice::ReadOnly));
+            const auto machine = ids.readAll().trimmed().toStdString();
+            ids.close();
+            frondSync::SyncLibrary library;
+            QString error;
+            QVERIFY2(frondDesktopSync::openLibrary(library, error), qPrintable(error));
+            frondSync::ProfileInfo profile;
+            std::string problem;
+            QVERIFY(library.CreateProfile("Modem profile", profile, problem));
+            QVERIFY(library.Assign(frondSync::MachineDeviceKey(machine), profile.id, problem, "palm"));
+            MainWindow window(arm.fileName()); window.show(); window.openSession(managedSession("Palm IIIx"), true);
+            QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("stop")->isEnabled(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(read(".args").contains("--modem-sync\nsync\n"), 5000);
+            window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 5000);
+        }
         QVERIFY(!QFileInfo::exists(arm.fileName() + ".started"));
         qunsetenv("FROND_ENGINE_SETTING");
         QDir(managedFolder()).removeRecursively();
@@ -6503,6 +6521,43 @@ for line in s.makefile('rb'):
             QTRY_COMPARE_WITH_TIMEOUT(state->text(), QString("Bluetooth: This Frond's radio"), 5000);
             QTRY_VERIFY_WITH_TIMEOUT(!read(radioFolder + "/phone-stopped").isEmpty(), 10000);
             QCOMPARE(machineSetting("bluetooth"), QString("radio"));
+            window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 5000);
+        }
+        {
+            QDir(managedFolder()).removeRecursively();
+            putSession("PhoneTx", 6, "palm-tx", 0);
+            const auto session = managedSession("PhoneTx");
+            MainWindow window(core.fileName()); window.show(); window.openSession(session, true);
+            auto* mode = window.findChild<QComboBox*>("bluetoothMode");
+            const auto pick = [mode](const char* value) {
+                mode->setCurrentIndex(mode->findData(value));
+                QMetaObject::invokeMethod(mode, "activated", Q_ARG(int, mode->currentIndex()));
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(mode->isEnabled(), 5000);
+            // With a Sync Manager profile assigned the phone gets a radio of its own and the machine's profile.
+            QFile ids(frondSessions::syncIdPath(session));
+            QVERIFY(ids.open(QIODevice::ReadOnly));
+            const auto machine = ids.readAll().trimmed();
+            ids.close();
+            frondSync::SyncLibrary library;
+            QString error;
+            QVERIFY2(frondDesktopSync::openLibrary(library, error), qPrintable(error));
+            frondSync::ProfileInfo profile;
+            std::string problem;
+            QVERIFY(library.CreateProfile("Phone profile", profile, problem));
+            QVERIFY(library.Assign(frondSync::MachineDeviceKey(machine.toStdString()), profile.id, problem, "palm"));
+            pick("phone");
+            const auto runtime = qEnvironmentVariable("XDG_RUNTIME_DIR") + "/frond";
+            const auto ownPhone = [&] {
+                for (const auto& name : QDir(runtime).entryList({"radio-*"}, QDir::Dirs)) {
+                    const auto text = read(runtime + "/" + name + "/phone");
+                    if (!text.isEmpty()) return QString::fromUtf8(text);
+                }
+                return QString();
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(ownPhone().contains("--dun\n--sync-folder\n" + QString::fromStdString(library.Root()) + "\n--sync-machine\n" + machine + "\n"), 15000);
+            pick("radio");
+            QTRY_VERIFY_WITH_TIMEOUT(ownPhone().isEmpty(), 10000);
             window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 5000);
         }
         {
