@@ -3,10 +3,13 @@
 // states as the CPU would report them).
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 
 #include "Debugger.h"
@@ -69,6 +72,29 @@ GdbStub& Stub(Debugger& debugger) {
     }();
     return *stub;
 }
+// libFuzzer's timeout alarm (SIGALRM, no SA_RESTART) can land in a blocking connect or send, which then
+// fail with EINTR or send part of the data. connect goes on in the background, so wait for it to finish.
+bool Connect(int client, const sockaddr_in& address) {
+    if (!connect(client, reinterpret_cast<const sockaddr*>(&address), sizeof(address))) return true;
+    if (errno != EINTR) return false;
+    pollfd fd{client, POLLOUT, 0};
+    while (poll(&fd, 1, -1) < 0)
+        if (errno != EINTR) return false;
+    int error = 0;
+    socklen_t length = sizeof(error);
+    if (getsockopt(client, SOL_SOCKET, SO_ERROR, &error, &length)) return false;
+    errno = error;
+    return !error;
+}
+bool SendAll(int client, const uint8_t* bytes, size_t size) {
+    while (size) {
+        const ssize_t sent = send(client, bytes, size, MSG_NOSIGNAL);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) return false;
+        bytes += sent, size -= size_t(sent);
+    }
+    return true;
+}
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* bytes, size_t size) {
@@ -83,15 +109,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* bytes, size_t size) {
     address.sin_family = AF_INET;
     address.sin_port = htons(uint16_t(port));
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (client < 0 || connect(client, reinterpret_cast<sockaddr*>(&address), sizeof(address))) std::abort();
+    if (client < 0 || !Connect(client, address)) {
+        std::fprintf(stderr, "gdbstub-68k: connect to port %u failed: %s\n", unsigned(port), std::strerror(errno));
+        std::abort();
+    }
     for (int i = 0; i < 100 && !stub.IsDebuggerConnected(); ++i) stub.Cycle(100);
     if (!stub.IsDebuggerConnected()) std::abort();
     // The debugger side: the input, then end of stream. Replies are read and dropped on a thread.
-    if (send(client, bytes + 8, size - 8, MSG_NOSIGNAL) != ssize_t(size - 8)) std::abort();
+    if (!SendAll(client, bytes + 8, size - 8)) {
+        std::fprintf(stderr, "gdbstub-68k: send failed: %s\n", std::strerror(errno));
+        std::abort();
+    }
     shutdown(client, SHUT_WR);
     std::thread reader([client] {
         char sink[4096];
-        while (recv(client, sink, sizeof(sink), 0) > 0) {}
+        for (ssize_t got; (got = recv(client, sink, sizeof(sink), 0)) > 0 || (got < 0 && errno == EINTR);) {}
     });
     for (unsigned i = 0; i < 100000 && stub.IsDebuggerConnected(); ++i) {
         // While the guest runs it now and then stops for a reason the CPU would give.
