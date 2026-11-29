@@ -10,6 +10,7 @@
 #include <string>
 #include "DeviceControls.h"
 #include "Gamepad.h"
+#include "HostControllers.h"
 #include "Rotation.h"
 #include "WindowLayout.h"
 #include "SoC.h"
@@ -37,8 +38,11 @@ class SdlEventHandler {
     DeviceStick Stick() const { return stick; }
     // Rumbles every open game controller while on, as the guest's vibrate motor (the Zodiac's rumble).
     // Call it once a slice with the motor's state; nowUsec is host time.
-    // Returns whether a game controller is open.
+    // Returns whether an open game controller can rumble.
     bool Rumble(bool on, uint64_t nowUsec);
+    // When another thread pumps SDL: its controllers, which it services after each pump. Until set,
+    // the handler services its own on its thread.
+    void SetHostControllers(HostControllers* shared);
     bool RedrawRequested() const;
     bool QuitRequested() const;
     void ClearQuitRequested() { quitRequested = false; }
@@ -56,6 +60,14 @@ class SdlEventHandler {
     // Attaching or detaching the CLIÉ game controller since the last call moves the buttons the
     // controllers hold between its keys and the CLIÉ's own.
     void FollowGamepadAttach();
+    // Lets go of a Zaurus Power tap once its hold is over. Call it once a loop, on the SoC's thread.
+    void ServiceHolds();
+    // An input replay's key (the toolbar's Power): Power shares the hold count with the keys,
+    // fingers and art taps here, so overlapping presses reach the guest as one. Returns false for
+    // the keys it leaves to the SoC.
+    bool ReplayKey(KeyId key, bool down);
+    // A new replay replaced the one that held Power: lets go of its hold.
+    void ReleaseReplayKeys();
 
     void SetRotation(Rotation rotation);
     Rotation DrawnRotation() const { return rotation; }
@@ -79,7 +91,10 @@ class SdlEventHandler {
     void HandleFinger(const SDL_TouchFingerEvent& event);
     void ReleaseFingers();
     void Capture(bool on);
-    void ReleaseInputs();
+    // Losing focus keeps the timed Power holds (a desktop toolbar click takes focus); going to
+    // the background or quitting lets go of them too.
+    void ReleaseInputs(bool keepTimedPower = false);
+    void ReleaseTimedPower();
     bool OnScreen(int x, int y) const;
     SDL_Rect ScreenRect() const;
     int TabletKeyAt(int x, int y) const;
@@ -101,10 +116,14 @@ class SdlEventHandler {
     // while that tap is still possible.
     bool HoldStill(bool& pending, float downX, float downY, int x, int y) const;
     void TapStickPress();
+    // A click or tap on the Zaurus art's Power holds the key as the toolbar's Power does.
+    bool TapZaurusPower(KeyId key);
     // Sends what the game controller holds now: its keys that changed and the stick.
     void UpdateGamepad();
     // Game controllers are opened: the Zodiac, a CLIÉ that takes the game controller, or a map with keys.
     bool ControllersWanted() const;
+    // Passes ControllersWanted on and asks for a scan; with its own controllers, scans at once.
+    void ScanControllers();
 
    private:
     SoC* soc;
@@ -149,13 +168,21 @@ class SdlEventHandler {
     bool padFocused{true};
     bool appActive{false};
     bool padAttachedSeen{false};
-    // The rumble is on, and when it was last sent; SDL stops it after rumbleMs unless sent again.
-    bool rumbling{false};
-    uint64_t rumbleSentUsec{0};
+    // The game controllers SDL has: the handler's own with one thread, else the SDL thread's.
+    HostControllers ownControllers;
+    HostControllers* controllers{&ownControllers};
     DeviceKeyMask padKeys{0};
     DeviceStick padStick{};
     DeviceStick stick{};
     bool penDown{false};
+    // A Zaurus Power tap holds the key (one built-in hold) for zaurusPowerHoldMs of guest time from
+    // powerTapAt (guest ns). An input replay's Power is another built-in hold. Losing focus keeps
+    // both: they let go by themselves.
+    bool powerTapHeld{false};
+    uint64_t powerTapAt{0};
+    // Guest time at the last ServiceHolds: going back means a reset.
+    uint64_t holdsSeenAt{0};
+    bool replayPower{false};
     float scale{1};
     bool redrawRequested{false};
     bool quitRequested{false};

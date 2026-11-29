@@ -1282,6 +1282,8 @@ namespace {
             make_unique<SdlRenderer>(window, soc, scale, displayConfiguration, drawnRotation, options.smoothLcd,
                                          options.windowFit, options.windowBackground, controlView);
         SdlEventHandler sdlEventHandler(soc, scale, displayConfiguration, drawnRotation, controlView);
+        // The replay whose Power holds the handler has; a new one lets go of them.
+        uint64_t replaySeen = replay.Id();
         sdlEventHandler.SetLayout(sdlRenderer->Layout(), fitted);
         // The guest thread's copy of fitted, for the layouts the SDL thread sends it.
         bool inputFitted = fitted;
@@ -1561,7 +1563,11 @@ namespace {
                         soc->FrameQuarterTurn() ? displayConfiguration.width : displayConfiguration.height);
         // Rows in a handed-over frame, for uploading a whole one again: the Zodiac's panel has 480.
         const uint32_t frameRows = soc->FrameQuarterTurn() ? displayConfiguration.width : displayConfiguration.height;
+        // Game controllers are opened, closed and rumbled on this thread; the guest thread asks for it.
+        HostControllers hostControllers;
+        sdlEventHandler.SetHostControllers(&hostControllers);
         link.beforeEvent = [&](const SDL_Event& event) {
+            hostControllers.Notice(event);
             microphone.AppEventOnDeviceThread(event.type);
             camera.AppEvent(event.type);
 #ifndef __ANDROID__
@@ -1839,6 +1845,7 @@ namespace {
                     soc->SetFramebufferDirty();
                 }
                 sdlEventHandler.FollowGamepadAttach();
+                sdlEventHandler.ServiceHolds();
                 if (sdlEventHandler.QuitRequested()) {
                     if (!desktop) break;
                     desktop->event("close");
@@ -2039,8 +2046,13 @@ namespace {
                 }
                 if (!headless) {
                     sdlEventHandler.ClearRedrawRequested();
+                    if (replay.Id() != replaySeen) {
+                        replaySeen = replay.Id();
+                        sdlEventHandler.ReleaseReplayKeys();
+                    }
                     const uint64_t replayNow = commands::replayClockUsec(commandContext);
-                    replay.Dispatch((replayNow - replayStartedAt) / 1000, *soc, snapshot);
+                    replay.Dispatch((replayNow - replayStartedAt) / 1000, *soc, snapshot,
+                                    [&](KeyId key, bool down) { return sdlEventHandler.ReplayKey(key, down); });
                 }
 
                 if (now - lastSpeedDump > 1000000) {
@@ -2138,6 +2150,7 @@ namespace {
                     link.DrainQueue();
                     notices |= link.TakeNotices(inBackground);
                 }
+                hostControllers.Service(timestampUsec());
                 appBackground = inBackground;
                 redraw = redraw || notices.redraw;
                 // Back from the background or textures lost: upload the whole newest frame.
