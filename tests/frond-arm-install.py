@@ -36,6 +36,33 @@ REPLIES = ('installation', 'database corrupt', 'out of memory', 'db cannot', 'un
 # Session id: (device, firmware variant). The E2 de-NVFS image has its own session and never sleeps.
 VARIANTS = {'palm-e2-denvfs': ('palm-e2', 'e2-denvfs')}
 DEVICES = tuple(name for name in palm_boot.FRONTEND_DEVICES if name in palm_boot.DEVICES) + tuple(VARIANTS)
+ZODIACS = ('tapwave-zodiac-2', 'tapwave-zodiac-1')
+
+
+def pixel(rows, x, y):
+    return tuple(rows[y][4 * x:4 * x + 3])
+
+
+def zodiac_wheel(rows):
+    """The Zodiac launcher's wheel: the yellow-green centre ball, white where the list's Home sits."""
+    if not rows or len(rows) != 320:
+        return False
+    r, g, b = pixel(rows, 140, 175)
+    return r > 200 and g > 230 and b < 200 and min(pixel(rows, 60, 45)) > 230
+
+
+def zodiac_blank(rows):
+    """All white left of the Zodiac's status bar."""
+    return bool(rows) and all(min(rows[y][4 * x:4 * x + 3]) > 240 for y in range(0, 320, 8) for x in range(0, 440, 8))
+
+
+def zodiac_all(rows):
+    """The Zodiac launcher's All Applications list: Home highlighted yellow, blue backdrop behind the list."""
+    if not rows or len(rows) != 320:
+        return False
+    r, g, b = pixel(rows, 60, 45)
+    br, _, bb = pixel(rows, 140, 175)
+    return r > 180 and g > 220 and b < 100 and bb > 150 and br < 120
 
 
 def build_probes(sdk):
@@ -90,6 +117,8 @@ class Device:
             # Favorites to Applications.
             time.sleep(2)
             core.tap(root, 140, 55)
+        elif self.name in ZODIACS:
+            self.all_list(core, root)
         elif self.name == 'palm-e2-denvfs':
             # A loaded session shows the launcher's empty Card view; Home goes back to the list.
             time.sleep(3)
@@ -100,9 +129,20 @@ class Device:
             core.wait_frame(root / 'boot.png', palm_boot.launcher_check(self.core, self.variant), 60)
         return self.still(core, root / 'before.png')
 
+    def all_list(self, core, root):
+        """Zodiac: from the launcher's wheel to its All list, so the install's relaunch to the wheel shows."""
+        core.wait_frame(root / 'boot.png', zodiac_wheel, 60)
+        time.sleep(2)
+        core.tap(root, 345, 45)
+        core.wait_frame(root / 'boot.png', zodiac_all, 30)
+
     def reopen(self, core, root):
         """Home by hand, as the user would."""
-        if self.name == 'palm-tx':
+        if self.name in ZODIACS:
+            # Home and the install's relaunch both show the wheel.
+            core.key(root, 'home-key')
+            core.wait_frame(root / 'home.png', zodiac_wheel, 60)
+        elif self.name == 'palm-tx':
             core.key(root, 'home')
             time.sleep(3)
             core.tap(root, 140, 55)
@@ -114,10 +154,15 @@ class Device:
             raise AssertionError(f'{self.name}: no Home control in profile')
 
     def still(self, core, path, seconds=20):
-        """A frame once two in a row agree."""
-        end, last = time.monotonic() + seconds, None
+        """A frame once two in a row agree. The Zodiac's launcher shows a blank screen for several seconds
+        while it starts, which doesn't count."""
+        end, last = time.monotonic() + (60 if self.name in ZODIACS else seconds), None
         while True:
             rows = core.frame(path)
+            if self.name in ZODIACS and zodiac_blank(rows) and time.monotonic() < end:
+                last = None
+                time.sleep(1)
+                continue
             if (rows is not None and self.body(rows) == self.body(last)) or time.monotonic() > end:
                 return rows
             last = rows
@@ -153,7 +198,7 @@ def install(core, path=PROBE):
         raise AssertionError(f'install {path.name}: {reply.strip()}')
 
 
-def settle(core, path, wanted, seconds=15):
+def settle(core, path, wanted, seconds=40):
     """Frames until one matches wanted(rows), else the last one."""
     end = time.monotonic() + seconds
     while True:
@@ -285,6 +330,9 @@ def check(device, session, work, root):
         before = device.ready(core, root)
         install(core)
         settle(core, root / 'after-install.png', lambda rows: device.body(rows) != device.body(before))
+        if device.name in ZODIACS:
+            # The relaunched launcher draws its wheel in steps, each still for a second or more.
+            core.wait_frame(root / 'after-install.png', zodiac_wheel, 60)
         after = device.still(core, root / 'after-install.png')
         if device.body(after) == device.body(before):
             raise AssertionError('the launcher did not change after the install')
@@ -421,7 +469,9 @@ def main():
             root.mkdir(parents=True)
             try:
                 check(Device(name), found[name], work, root)
-                print(f'frond-arm install: {name} ok, launcher lists the app at once as reopened by hand; '
+                listed = ('launcher back at its wheel after the install, as after Home (the wheel lists no apps)' if name in ZODIACS
+                          else 'launcher lists the app at once as reopened by hand')
+                print(f'frond-arm install: {name} ok, {listed}; '
                       'Memo Pad and the probe stay in front; PDB notifies only the app not in front; '
                       'install, export, list and launch with Memo Pad in front; '
                       'a pending launch and an event queued by the notified app win; a save right after the install keeps the relaunch', flush=True)
