@@ -340,6 +340,7 @@ void Memory::Reset(Bool hardwareReset) {
 template <typename T>
 void Memory::Save(T& savestate) {
     EmBankRegs::Save(savestate);
+    EmBankROM::Save(savestate);
 }
 
 template void Memory::Save(Savestate<ChunkType>& savestate);
@@ -347,6 +348,7 @@ template void Memory::Save(SavestateProbe<ChunkType>& savestate);
 
 void Memory::Load(SavestateLoader<ChunkType>& loader) {
     EmBankRegs::Load(loader);
+    EmBankROM::Load(loader);
 
     Memory::ResetBankHandlers();
 }

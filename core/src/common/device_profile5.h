@@ -29,10 +29,9 @@ enum class DeviceBoard5 { pxa255E2, pxa270Tx, pxa270Zire72, paravirtual, none, p
 // Which button bar and silkscreen art a device gets (native/DeviceControls.h draws them).
 enum class DeviceArt { none, tx, e2, zire72, m515, iiix, tg50, zodiac, hpIpaq210, hpIpaqRx1950, hpIpaqH4350,
                        m125, iiie, iiixe, v, vx, m100, m105, m500, c500, iiic, m505, m130, m520, t415, iii,
-                       // Art only, no device profile yet.
                        treo650, zire31, pilotProfessional,
                        t615c, n710c, nx70v,
-                       revo };
+                       revo, pilotPersonal, pilot1000, pilot5000 };
 // Settings and peripherals a device supports; the desktop and core gate on these.
 // backgroundPanel: the device menu keeps the machine running without drawing and fences its audio.
 // modem: a Hayes modem for the serial port, snap-on on the Palms and on the dock cable on the Revo (the core's
@@ -205,6 +204,61 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
       "up|down|app1|app2|app3|app4|home|power", -1, -1, -1, -1, false, false, false, "", "tg50-clie",
       DeviceStorageSlot5::memoryStick, 1073741887, true, true, 38, true, true},
      4 | 8 | 16 | 32 | 64 | 128, 1886, 200000000},
+    {deviceTypePilotProfessional, "pilot-professional", "PalmPilot Professional", DeviceGroup5::palmClassic, 199703,
+     DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilotProfessional,
+     {false, false, true, false, false, false, false, true, false, false, true},
+     0, 0, 1u << 20, 1u << 20, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "palmpilot", 160, 160, 60, 48, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "palmpilot"},
+     0, 0, 16580608},
+    {deviceTypePilotPersonal, "pilot-personal", "PalmPilot Personal", DeviceGroup5::palmClassic, 199703,
+     DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilotPersonal,
+     {false, false, true, false, false, false, false, true, false, false, true},
+     0, 0, 512u << 10, 512u << 10, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "palmpilot", 160, 160, 60, 48, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "palmpilot"},
+     0, 0, 16580608},
+    {deviceTypePilot1000, "pilot-1000", "Pilot 1000", DeviceGroup5::palmClassic, 199604,
+     DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilot1000,
+     {false, false, true, false, false, false, false, true, false, false, true},
+     0, 0, 128u << 10, 128u << 10, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "pilot", 160, 160, 60, 56, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "pilot"},
+     0, 0, 16580608},
+    {deviceTypePilot5000, "pilot-5000", "Pilot 5000", DeviceGroup5::palmClassic, 199604,
+     DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilot5000,
+     {false, false, true, false, false, false, false, true, false, false, true},
+     0, 0, 512u << 10, 512u << 10, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "pilot", 160, 160, 60, 56, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "pilot"},
+     0, 0, 16580608},
+    // The 2 MB upgrade card has its own infrared UART and Palm OS 3.0 ROM.
+    {deviceTypePilot2MbUpgrade, "pilot-2mb-upgrade", "PalmPilot with 2 MB Upgrade", DeviceGroup5::palmClassic, 199803,
+     DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilotProfessional,
+     {false, false, true, false, false, true, false, true, false, false, true},
+     0, 0, 2u << 20, 2u << 20, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "iii", 160, 160, 60, 48, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "iii"},
+     0, 0, 16580608},
+    {deviceTypePilotOriginal2MbUpgrade, "pilot-original-2mb-upgrade", "Pilot 1000/5000 with 2 MB Upgrade",
+     DeviceGroup5::palmClassic, 199803, DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilot5000,
+     {false, false, true, false, false, true, false, true, false, false, true},
+     0, 0, 2u << 20, 2u << 20, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "iii", 160, 160, 60, 56, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "iii"},
+     0, 0, 16580608},
     // Palm III: the original 68328 board (not the EZ) with 2 MiB of RAM and OS 3.0 in flash. Its ROMs (header
     // version 2, 3 or 5 with no EZ flag) are told by the missing EZ flag and, from version 5, the HAL ID. Serial,
     // IrDA, piezo and the snap-on Palm III modem like the IIIx.
@@ -560,18 +614,28 @@ inline bool deviceProfileSdWriteProtection5(int32_t deviceType) {
     return deviceTypeIsZodiac5(deviceType) || deviceType == deviceTypeSpitz || deviceProfileHasPalmBoardInputs5(deviceType);
 }
 
+inline bool deviceTypeIsPilot5(int32_t deviceType) {
+    return deviceType == deviceTypePilotProfessional || deviceType == deviceTypePilotPersonal ||
+           deviceType == deviceTypePilot1000 || deviceType == deviceTypePilot5000;
+}
+
+inline bool deviceTypeIsPilotUpgrade5(int32_t deviceType) {
+    return deviceType == deviceTypePilot2MbUpgrade || deviceType == deviceTypePilotOriginal2MbUpgrade;
+}
+
 inline bool deviceProfileNetworkHotSync5(const DeviceProfile5& profile) {
-    // HotSync is Palm OS's; the Revo's IR phone is for EPOC's own internet.
-    if (profile.deviceType == deviceTypeSpitz || profile.cohort == DeviceCohort5::epoc) return false;
+    // The early Pilots offer Local and Modem HotSync. The Revo's IR phone is for EPOC's own internet.
+    if (deviceTypeIsPilot5(profile.deviceType) || profile.deviceType == deviceTypeSpitz ||
+        profile.cohort == DeviceCohort5::epoc) return false;
     const auto& caps = profile.capabilities;
     return profile.deviceType == deviceTypeTX || caps.modem || caps.irPhone || caps.usbWifi || caps.builtInWifi;
 }
 
-// The Palm Portable Keyboard for the Palm III series fits the Palm III, IIIx, IIIe, IIIxe and IIIc
-// cradle port (frond-68k's serial-mode keyboard).
+// The Palm Portable Keyboard fits the PalmPilot and Palm III series cradle port.
 inline bool deviceProfileSerialKeyboard5(int32_t deviceType) {
     return deviceType == deviceTypePalmIII || deviceType == deviceTypeIIIx || deviceType == deviceTypeIIIe ||
-           deviceType == deviceTypeIIIxe || deviceType == deviceTypeIIIc;
+           deviceType == deviceTypeIIIxe || deviceType == deviceTypeIIIc || deviceType == deviceTypePilotProfessional ||
+           deviceType == deviceTypePilotPersonal;
 }
 
 inline bool deviceProfileHasPalmSdioWifi5(int32_t deviceType) {
@@ -713,6 +777,18 @@ inline Device68kRomInfo5 deviceProfileInspect68kRom5(uint64_t size, Reader read)
     const uint16_t flags = be16(0x0e);
     const uint32_t reset = be32(4), cardBytes = be32(0x6c);
     if (info.headerVersion >= 5) info.companyId = be32(0x7e), info.halId = be32(0x82);
+    if (info.headerVersion == 1) {
+        constexpr char manufacturer[] = "Palm Computing";
+        if (flags || size > rom68kMaxSize5 || size % 0x1000 ||
+            reset < rom68kEzBase5 || reset - rom68kEzBase5 >= size ||
+            std::memcmp(h + 0x30, manufacturer, sizeof(manufacturer)) != 0) return info;
+        // OS 2.0 has the serial HotSync transport. The Professional also has the Net Library.
+        auto type = deviceTypePilot1000;
+        if (rom68kHasText5(size, read, "PADHTAL Library"))
+            type = rom68kHasText5(size, read, "Net Library") ? deviceTypePilotProfessional : deviceTypePilotPersonal;
+        info.profile = deviceProfile5(type);
+        return info;
+    }
     const auto* dana = deviceProfileNamed5("alphasmart-dana");
     if (info.headerVersion == 5 && info.companyId == dana->companyId && info.halId == dana->halId) {
         // Dana has a VZ small card and a second card at 32 KiB, with padding after it.
@@ -784,6 +860,11 @@ inline Device68kRomInfo5 deviceProfileInspect68kRom5(uint64_t size, Reader read)
         if (size > rom68kMaxSize5 || size % 0x1000 || cardBytes > size) return info;
         if (reset < rom68kEzBase5 || reset - rom68kEzBase5 >= size) return info;
         if (rom68kHasText5(size, read, "ScanMgr") || rom68kHasText5(size, read, "RAM NetIF")) return info;
+        if (info.headerVersion == 2 && flags == 0 && cardBytes == 0x128000 &&
+            rom68kHasText5(size, read, "16C650A Serial Driver") && rom68kHasText5(size, read, "IrSerial Library")) {
+            info.profile = deviceProfile5(deviceTypePilot2MbUpgrade);
+            return info;
+        }
         info.profile = iii;
         return info;
     }
@@ -841,6 +922,10 @@ inline bool deviceProfileTakesEpocRom5(int32_t deviceType, DeviceEpocRom5 rom) {
 inline bool deviceProfileTakes68kRom5(const DeviceProfile5& chosen, const Device68kRomInfo5& info) {
     if (!info.profile) return false;
     if (info.profile == &chosen) return true;
+    if (deviceTypeIsPilot5(chosen.deviceType) || deviceTypeIsPilot5(info.profile->deviceType))
+        return chosen.deviceType == deviceTypePilot5000 && info.profile->deviceType == deviceTypePilot1000;
+    if (deviceTypeIsPilotUpgrade5(chosen.deviceType) || deviceTypeIsPilotUpgrade5(info.profile->deviceType))
+        return deviceTypeIsPilotUpgrade5(chosen.deviceType) && deviceTypeIsPilotUpgrade5(info.profile->deviceType);
     if (chosen.deviceType == deviceTypeDanaWireless) return info.profile->deviceType == deviceTypeDana;
     if (chosen.board == DeviceBoard5::vz328)
         return !deviceTypeIsDana5(chosen.deviceType) && info.profile->board == DeviceBoard5::vz328 &&

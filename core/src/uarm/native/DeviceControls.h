@@ -21,7 +21,7 @@ enum class DeviceControlIcon { home, calendar, contacts, web, up, down, left, ri
                                calendarGrid, menu, phoneEnd };
 enum class DeviceControlStyle { tx, e2, zire72, m515, iiix, tg50, zodiac, ipaq210, rx1950, h4350, m125, v, m100, m500,
                                 iiie, iiixe, vx, m105, c500, iiic, m505, m130, m520, t415, iii, treo650, zire31, pilot, n710c,
-                                nx70v };
+                                nx70v, pilotPersonal, pilotEarly };
 // Parts of a strip that can be hidden: the TG50's and h4350's keyboards and the TG50's side tab. A device with two
 // arrangements, like the Zodiac, puts its keys under the screen (below) or in panels either side of
 // it (around), and only the current arrangement's keys are shown.
@@ -649,6 +649,20 @@ inline const DeviceControlProfile& deviceControls(DeviceArt art, bool gamepad) {
     };
     static const DeviceControlProfile pilotProfile{320,96,pilot,std::size(pilot),{0,0,0,0},0,{0,0,0,0},
                                                    DeviceControlStyle::pilot,0.5f,2};
+    static const DeviceControlProfile pilotPersonalProfile{320,96,pilot,std::size(pilot),{0,0,0,0},0,{0,0,0,0},
+                                                           DeviceControlStyle::pilotPersonal,0.5f,2};
+    // The 1000 and 5000 share the wider key spacing and the lower lip on the front.
+    static const DeviceButton pilotEarly[] = {
+        {keyIdHard1, {16,27,38,38}, "Date Book", DeviceControlIcon::calendar},
+        {keyIdHard2, {76,27,38,38}, "Address", DeviceControlIcon::phone},
+        {keyIdUp, {138,30,44,16}, "Up", DeviceControlIcon::up, 5},
+        {keyIdDown, {138,56,44,16}, "Down", DeviceControlIcon::down, 5},
+        {keyIdHard3, {210,27,38,38}, "To Do", DeviceControlIcon::tasks},
+        {keyIdHard4, {269,27,38,38}, "Memo Pad", DeviceControlIcon::memo},
+        {keyIdPower, {1,31,13,29}, "Power", DeviceControlIcon::power, 2},
+    };
+    static const DeviceControlProfile pilotEarlyProfile{320,112,pilotEarly,std::size(pilotEarly),{0,0,0,0},0,{0,0,0,0},
+                                                        DeviceControlStyle::pilotEarly,0.5f,2};
     // CLIE PEG-T415 under its 320-wide screen, 1 unit per pixel: four wide, flat chrome slats
     // edge to edge (Date Book, Address, To Do, Memo Pad) either side of a narrow rocker split
     // across its middle, under a dark metal strip with the keys' icons stamped on it. The Jog
@@ -780,6 +794,9 @@ inline const DeviceControlProfile& deviceControls(DeviceArt art, bool gamepad) {
         case DeviceArt::treo650: return treo650Profile;
         case DeviceArt::zire31: return zire31Profile;
         case DeviceArt::pilotProfessional: return pilotProfile;
+        case DeviceArt::pilotPersonal: return pilotPersonalProfile;
+        case DeviceArt::pilot1000:
+        case DeviceArt::pilot5000: return pilotEarlyProfile;
         case DeviceArt::t615c: return t615cProfile;
         case DeviceArt::n710c: return n710cProfile;
         case DeviceArt::nx70v: return nx70vProfile;
@@ -1536,7 +1553,7 @@ void drawZaurusControls(SDL_Renderer* renderer, const ZaurusLayout& layout, cons
 // rectangles only place the artwork.
 enum class SilkscreenIcon { home, menu, favorites, find, clock, brightness, letters, numbers, calc, contrast, hotSync, pilotApplications };
 // E2 and Zire 72: two Graffiti areas between full-height lines; the 68k Palms: one rounded box.
-enum class SilkscreenStyle { e2, zire72, m515, iiix, m125, v, iiic, t415, m500, iii, zire31, pilot };
+enum class SilkscreenStyle { e2, zire72, m515, iiix, m125, v, iiic, t415, m500, iii, zire31, pilot, pilotEarly };
 struct SilkscreenButton {
     SDL_Rect bounds;
     const char* label;
@@ -1694,6 +1711,9 @@ inline const DeviceSilkscreen& deviceSilkscreen(DeviceArt art) {
     };
     static const DeviceSilkscreen pilotSilkscreen{320,120,pilot,std::size(pilot),{54,8,124,112},{178,8,88,112},
                                                   SilkscreenStyle::pilot,2};
+    // OS 1.0 opens the keyboard from Edit. The original silkscreen has only the four side buttons.
+    static const DeviceSilkscreen pilotEarlySilkscreen{320,120,pilot,4,{54,8,124,112},{178,8,88,112},
+                                                       SilkscreenStyle::pilotEarly,2};
     // T615C: its own SilkScreenVenice 'silk' 10000, doubled from row 160 as for the T415, with
     // Brightness (key 0x122) at the bottom left in place of Contrast. The panel ends at Palm OS row
     // 220, below the lowest rectangle (216).
@@ -1737,7 +1757,10 @@ inline const DeviceSilkscreen& deviceSilkscreen(DeviceArt art) {
         case DeviceArt::m500: case DeviceArt::c500: return m500Silkscreen;
         case DeviceArt::t415: return t415Silkscreen;
         case DeviceArt::zire31: return zire31Silkscreen;
-        case DeviceArt::pilotProfessional: return pilotSilkscreen;
+        case DeviceArt::pilotProfessional:
+        case DeviceArt::pilotPersonal: return pilotSilkscreen;
+        case DeviceArt::pilot1000:
+        case DeviceArt::pilot5000: return pilotEarlySilkscreen;
         case DeviceArt::t615c: return t615cSilkscreen;
         case DeviceArt::n710c: return n710cSilkscreen;
         default: return none;

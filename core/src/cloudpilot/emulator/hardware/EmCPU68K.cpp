@@ -261,7 +261,7 @@ void EmCPU68K::Reset(Bool hardwareReset) {
         // !!! I think that we really need to emulate ROM appearing at NULL.
         // That would break our dependency on EmBankROM.
 
-        emuptr romStart = EmBankROM::GetMemoryStart();
+        emuptr romStart = EmBankROM::GetResetTable();
         m68k_areg(regs, 7) = EmMemGet32(romStart);
         m68k_setpc(EmMemGet32(romStart + 4));
 

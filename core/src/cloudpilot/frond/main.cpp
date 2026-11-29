@@ -292,6 +292,12 @@ string fourCc(uint32_t value) {
 // The Cloudpilot device ID for a 68k profile.
 const char* cloudpilotDevice(const DeviceProfile5& profile) {
     switch (profile.deviceType) {
+        case deviceTypePilotProfessional:
+        case deviceTypePilotPersonal: return "PalmPilot";
+        case deviceTypePilot1000:
+        case deviceTypePilot5000: return "Pilot";
+        case deviceTypePilot2MbUpgrade: return "PalmPilotGordon";
+        case deviceTypePilotOriginal2MbUpgrade: return "PilotGordon";
         case deviceTypePalmIII: return "PalmIII";
         case deviceTypeIIIx: return "PalmIIIx";
         case deviceTypeIIIe: return "PalmIIIe";
@@ -360,7 +366,8 @@ bool startCore(const DeviceProfile5& profile, const uint8_t* rom, size_t size) {
         delete[] copy;
         return false;
     }
-    return gSession->Initialize(new EmDevice(cloudpilotDevice(profile)), copy, size);
+    const size_t ramBytes = deviceTypeIsPilot5(profile.deviceType) ? profile.minRam : 0;
+    return gSession->Initialize(new EmDevice(cloudpilotDevice(profile), ramBytes), copy, size);
 }
 
 // A session's metadata lines; contrast is optional. "clock 1" marks a counter in whole 68000
@@ -1041,7 +1048,9 @@ class Runner {
         }
         desktopMode = bool(options.desktopSocket);
         // The session owns the transports; they live as long as the process.
-        serialTransport = new ModemTransport68k(serialLink, modemSyncLink);
+        const bool palmPilotModem = deviceTypeIsPilot5(profile.deviceType) || deviceTypeIsPilotUpgrade5(profile.deviceType);
+        const unsigned modemSpeed = palmPilotModem ? 14400 : frondModem::HayesModem::Options{}.lineSpeed;
+        serialTransport = new ModemTransport68k(serialLink, modemSyncLink, modemSpeed);
         irTransport = new IrPhoneTransport68k(irLink);
         irTransport->Host().SetFrameGap(true);
         gSession->SetTransportSerial(kUARTSerial, serialTransport);

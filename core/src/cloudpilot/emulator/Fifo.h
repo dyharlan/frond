@@ -18,6 +18,7 @@ class Fifo {
 
     uint32 Size() const;
     uint32 Free() const;
+    bool Valid() const { return start < capacity && size <= capacity; }
 
     void Clear();
 

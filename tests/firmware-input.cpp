@@ -59,7 +59,9 @@ class FirmwareInputTest : public QObject {
             return result;
         };
         QCOMPARE(ids(DeviceGroup5::palmOs5), QStringList({"palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx"}));
-        QCOMPARE(ids(DeviceGroup5::palmClassic), QStringList({"palm-iii", "palm-iiix", "palm-v", "palm-iiie", "palm-vx", "palm-iiixe", "palm-iiic",
+        QCOMPARE(ids(DeviceGroup5::palmClassic), QStringList({"pilot-1000", "pilot-5000", "pilot-professional", "pilot-personal",
+            "pilot-2mb-upgrade", "pilot-original-2mb-upgrade", "palm-iii", "palm-iiix",
+            "palm-v", "palm-iiie", "palm-vx", "palm-iiixe", "palm-iiic",
             "palm-m100", "palm-m105", "palm-m500", "palm-m505", "palm-m125", "palm-m515", "palm-m130", "palm-m520"}));
         QCOMPARE(ids(DeviceGroup5::sonyClie), QStringList({"sony-clie-t415", "sony-clie-tg50"}));
         QCOMPARE(ids(DeviceGroup5::tapwave), QStringList({"tapwave-zodiac-1", "tapwave-zodiac-2"}));
@@ -406,6 +408,59 @@ class FirmwareInputTest : public QObject {
         QCOMPARE(resolved, wireless);
         QVERIFY(frondFirmware::validateFiles(wireless, romPath, dir.filePath("nand")).contains("no NAND"));
         QVERIFY(!frondFirmware::validateFiles(Device::tx, romPath, {}).isEmpty());
+    }
+    void pilotRoms() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("pilot.rom");
+        QFile rom(path);
+        QVERIFY(rom.open(QIODevice::ReadWrite));
+        rom68k(rom, 512 << 10, 1, 0);
+        QVERIFY(rom.seek(0x30));
+        QCOMPARE(rom.write("Palm Computing", 15), 15);
+        QVERIFY(rom.flush());
+        const auto pilot = frondFirmware::deviceFromId("pilot-1000");
+        const auto pilot5000 = frondFirmware::deviceFromId("pilot-5000");
+        const auto personal = frondFirmware::deviceFromId("pilot-personal");
+        const auto professional = frondFirmware::deviceFromId("pilot-professional");
+        QVERIFY(pilot != Device::automatic && pilot5000 != Device::automatic &&
+                personal != Device::automatic && professional != Device::automatic);
+        QCOMPARE(frondFirmware::detectDevice(path), pilot);
+        QVERIFY(frondFirmware::validateFiles(pilot5000, path, {}).isEmpty());
+        QVERIFY(!frondFirmware::validateFiles(professional, path, {}).isEmpty());
+        QVERIFY(rom.seek(0x200));
+        QCOMPARE(rom.write("PADHTAL Library", 16), 16);
+        QVERIFY(rom.flush());
+        QCOMPARE(frondFirmware::detectDevice(path), personal);
+        QVERIFY(rom.seek(0x300));
+        QCOMPARE(rom.write("Net Library", 12), 12);
+        QVERIFY(rom.flush());
+        QCOMPARE(frondFirmware::detectDevice(path), professional);
+        QVERIFY(!frondFirmware::validateFiles(personal, path, {}).isEmpty());
+    }
+    void pilotUpgradeRoms() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("gordon.rom");
+        QFile rom(path);
+        QVERIFY(rom.open(QIODevice::ReadWrite));
+        rom68k(rom, 0x128000, 2, 0, 0, 0, 0x8226);
+        const auto palmPilot = frondFirmware::deviceFromId("pilot-2mb-upgrade");
+        const auto pilot = frondFirmware::deviceFromId("pilot-original-2mb-upgrade");
+        const auto palmIII = frondFirmware::deviceFromId("palm-iii");
+        QVERIFY(palmPilot != Device::automatic && pilot != Device::automatic);
+        QCOMPARE(frondFirmware::detectDevice(path), palmIII);
+        QVERIFY(!frondFirmware::validateFiles(palmPilot, path, {}).isEmpty());
+        QVERIFY(!frondFirmware::validateFiles(pilot, path, {}).isEmpty());
+        QVERIFY(rom.seek(0x200));
+        QCOMPARE(rom.write("16C650A Serial Driver", 22), 22);
+        QVERIFY(rom.seek(0x300));
+        QCOMPARE(rom.write("IrSerial Library", 17), 17);
+        QVERIFY(rom.flush());
+        QCOMPARE(frondFirmware::detectDevice(path), palmPilot);
+        QVERIFY(frondFirmware::validateFiles(palmPilot, path, {}).isEmpty());
+        QVERIFY(frondFirmware::validateFiles(pilot, path, {}).isEmpty());
+        QVERIFY(!frondFirmware::validateFiles(palmIII, path, {}).isEmpty());
     }
     // The IIIx takes one ROM file, told from its big-endian card header: the 3.1 retail and debug
     // ROMs, the generic OS 3.5 EZ ROMs and the IIIx/V 4.1 ROM.

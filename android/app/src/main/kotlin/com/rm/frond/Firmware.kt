@@ -261,6 +261,18 @@ object Firmware {
         val company = if (version >= 5) be32(0x7e) else 0L
         val hal = if (version >= 5) be32(0x82) else 0L
         val header = Rom68kInfo(hasHeader = true)
+        if (version == 1) {
+            val manufacturer = "Palm Computing\u0000".toByteArray(Charsets.US_ASCII)
+            if (flags != 0 || size > ROM68K_MAX_SIZE || size % 0x1000 != 0L ||
+                reset < ROM68K_EZ_BASE || reset - ROM68K_EZ_BASE >= size ||
+                !h.copyOfRange(0x30, 0x30 + manufacturer.size).contentEquals(manufacturer)) return@use header
+            val id = when {
+                !hasText(file, size, "PADHTAL Library".toByteArray(Charsets.US_ASCII)) -> "pilot-1000"
+                hasText(file, size, "Net Library".toByteArray(Charsets.US_ASCII)) -> "pilot-professional"
+                else -> "pilot-personal"
+            }
+            return@use Rom68kInfo(devices.firstOrNull { it.id == id }, true)
+        }
         val dana = devices.firstOrNull { it.id == "alphasmart-dana" }
         if (dana != null && version == 5 && company == dana.companyId && hal == dana.halId) {
             // A VZ small card with a second card at 32 KiB and padding after it; flag 0x0040 is the VZ.
@@ -334,6 +346,10 @@ object Firmware {
             if (reset < ROM68K_EZ_BASE || reset - ROM68K_EZ_BASE >= size) return@use header
             if (hasText(file, size, "ScanMgr".toByteArray(Charsets.US_ASCII)) ||
                 hasText(file, size, "RAM NetIF".toByteArray(Charsets.US_ASCII))) return@use header
+            if (version == 2 && flags == 0 && cardBytes == 0x128000L &&
+                hasText(file, size, "16C650A Serial Driver".toByteArray(Charsets.US_ASCII)) &&
+                hasText(file, size, "IrSerial Library".toByteArray(Charsets.US_ASCII)))
+                return@use Rom68kInfo(devices.firstOrNull { it.id == "pilot-2mb-upgrade" }, true)
             return@use Rom68kInfo(iii, true)
         }
         if (version !in 3..5 || flags and 0x0001 != 0 || flags and 0x0020 == 0) return@use header
@@ -369,7 +385,7 @@ object Firmware {
     // (its own HAL ID) takes only its own ROM and no other device takes it.
     private const val IIIC = "palm-iiic"
     private const val PALM_III = "palm-iii"
-    private fun isEz(device: Device) = device.cohort == "ez68k-rom"
+    private fun isEz(device: Device) = device.cohort == "ez68k-rom" && !device.id.startsWith("pilot-")
     // The VZ Palms (m125, m500, WorkPad c500) take a ROM with their company and HAL IDs, so the c500 takes
     // the m500's.
     private fun isVzPalm(device: Device) = device.cohort == "vz68k-rom" && !device.isDana()
@@ -515,7 +531,10 @@ object Firmware {
             device.id != PALM_III && info.device.id != PALM_III
         val vzRom = isVzPalm(device) && isVzPalm(info.device) &&
             device.companyId == info.device.companyId && device.halId == info.device.halId
-        if (info.device != device && !danaRom && !ezRom && !vzRom) return "This is a ${info.device.label} ROM. Choose ${info.device.label}."
+        val pilotRom = device.id == "pilot-5000" && info.device.id == "pilot-1000"
+        val gordonRom = device.id == "pilot-original-2mb-upgrade" && info.device.id == "pilot-2mb-upgrade"
+        if (info.device != device && !danaRom && !ezRom && !vzRom && !pilotRom && !gordonRom)
+            return "This is a ${info.device.label} ROM. Choose ${info.device.label}."
         if (nand != null) return "The ${device.label} has no NAND. Leave the NAND image empty."
         return null
     }

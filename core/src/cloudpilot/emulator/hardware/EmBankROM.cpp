@@ -15,6 +15,7 @@
 
 #include <memory>
 
+#include "Am29Lv160.h"
 #include "Byteswapping.h"  // ByteswapWords
 #include "EmCPU68K.h"      // gCPU68K
 #include "EmCommon.h"
@@ -24,6 +25,9 @@
 #include "EmSession.h"      // GetDevice, ScheduleDeferredError
 #include "Miscellaneous.h"  // StWordSwapper, NextPowerOf2
 #include "Platform.h"
+#include "savestate/Savestate.h"
+#include "savestate/SavestateLoader.h"
+#include "savestate/SavestateProbe.h"
 
 // Private function declarations
 
@@ -58,6 +62,9 @@ static uint32 gManagedROMSize;
 static uint32 gROMImage_Size;
 static uint32 gROMBank_Mask;
 static uint8* gROM_Memory;
+static std::unique_ptr<uint8[]> gFlashOriginal;
+static Am29Lv160 gFlash;
+static uint32 gResetTableOffset;
 
 /***********************************************************************
  *
@@ -102,7 +109,55 @@ bool EmBankROM::Initialize(size_t len, const uint8* buffer) {
  *
  ***********************************************************************/
 
-void EmBankROM::Reset(Bool /*hardwareReset*/) {}
+void EmBankROM::Reset(Bool /*hardwareReset*/) { gFlash.state = Am29Lv160::State::array; }
+
+template <typename T>
+void EmBankROM::Save(T& savestate) {
+    if (!gFlashOriginal) return;
+
+    auto* chunk = savestate.GetChunk(ChunkType::pilotFlash);
+    if (!chunk) return;
+    chunk->Put32(1);
+    chunk->Put8(static_cast<uint8>(gFlash.state));
+    chunk->Put16(gFlash.errorData);
+    chunk->PutBool(gFlash.dirty);
+    if (gFlash.dirty)
+        chunk->PutBuffer16(reinterpret_cast<uint16*>(gROM_Memory), Am29Lv160::kSize / 2);
+}
+
+template void EmBankROM::Save(Savestate<ChunkType>& savestate);
+template void EmBankROM::Save(SavestateProbe<ChunkType>& savestate);
+
+void EmBankROM::Load(SavestateLoader<ChunkType>& loader) {
+    if (!gFlashOriginal) return;
+
+    if (!loader.HasChunk(ChunkType::pilotFlash)) {
+        if (gFlash.dirty) std::memcpy(gROM_Memory, gFlashOriginal.get(), Am29Lv160::kSize);
+        gFlash = {};
+        return;
+    }
+
+    auto* chunk = loader.GetChunk(ChunkType::pilotFlash);
+    const uint32 version = chunk->Get32();
+    const uint8 mode = chunk->Get8();
+    const uint16 errorData = chunk->Get16();
+    const bool dirty = chunk->GetBool();
+    std::unique_ptr<uint16[]> image;
+    if (dirty) {
+        image = std::make_unique<uint16[]>(Am29Lv160::kSize / 2);
+        chunk->GetBuffer16(image.get(), Am29Lv160::kSize / 2);
+    }
+    if (version != 1 || mode > static_cast<uint8>(Am29Lv160::State::bypassError) || !chunk->IsAtEnd()) {
+        loader.NotifyError();
+        return;
+    }
+    if (dirty || gFlash.dirty)
+        std::memcpy(gROM_Memory, dirty ? static_cast<const void*>(image.get()) : gFlashOriginal.get(),
+                    Am29Lv160::kSize);
+    gFlash.state = static_cast<Am29Lv160::State>(mode);
+    gFlash.errorData = errorData;
+    gFlash.dirty = dirty;
+}
 
 /***********************************************************************
  *
@@ -118,7 +173,12 @@ void EmBankROM::Reset(Bool /*hardwareReset*/) {}
  *
  ***********************************************************************/
 
-void EmBankROM::Dispose(void) { Platform::DisposeMemory(gROM_Memory); }
+void EmBankROM::Dispose(void) {
+    gFlashOriginal.reset();
+    gFlash = {};
+    gResetTableOffset = 0;
+    Platform::DisposeMemory(gROM_Memory);
+}
 
 /***********************************************************************
  *
@@ -163,6 +223,7 @@ uint32 EmBankROM::GetLong(emuptr address) {
 
     address &= gROMBank_Mask;
 
+    if (gFlashOriginal) return (GetWord(address) << 16) | GetWord(address + 2);
     return EmMemDoGet32(gROM_Memory + address);
 }
 
@@ -180,6 +241,8 @@ uint32 EmBankROM::GetWord(emuptr address) {
 
     address &= gROMBank_Mask;
 
+    uint16 special;
+    if (gFlashOriginal && gFlash.ReadSpecial(address, special)) return special;
     return EmMemDoGet16(gROM_Memory + address);
 }
 
@@ -190,6 +253,9 @@ uint32 EmBankROM::GetWord(emuptr address) {
 uint32 EmBankROM::GetByte(emuptr address) {
     address &= gROMBank_Mask;
 
+    uint16 special;
+    if (gFlashOriginal && gFlash.ReadSpecial(address, special))
+        return address & 1 ? special & 0xff : special >> 8;
     return EmMemDoGet8(gROM_Memory + address);
 }
 
@@ -201,9 +267,15 @@ void EmBankROM::SetLong(emuptr address, uint32 value) {
 #if (CHECK_FOR_ADDRESS_ERROR)
     if ((address & 1) != 0) {
         AddressError(address, sizeof(uint32), false);
+        return;
     }
 #endif
 
+    if (gFlashOriginal) {
+        SetWord(address, value >> 16);
+        SetWord(address + 2, value & 0xffff);
+        return;
+    }
     EmAssert(ValidAddress(address, sizeof(uint32)));
 
     InvalidAccess(address, sizeof(uint32), false);
@@ -217,9 +289,14 @@ void EmBankROM::SetWord(emuptr address, uint32 value) {
 #if (CHECK_FOR_ADDRESS_ERROR)
     if ((address & 1) != 0) {
         AddressError(address, sizeof(uint16), false);
+        return;
     }
 #endif
 
+    if (gFlashOriginal) {
+        gFlash.Write(address & gROMBank_Mask, static_cast<uint16>(value), reinterpret_cast<uint16*>(gROM_Memory));
+        return;
+    }
     EmAssert(ValidAddress(address, sizeof(uint16)));
 
     InvalidAccess(address, sizeof(uint16), false);
@@ -343,7 +420,7 @@ bool EmBankROM::LoadROM(size_t len, const uint8* buffer) {
 
     // Make sure the file is big enough to have a Big ROM.
 
-    if (len < (size_t)bigROMOffset) return false;
+    if (len < static_cast<size_t>(bigROMOffset) + EmProxyCardHeaderType::GetSize()) return false;
 
     // We'll use bigROMOffset for later to get to some Big ROM data.
     // But we'll also need a value when we read the ROM image into
@@ -370,10 +447,13 @@ bool EmBankROM::LoadROM(size_t len, const uint8* buffer) {
 
     gROMImage_Size = len + bufferOffset;
     gROMBank_Size = ::NextPowerOf2(gROMImage_Size);
+    const bool flash = gSession->GetDevice().HasGordonCard();
+    if (flash && gROMBank_Size != Am29Lv160::kSize) return false;
 
     // Read in the ROM image.
 
-    auto romImage = make_unique<uint8[]>(gROMImage_Size);
+    auto romImage = make_unique<uint8[]>(flash ? gROMBank_Size : gROMImage_Size);
+    if (flash) std::memset(romImage.get() + gROMImage_Size, 0xff, gROMBank_Size - gROMImage_Size);
 
     memcpy(romImage.get() + bufferOffset, buffer, len);
 
@@ -390,6 +470,17 @@ bool EmBankROM::LoadROM(size_t len, const uint8* buffer) {
     if (bufferOffset) {
         memset(romImage.get(), 0xFF, bigROMOffset);
         memcpy(romImage.get(), romImage.get() + bigROMOffset, EmProxyCardHeaderType::GetSize());
+        if (flash) {
+            // The official big-ROM updater omits the card's factory tokens at 0x10c06000.
+            constexpr uint8 tokens[] = {
+                's', 'n', 'u', 'm', 0, 12, '1', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', 0,
+                'i', 'r', 'd', 'a', 0, 0,
+                0xff, 0xff, 0xff, 0xff,
+            };
+            constexpr size_t tokenOffset = 0x6000;
+            if (size_t(bigROMOffset) < tokenOffset + sizeof(tokens)) return false;
+            std::memcpy(romImage.get() + tokenOffset, tokens, sizeof(tokens));
+        }
     } else {
         // See if the small ROM checksum looks OK.
         // Note that checksumBytes is invalid for v1 card headers,
@@ -440,6 +531,12 @@ bool EmBankROM::LoadROM(size_t len, const uint8* buffer) {
 
     EmAssert(gROM_Memory == NULL);
 
+    if (flash) {
+        gFlashOriginal = std::make_unique<uint8[]>(gROMBank_Size);
+        std::memcpy(gFlashOriginal.get(), romImage.get(), gROMBank_Size);
+        // An updater image has no small-ROM loader. Reset follows the current big-card vector.
+        gResetTableOffset = bufferOffset;
+    }
     gROM_Memory = (uint8*)romImage.release();
     gROMBank_Mask = gROMBank_Size - 1;
 
@@ -457,6 +554,8 @@ bool EmBankROM::LoadROM(size_t len, const uint8* buffer) {
 }
 
 uint32 EmBankROM::GetRomSize() { return gManagedROMSize; }
+
+emuptr EmBankROM::GetResetTable() { return gROMMemoryStart + gResetTableOffset; }
 
 // ===========================================================================
 //		� Card

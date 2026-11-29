@@ -35,7 +35,7 @@ typedef vector<EmDevice> EmDeviceList;
 class EmDevice {
    public:
     EmDevice(void);
-    EmDevice(const char*);
+    EmDevice(const char*, size_t ramBytes = 0);
     EmDevice(const string&);
     EmDevice(const EmDevice&);
     ~EmDevice(void);
@@ -61,6 +61,7 @@ class EmDevice {
     Bool HasFlash(void) const;
 
     long HardwareID(void) const;
+    bool HasGordonCard() const;
     long HardwareSubID(void) const;
 
     string GetMenuString(void) const;
@@ -92,7 +93,7 @@ class EmDevice {
     static EmDeviceList GetDeviceList(void);
 
    private:
-    EmDevice(int);
+    EmDevice(int, size_t ramBytes = 0);
     const DeviceInfo* GetDeviceInfo(void) const;
     int GetDeviceID(const char*) const;
 
@@ -100,6 +101,7 @@ class EmDevice {
 
    private:
     int fDeviceID;
+    size_t ramBytes;
 
     MemoryRegionMap memoryRegionMap;
 };

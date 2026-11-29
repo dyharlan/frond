@@ -114,6 +114,15 @@ class SerialChoiceTest {
         assertEquals(choice, MachineSettings(serial = choice).forDevice(Device.TX, Device.E2).serial)
     }
 
+    @Test fun networkHotSyncOnPilotUpgradeCards() {
+        for (id in listOf("pilot-1000", "pilot-5000", "pilot-personal", "pilot-professional")) {
+            assertEquals(id, false, requireNotNull(Device.byId(id)).supportsNetworkHotSync())
+        }
+        for (id in listOf("pilot-2mb-upgrade", "pilot-original-2mb-upgrade")) {
+            assertEquals(id, true, requireNotNull(Device.byId(id)).supportsNetworkHotSync())
+        }
+    }
+
     @Test fun irHotSyncFollowsTheRomTheMachineLastRan() {
         val iii = requireNotNull(Device.byId("palm-iii"))
         assertEquals(true, InfraredChoice.offerIrSync(iii, MachineSettings()))

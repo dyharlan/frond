@@ -13,10 +13,16 @@
 #define UMISC ((volatile UInt16*)0xfffff908)
 #define RTS_CONT 0x0080
 #define RTS_OUT 0x0040
+/* The Palm OS 2 driver briefly selects GPIO on PM1 to deassert active-low RTS. */
+#define PMDIR ((volatile UInt8*)0xfffff448)
+#define PMDATA ((volatile UInt8*)0xfffff449)
+#define PMSEL ((volatile UInt8*)0xfffff44b)
+#define PMRTS 0x02
 
 static Int16 row = 2;
 static Char log[700];
 static UInt16 ref;
+static Boolean gpioRts;
 
 static void save(void) {
     LocalID id = DmFindDatabase(0, "FrondKeyboardLog");
@@ -49,7 +55,18 @@ static void show(const Char* text) {
 }
 
 static void rts(Boolean high) {
-    UInt16 misc = *UMISC & ~(RTS_CONT | RTS_OUT);
+    UInt16 misc;
+    if (gpioRts) {
+        if (high) {
+            *PMSEL &= ~PMRTS;
+        } else {
+            *PMDIR |= PMRTS;
+            *PMDATA |= PMRTS;
+            *PMSEL |= PMRTS;
+        }
+        return;
+    }
+    misc = *UMISC & ~(RTS_CONT | RTS_OUT);
     *UMISC = high ? misc | RTS_OUT : misc;
 }
 
@@ -105,10 +122,14 @@ static void readBytes(const Char* label, Int32 quiet, Int32 ticks) {
 
 static void run(void) {
     Err error;
+    UInt32 romVersion;
+    gpioRts = FtrGet(sysFtrCreator, sysFtrNumROMVersion, &romVersion) == errNone &&
+              (romVersion >> 24) == 2;
     if (SysLibFind("Serial Library", &ref)) { show("no serial library"); return; }
     error = SerOpen(ref, 0, 9600);
     if (error && error != serErrAlreadyOpen) { show("open failed"); return; }
     rts(false);
+    if (gpioRts) SerReceiveFlush(ref, 2);
     show("ready");
     if (!waitPulse(30 * SysTicksPerSecond())) { show("no pulse"); goto close; }
     show("pulse");

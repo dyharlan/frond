@@ -108,6 +108,7 @@ class EmRegs328 : public EmRegs, public EmHALHandler {
     uint32 tmr1StatusRead(emuptr address, int size);
     uint32 tmr2StatusRead(emuptr address, int size);
     uint32 tmrRegisterRead(emuptr address, int size);
+    uint32 watchdogRead(emuptr address, int size);
     uint32 uartRead(emuptr address, int size);
     uint32 rtcHourMinSecRead(emuptr address, int size);
 
@@ -118,10 +119,11 @@ class EmRegs328 : public EmRegs, public EmHALHandler {
     void intMaskLoWrite(emuptr address, int size, uint32 value);
     void intStatusHiWrite(emuptr address, int size, uint32 value);
     void portXDataWrite(emuptr address, int size, uint32 value);
+    void portMRtsWrite(emuptr address, int size, uint32 value);
     void portDIntReqEnWrite(emuptr address, int size, uint32 value);
     void tmr1StatusWrite(emuptr address, int size, uint32 value);
     void tmr2StatusWrite(emuptr address, int size, uint32 value);
-    void wdCounterWrite(emuptr address, int size, uint32 value);
+    void watchdogWrite(emuptr address, int size, uint32 value);
     void spiMasterControlWrite(emuptr address, int size, uint32 value);
     void uartWrite(emuptr address, int size, uint32 value);
     void lcdRegisterWrite(emuptr address, int size, uint32 value);
@@ -138,6 +140,7 @@ class EmRegs328 : public EmRegs, public EmHALHandler {
     uint32 Tmr2CyclesToNextInterrupt(uint64 systemCycles);
 
     void UpdateTimers();
+    void UpdateWatchdog();
     void HandleDayRollover();
     void DispatchPwmChange();
 
@@ -160,6 +163,10 @@ class EmRegs328 : public EmRegs, public EmHALHandler {
     double tmr2LastProcessedSystemCycles;
     uint64 nextTimerEventAfterCycle;
     uint64 systemCycles;
+    double watchdogLastCycle{0};
+    uint64 watchdogNextCycle{~uint64(0)};
+    bool watchdogEnabledOnBoard{false};
+    bool watchdogReset{false};
 
     int32 lastRtcAlarmCheck;
 
