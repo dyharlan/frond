@@ -469,7 +469,9 @@ def main():
             root.mkdir(parents=True)
             try:
                 check(Device(name), found[name], work, root)
-                print(f'frond-arm install: {name} ok, launcher lists the app at once as reopened by hand; '
+                listed = ('launcher back at its wheel after the install, as after Home (the wheel lists no apps)' if name in ZODIACS
+                          else 'launcher lists the app at once as reopened by hand')
+                print(f'frond-arm install: {name} ok, {listed}; '
                       'Memo Pad and the probe stay in front; PDB notifies only the app not in front; '
                       'install, export, list and launch with Memo Pad in front; '
                       'a pending launch and an event queued by the notified app win; a save right after the install keeps the relaunch', flush=True)
