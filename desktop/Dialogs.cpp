@@ -733,6 +733,10 @@ int fittingScaleQuarters(Device device, bool keyboard, frondSessions::JogControl
         const bool hidden = jog == frondSessions::JogControls::hidden, beside = keyboard && jog == frondSessions::JogControls::keyboard;
         width = hidden || beside ? 320 : 358;
         height = keyboard ? (beside ? 518 : hidden ? 544 : 571) : (hidden ? 368 : 374);
+    } else if (frondFirmware::isPsion(device)) {
+        // The core's Revo body: 551 across, the lid 246 high and the keyboard 188 more.
+        width = 551;
+        height = keyboard ? 246 + 188 : 246;
     } else if (frondSessions::jogBesideButtons(display)) {
         // Hidden takes the tab off; beside the buttons the LCD spans the width and the silkscreen
         // and strip shrink beside the tab, rounded as the core does: the silkscreen to whole rows,
@@ -866,7 +870,7 @@ void MachineSettings::setDevice(Device device) {
     windowScale->setVisible(!dana); scaleLabel->setVisible(!dana);
     const bool tg50 = device == frondFirmware::deviceFromId("sony-clie-tg50");
     const auto& frontend = frondFirmware::profile(device).frontend;
-    showKeyboard->setVisible(tg50);
+    showKeyboard->setVisible(tg50 || frondFirmware::isPsion(device));
     const bool revoPlus = device == frondFirmware::deviceFromId("psion-revo-plus");
     psionModelLabel->setVisible(revoPlus);
     psionModel->setVisible(revoPlus);

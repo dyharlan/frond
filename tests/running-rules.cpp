@@ -225,6 +225,12 @@ class RunningRulesTest : public QObject {
         State s; s.ready = true; s.beamOff = true;
         QVERIFY(!t.guestServices && t.hardReset && hardResetEnabled(true, t) && row(t, s, Id::HardReset).enabled);
     }
+    // Show keyboard is the TG50's and the Psions'.
+    void keyboardChoice() {
+        QVERIFY(traitsFor(Device(deviceTypePsionRevo)).keyboardChoice && traitsFor(named("psion-revo-plus")).keyboardChoice);
+        QVERIFY(traitsFor(named("sony-clie-tg50")).keyboardChoice);
+        QVERIFY(!traitsFor(named("palm-tx")).keyboardChoice && !traitsFor(named("palm-e2")).keyboardChoice);
+    }
     // The de-NVFS E2's core drops the Power key, so its bar has no Power button; the other E2 firmware keeps it.
     void denvfsHasNoPower() {
         const auto e2 = named("palm-e2");

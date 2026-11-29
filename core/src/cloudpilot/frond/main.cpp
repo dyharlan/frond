@@ -2638,7 +2638,7 @@ class Runner {
             "launch-app",  "delete-db", "db-list", "serial-mode", "irda-mode", "display",   "hold",           "keyboard-attach",
             "keyboard-key", "network-mode", "sound-mode", "speed", "microphone-mode", "usb-mode",
             "bluetooth-mode", "gdb-start", "usb-port", "printer", "irprinter", "battery", "sync-profile", "sync-start",
-            "modem-sync"};
+            "modem-sync", "rumble"};
         const bool card = command.rfind("sd-", 0) == 0 || command.rfind("ms-", 0) == 0;
         if(command=="dana-down" || command=="dana-up" || command=="dana-text") {
             const auto result=DanaInputCommand(command,argument);
@@ -2651,6 +2651,11 @@ class Runner {
             if (window) controllers.SetFocused(appActive || SDL_GetKeyboardFocus() == window,
                                                [this](KeyId key, bool down) { Key(key, down); });
             return {true, "app-active", argument};
+        }
+        if (command == "rumble") {
+            if (argument != "on" && argument != "off") return {false, "argument", "Use on or off."};
+            rumbleOff.store(argument == "off");
+            return {true, "rumble", argument};
         }
         if (command == "controller-map") {
             // KEY:BUTTON,... or none; entries the device can't use are dropped.
@@ -3397,7 +3402,7 @@ class Runner {
         }
         int shake = 0;
 #ifndef __ANDROID__
-        if (present && attention.Shown().vibrate && !options.disableRumble && windowFocused &&
+        if (present && attention.Shown().vibrate && !rumbleOff.load() && windowFocused &&
             !(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED))
             shake = (SDL_GetTicks() / 16) % 2 ? 2 : -2;
 #endif
@@ -3963,6 +3968,7 @@ class Runner {
     }
 
     const Options& options;
+    std::atomic<bool> rumbleOff{options.disableRumble};  // the rumble setting, live from the desktop
     const DeviceProfile5* profile;
     SessionMetadata metadata;
     FILE* pa1Trace;

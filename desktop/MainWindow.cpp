@@ -847,8 +847,8 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
     connect(psionModelBox, qOverload<int>(&QComboBox::activated), this, [this, savedSetting] {
         savedSetting([this](auto& prefs) { prefs.mako = psionModelBox->currentData() == "mako"; });
     });
-    connect(rumbleToggle, &QCheckBox::clicked, this, [this, savedSetting](bool on) {
-        savedSetting([on](auto& prefs) { prefs.rumble = on; });
+    connect(rumbleToggle, &QCheckBox::clicked, this, [this](bool on) {
+        liveDisplay("rumble");
         palmHolder->setRumble(on && rumbleCue);
     });
     connect(fastAudioToggle, &QCheckBox::clicked, this, [this, savedSetting](bool on) {
@@ -1242,7 +1242,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
             sendPartnershipAnswer();
         });
         // The answer is the map the core now uses, already saved; nothing to show.
-        if (command == "controller-map") {
+        if (command == "controller-map" || command == "rumble") {
             if (!ok) log->appendPlainText(command + ": " + message);
             if (stopping) save();
             return;
@@ -1442,7 +1442,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
         if (internalJob.active && !stopping && (command == "install" || command == "export-db" || command == "delete-db" ||
                                                 command == "psion-put" || command == "psion-get" || command == "psion-mkdir" ||
                                                 command == "psion-delete" || command == "psion-rename")) {
-            internalReply(ok, message);
+            internalReply(ok, message, code == "cancelled");
             return;
         }
         // Windows CE: install takes the SD card out and puts it back, so once the last file is done the core is
@@ -2010,7 +2010,7 @@ void MainWindow::refresh() {
     shown(frondFirmware::lcdContrast(currentDevice()), {contrastLabel, contrast});
     shown(!m68k, {mipsToggle});
     shown(embedded, {sizeLabel, sizeSlider});
-    shown(currentDevice() == frondFirmware::deviceFromId("sony-clie-tg50"), {keyboardShow});
+    shown(runningRules::traitsFor(currentDevice()).keyboardChoice, {keyboardShow});
     shown(currentDevice() == frondFirmware::deviceFromId("psion-revo-plus"), {psionModelLabel, psionModelBox});
     shown(caps.vibrate, {rumbleToggle});
     rumbleToggle->setText(frondFirmware::profile(currentDevice()).board == DeviceBoard5::imx1Zodiac ? tr("Rumble") : tr("Vibrate"));
@@ -2503,6 +2503,7 @@ void MainWindow::liveDisplay(const QString& what) {
         return;
     }
     else if (what == "keyboard") { prefs.showKeyboard = keyboardShow->isChecked(); argument = "keyboard=" + onOff(prefs.showKeyboard); }
+    else if (what == "rumble") { prefs.rumble = rumbleToggle->isChecked(); command = "rumble"; argument = onOff(prefs.rumble); }
     else if (what == "jog") {
         prefs.jogControls = frondSessions::JogControls(jogBox->currentData().toInt());
         argument = "jog=" + frondSessions::jogControlsName(prefs.jogControls);
@@ -3437,7 +3438,7 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
         const QSignalBlocker blocked(contrast);
         contrast->setValue(runningPreferences.contrast);
     }
-    if (startDevice == frondFirmware::deviceFromId("sony-clie-tg50") && !runningPreferences.showKeyboard)
+    if (runningRules::traitsFor(startDevice).keyboardChoice && !runningPreferences.showKeyboard)
         arguments << "--hide-keyboard";
     if (startDevice == frondFirmware::deviceFromId("psion-revo-plus"))
         arguments << "--psion-model" << (runningPreferences.mako ? "mako" : "revo-plus");
@@ -4362,7 +4363,8 @@ void MainWindow::internalNext() {
     }
     internalDone();
 }
-void MainWindow::internalReply(bool ok, const QString& message) {
+void MainWindow::internalReply(bool ok, const QString& message, bool cancelled) {
+    if (cancelled) internalJob.queue.clear();
     if (ok) internalJob.done++;
     else {
         internalJob.failed << internalJob.current + ": " + message;
@@ -4627,6 +4629,19 @@ bool MainWindow::send(const QString& command, const QString& argument) {
         cardProgress->setAutoClose(false); cardProgress->setAutoReset(false);
         cardProgress->setMinimumDuration(500);
         cardProgress->setValue(0);
+        connect(cardProgress, &QProgressDialog::canceled, this, [this] { client.cancelFiles(); });
+    } else if (QStringList{"psion-sync", "psion-backup", "psion-restore", "psion-put", "psion-get"}.contains(command)) {
+        // The core stops these between slices; no percent is reported, so the bar just runs.
+        delete cardProgress;
+        cardProgress = new QProgressDialog(command == "psion-sync" ? tr("Syncing…") :
+                                           command == "psion-backup" ? tr("Backing up C:…") :
+                                           command == "psion-restore" ? tr("Restoring C:…") : tr("Copying files…"),
+                                           tr("Cancel"), 0, 0, this);
+        cardProgress->setObjectName("cardProgress");
+        cardProgress->setWindowTitle(tr("Psion"));
+        cardProgress->setWindowModality(Qt::WindowModal);
+        cardProgress->setAutoClose(false); cardProgress->setAutoReset(false);
+        cardProgress->setMinimumDuration(500);
         connect(cardProgress, &QProgressDialog::canceled, this, [this] { client.cancelFiles(); });
     }
     return true;

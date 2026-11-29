@@ -224,7 +224,7 @@ class MainWindow : public QMainWindow {
     // Backs C: up to, or restores it from, a folder the user picks.
     void psionBackup(bool restore);
     void internalNext();
-    void internalReply(bool ok, const QString& message);
+    void internalReply(bool ok, const QString& message, bool cancelled = false);
     void internalDone();
     void exportDatabase(const QString& name);
     void otherDatabase();

@@ -323,6 +323,7 @@ Error codes seen across commands: `argument`, `unsupported` (the device lacks it
 | `window-show` | | `window`: `shown`. Maps a window that started with `--window-hidden` and could not be embedded. `unsupported` without a window. |
 | `app-active` | `on` or `off` | `app-active`: tells the core whether the desktop app has the focus, for the game controller and held inputs (`off` releases them unless the Palm window has the keyboard focus). |
 | `controller-map` | `KEY:BUTTON,...` or `none` | `controller-map`: applies the map as `--controller-map` does and returns it as the core keeps it. `unsupported` on devices that take no game controller. |
+| `rumble` | `on` or `off` | `rumble`: turns the host rumble on or off while the machine runs, as `--no-rumble` does at start (game controllers and the window's cue on the Zodiac, the window shake on `frond-68k`). `unsupported` without a window. The game controller calls stay on the SDL thread; the command only sets the flag the loop reads. |
 | `power-state` | | `power`: `asleep` or `awake`, then `wakes=N`, the wakes from sleep since the core started. Not on `frond-68k`. |
 | `guest-ready` | | `guest-ready`; `not-ready` until Palm OS is at an application-call boundary |
 | `speed-state` | | `speed`: `N MHz, limit N MHz, N%, N underruns` (the Zodiac's figures are MIPS) |
@@ -375,7 +376,7 @@ State commands take no argument. Mode commands change the setting and reply with
 | `microphone-mode` | `on`, `off` or `on-return:N` (arm when the Palm app returns to the foreground, N from `microphone-epoch`) | `microphone` |
 | `camera-state` | | `camera`: `pattern`, `picture`, `webcam` or `frames`; `pattern` and why after a failure |
 | `camera-mode` | `pattern`, `picture:PATH` (PNG, JPEG, BMP), `webcam:DEVICE` (V4L2 in YUYV, Linux desktop) or `frames` | `camera`; for `frames` the path of the frames file |
-| `display` | words `fit=`(`none` `fit` `whole` `fill`), `smooth=`(`on` `off`), `keyboard=`(`on` `off`), `jog=`(`hidden` `screen` `keyboard`), `jog-landscape=`(`hidden` `beside` `under` `over`) | `display`: `queued`, applied once the app is in the foreground |
+| `display` | words `fit=`(`none` `fit` `whole` `fill`), `smooth=`(`on` `off`), `keyboard=`(`on` `off`, the TG50 and the Revos), `jog=`(`hidden` `screen` `keyboard`), `jog-landscape=`(`hidden` `beside` `under` `over`) | `display`: `queued`, applied once the app is in the foreground |
 | `serial-state`, `usb-state` | | `serial`, `usb`: `off`, `pty PATH waiting\|connected`, `tcp PORT waiting\|connected`, `unix PATH waiting\|connected`, or `off` with an error; frond-68k's modem gives `modem idle\|dialling\|online 33600` |
 | `serial-mode`, `usb-mode`, `irda-mode` | `off`, `pty`, `tcp:PORT` or `unix:PATH`. frond-68k also offers `ppp` for `serial-mode`, `modem` on devices with a snap-on modem and `keyboard` (the Palm Portable Keyboard) on devices with `serial_keyboard`. `irda-mode` offers `phone` with the `irPhone` capability and Palm OS 3.3 or later, `printer`, and `sync` (IR HotSync) on Palm OS 3.3 or later. | the state |
 | `irda-state` | | `infrared`; the phone gives `phone idle\|linked\|dialling\|online 33600` |

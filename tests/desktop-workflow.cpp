@@ -3907,6 +3907,7 @@ def emitsync():
         s.sendall(b'0\tevent\tsync\t'+text.hex().encode()+b'\n')
 threading.Thread(target=emitsync,daemon=True).start()
 mic=b'off'
+hung=None
 for line in s.makefile('rb'):
     i,cmd,arg=line.rstrip(b'\n').split(b'\t')
     text=bytes.fromhex(arg.decode())
@@ -3914,6 +3915,10 @@ for line in s.makefile('rb'):
     if cmd not in (b'keyboard-state',b'network-state',b'device-state',b'sd-state',b'microphone-state',b'gamepad-state',b'battery-state',b'app-active'):
         log.write(cmd.decode()+' '+text.decode()+'\n'); log.flush()
     if cmd==b'microphone-mode': mic=text
+    # A "hang" file makes a Psion job run until it is cancelled.
+    if cmd==b'psion-sync' and os.path.exists(here+'/hang'): hung=i; continue
+    if cmd==b'cancel-files' and hung:
+        s.sendall(hung+b'\terror\tcancelled\t'+b'Cancelled.'.hex().encode()+b'\n'); hung=None; continue
     if cmd==b'camera-mode':
         if text.endswith(b'bad'): s.sendall(i+b'\terror\tcamera\t'+b'The picture could not be read.'.hex().encode()+b'\n'); continue
         cam=text.split(b':')[0]
@@ -3945,6 +3950,66 @@ for line in s.makefile('rb'):
 )PY").replace("DEVICE", device));
         core.close();
         QVERIFY(core.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+    // Sync on a Revo shows a progress dialog whose Cancel sends cancel-files; Rumble is sent to the core at once.
+    void psionCancelAndLiveRumble() {
+        QSettings().clear(); QSettings().setValue("resume", false);
+        QDir(managedFolder()).removeRecursively();
+        putSession("Revo", 6, "psion-revo", 0);
+        QTemporaryDir files;
+        const auto sent = files.path() + "/sent";
+        menuCore(files.path(), "psion-revo");
+        if (QTest::currentTestFailed()) return;
+        { QFile hang(files.path() + "/hang"); QVERIFY(hang.open(QIODevice::WriteOnly)); }
+        auto commands = [&] {
+            QFile f(sent); if (!f.open(QIODevice::ReadOnly)) return QStringList();
+            return QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+        };
+        frondSync::SyncLibrary library;
+        QString error;
+        QVERIFY2(frondDesktopSync::openLibrary(library, error), qPrintable(error));
+        frondSync::ProfileInfo profile;
+        std::string problem;
+        QVERIFY(library.CreateProfile("Revo profile", profile, problem));
+        MainWindow window(files.path() + "/core"); window.show(); window.openSession(managedSession("Revo"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("save")->isEnabled(), 10000);
+        auto* sync = window.findChild<RunningBar*>("runningBar")->findChild<QAction*>("barSync");
+        QVERIFY(sync);
+        QTRY_VERIFY_WITH_TIMEOUT(sync->isVisible() && sync->isEnabled(), 10000);
+        QFile ids(frondSessions::syncIdPath(managedSession("Revo")));
+        QTRY_VERIFY_WITH_TIMEOUT(ids.exists(), 5000);
+        QVERIFY(ids.open(QIODevice::ReadOnly));
+        const auto machine = ids.readAll().trimmed().toStdString();
+        ids.close();
+        QVERIFY(library.Assign(frondSync::MachineDeviceKey(machine), profile.id, problem, "psion"));
+        sync->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(commands().contains("psion-sync "), 5000);
+        QProgressDialog* progress = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((progress = window.findChild<QProgressDialog*>("cardProgress")) && progress->isVisible(), 5000);
+        progress->findChild<QPushButton*>()->click();
+        QTRY_VERIFY_WITH_TIMEOUT(commands().filter("cancel-files ").size() == 1, 5000);
+        window.close();
+    }
+    // The core takes Rumble from the panel while it runs.
+    void rumbleIsLive() {
+        QSettings().clear(); QSettings().setValue("resume", false);
+        QDir(managedFolder()).removeRecursively();
+        putSession("Zod", 6, "tapwave-zodiac-2", 0);
+        QTemporaryDir files;
+        const auto sent = files.path() + "/sent";
+        menuCore(files.path(), "tapwave-zodiac-2");
+        if (QTest::currentTestFailed()) return;
+        auto commands = [&] {
+            QFile f(sent); if (!f.open(QIODevice::ReadOnly)) return QStringList();
+            return QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+        };
+        MainWindow window(files.path() + "/core"); window.show(); window.openSession(managedSession("Zod"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>("save")->isEnabled(), 10000);
+        auto* rumble = window.findChild<QCheckBox*>("runningRumble");
+        QVERIFY(rumble->isChecked());
+        rumble->click();
+        QTRY_VERIFY_WITH_TIMEOUT(commands().contains("rumble off"), 5000);
+        window.close();
     }
     // Keys pressed over the Palm come back as shortcut events and do what the bar does.
     void shortcuts() {
@@ -7796,11 +7861,11 @@ for line in s.makefile('rb'):
     }
     // Serial lists Direct PPP on a 68k Palm only; the Display panel's Model, Rumble and Low-latency audio rows follow the device.
     void parityRows() {
-        struct Row { const char* id; const char* name; bool ppp, model, rumble, fastAudio; };
-        for (const auto& row : {Row{"palm-iiix", "Palm IIIx", true, false, false, false},
-                                Row{"palm-tx", "Palm TX", false, false, false, true},
-                                Row{"psion-revo-plus", "Psion Revo Plus", false, true, false, false},
-                                Row{"tapwave-zodiac-2", "Zodiac 2", false, false, true, true}}) {
+        struct Row { const char* id; const char* name; bool ppp, model, rumble, fastAudio, keyboard; };
+        for (const auto& row : {Row{"palm-iiix", "Palm IIIx", true, false, false, false, false},
+                                Row{"palm-tx", "Palm TX", false, false, false, true, false},
+                                Row{"psion-revo-plus", "Psion Revo Plus", false, true, false, false, true},
+                                Row{"tapwave-zodiac-2", "Zodiac 2", false, false, true, true, false}}) {
             cardsReset();
             QSettings().clear(); QSettings().setValue("resume", false);
             QTemporaryDir files;
@@ -7818,6 +7883,7 @@ for line in s.makefile('rb'):
             QCOMPARE(shown("runningPsionModel"), row.model);
             QCOMPARE(shown("runningRumble"), row.rumble);
             QCOMPARE(shown("runningFastAudio"), row.fastAudio);
+            QCOMPARE(shown("runningShowKeyboard"), row.keyboard);
             // The Zodiac has no low-latency path: the row is there, greyed.
             if (row.fastAudio) QCOMPARE(window.findChild<QWidget*>("runningFastAudio")->isEnabled(), std::string(row.id) == "palm-tx");
             window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 10000);

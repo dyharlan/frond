@@ -33,6 +33,8 @@ struct Traits {
     bool controls{false};
     // Has a voice or record key (keyIdVoice).
     bool voiceKey{false};
+    // Show keyboard setting: the TG50's and the Revo's.
+    bool keyboardChoice{false};
 };
 
 // powerSupported is false for firmware whose core ignores the Power button (the de-NVFS E2).
@@ -60,6 +62,7 @@ inline Traits traitsFor(frondFirmware::Device device, bool powerSupported = true
     t.gamepad = profile.frontend.clieGamepad;
     t.controls = !controllerPalmKeys(profile).empty();
     t.voiceKey = frondFirmware::hasVoiceKey(device);
+    t.keyboardChoice = device == frondFirmware::deviceFromId("sony-clie-tg50") || frondFirmware::isPsion(device);
     return t;
 }
 
