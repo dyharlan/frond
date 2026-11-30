@@ -51,6 +51,8 @@ struct S3c2442Options {
     bool wifiBusEmpty = true;
 };
 
+class StateContainerWriter;
+
 enum class S3c2442Stop : uint8_t {
     running,
     budget,         // the instruction budget ran out
@@ -170,6 +172,9 @@ class S3c2442Machine {
     bool saveState(std::vector<uint8_t>& out, std::string& why);
     bool loadState(const uint8_t* data, size_t size, std::string& why);
     static constexpr uint32_t stateVersion = 1;
+    // The owner's own sections, written last by saveState when set. The owner reads them back from the same
+    // container itself (machine_state_archive.h); loadState skips sections it doesn't know.
+    std::function<void(StateContainerWriter&)> saveOwnerSections;
 
     // Host input between runs: a board pin's level (keys, card detect, AC), and the stylus on the touch
     // panel in raw ADC units. Either can raise an interrupt for the next run.

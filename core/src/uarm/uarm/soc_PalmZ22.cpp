@@ -10,6 +10,7 @@
 #include "device_configuration.h"
 #include "device_profile5.h"
 #include "HostUartPort.h"
+#include "machine_state_archive.h"
 #include "native_boundary.h"
 
 namespace {
@@ -98,6 +99,7 @@ SocPalmZ22* SocPalmZ22::Create(uint8_t* flash, size_t size, std::string& error) 
     soc->machine = S3c2442Machine::create(options, error);
     if (!soc->machine) return nullptr;
     soc->cpu = soc->machine->cpu();
+    soc->machine->saveOwnerSections = [s = soc.get()](StateContainerWriter& file) { s->SaveKeyboard(file); };
     soc->syscallDispatch = initSyscallDispatch(soc.get());
 
     if (!memoryBufferAllocate(&soc->nandPageBuffer, MEMORY_BUFFER_GRANULARITY)) {
@@ -144,7 +146,6 @@ SocPalmZ22::~SocPalmZ22() {
 }
 
 void SocPalmZ22::ReleaseInput() {
-    irKeyboard.Reset();
     keys.clear();
     jams.clear();
     for (unsigned bit = 0; bit < 8; ++bit) machine->setPin(S3cGpio::f, bit, true);
@@ -162,6 +163,7 @@ void SocPalmZ22::ResetMachine(bool holdPower) {
     EndGuestCall();
     paceSites = {};
     ReleaseInput();
+    irKeyboard.Reset();
     // Hold Power through the Palm Powered screen. Palm OS asks before erasing.
     if (holdPower) JamKey(keyIdPower, 3000);
     machine->reset();
@@ -179,15 +181,56 @@ bool SocPalmZ22::Save() {
     return false;
 }
 
+namespace {
+    // The infrared keyboard's section in the machine's state container: attached, its queue and held keys.
+    constexpr uint32_t secIrKeyboard = stateFourcc("IRKB"), irKeyboardStateVersion = 1;
+}
+
+void SocPalmZ22::SaveKeyboard(StateContainerWriter& file) {
+    if (irKeyboard.Idle()) return;
+    auto a = file.begin(secIrKeyboard, irKeyboardStateVersion);
+    irKeyboard.State(a);
+    file.end();
+}
+
+// A state without the section (an older session, or no keyboard in use) loads detached with nothing queued.
+bool SocPalmZ22::LoadKeyboard(const uint8_t* data, size_t size, IrKeyboard& keyboard, std::string& why) {
+    keyboard = IrKeyboard{};
+    StateContainerReader file;
+    if (file.open(data, size) != StateContainerError::ok) {
+        why = "not a saved S3C2442 machine, or a damaged one";
+        return false;
+    }
+    const auto* section = file.find(secIrKeyboard);
+    if (!section) return true;
+    if (section->version != irKeyboardStateVersion) {
+        why = "the saved infrared keyboard is from another version";
+        return false;
+    }
+    auto a = file.reader(*section);
+    keyboard.State(a);
+    if (!a.complete() || !keyboard.Valid()) {
+        why = "the saved infrared keyboard doesn't fit";
+        return false;
+    }
+    return true;
+}
+
 bool SocPalmZ22::Load(size_t size, void* data) {
     if (!size) {
         machine->powerOnReset();
+        irKeyboard = IrKeyboard{};
     } else {
         std::string why;
-        if (!data || !machine->loadState(static_cast<const uint8_t*>(data), size, why)) {
+        auto keyboard = std::make_unique<IrKeyboard>();
+        if (!data || !LoadKeyboard(static_cast<const uint8_t*>(data), size, *keyboard, why) ||
+            !machine->loadState(static_cast<const uint8_t*>(data), size, why)) {
             std::cerr << "Palm Z22: saved state refused: " << why << '\n';
             return false;
         }
+        irKeyboard = *keyboard;
+        // The keyboard's bytes go out through the port's service, made on first use.
+        if (!irKeyboard.Idle()) InfraredHostPort();
     }
     EndGuestCall();
     paceSites = {};

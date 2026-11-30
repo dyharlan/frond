@@ -1823,6 +1823,7 @@ bool S3c2442Machine::saveState(std::vector<uint8_t>& out, std::string& why) {
         machineCounts(a, counts, std::size(counts), flags, std::size(flags), lastWake);
         file.end();
     }
+    if (saveOwnerSections) saveOwnerSections(file);
     file.finish();
     return true;
 }
