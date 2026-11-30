@@ -628,6 +628,9 @@ struct Env final : public A32::UserCallbacks {
     // Their blocks can't run before then: every TTB write flushes (mmuSetTTP). Dropping a page drops the
     // blocks at its VA under every tag, which is never wrong, only more than needed. Unwatched (ROM, flash)
     // pages under a tag that isn't running stay until an I-cache invalidation; the SL-C3000 runs no user code there.
+    // A page found unmapped is suspended behind its tag's page guard instead of dropped (Linux unmaps code
+    // pages at exits and execs and faults them back in at the same physical page): its blocks stay, and the
+    // guard checks it again before any of them runs. Tag 0's runs aren't guarded, so tags start at 1.
     bool ttbTags = false;
     uint32_t codeKey = 0;
     struct TtbTagSlot {
@@ -765,10 +768,18 @@ struct Env final : public A32::UserCallbacks {
     std::unordered_map<uint8_t *, std::vector<uint32_t>> byHost;
     std::vector<uint32_t> unwatched;
     uint32_t mapGen = 0, profileTtb = ~0u;
-    // Suspended FCSE code stays guarded under its PID tag until an entry or compile tries to use it.
-    static constexpr uint32_t guardEnd = 0x02000000;
-    static constexpr uint32_t guardPages = guardEnd >> 12;
+    // Suspended FCSE code stays guarded under its PID tag until an entry or compile tries to use it. With TTB
+    // tags the guard covers Linux's user code and libraries below 0x60000000 instead (ttbGuardEnd), allocated
+    // zeroed and untouched until a page is suspended.
+    static constexpr uint32_t pidGuardEnd = 0x02000000, ttbGuardEnd = 0x60000000;
+    uint32_t guardEnd = pidGuardEnd;
+    uint32_t guardPages = guardEnd >> 12;
     std::vector<uint8_t> guard;
+    struct FreeGuard {
+        void operator()(uint8_t *p) const { free(p); }
+    };
+    std::unique_ptr<uint8_t[], FreeGuard> ttbGuard;
+    uint8_t *guardBase = nullptr;  // guard's or ttbGuard's bytes, null without a guard
     uint32_t guardExitPage = ~0u;
     std::vector<uint32_t> scratchMoved, scratchFilled, scratchFillMoved;
     // ARM920T Fast blocks: a copy of each 64-byte line of page table words the code pages' walk memos read,
@@ -968,7 +979,7 @@ struct Env final : public A32::UserCallbacks {
     std::unordered_map<uint32_t, CodePage>::iterator NoteSuspended(std::unordered_map<uint32_t, CodePage>::iterator it,
                                                                    uint32_t page) {
         uint32_t access;
-        const uint32_t pa = CodePa(page, it->second, access);
+        const uint32_t pa = CodePa(PageOf(page), it->second, access);
         if (pa == ~0u || (pa == it->second.pa && access == it->second.access)) return it;
         Forget(page, false);
         it = NotePage(page);
@@ -985,7 +996,7 @@ struct Env final : public A32::UserCallbacks {
     void Forget(uint32_t page, bool clearGuard = true) {
         const auto it = code.find(page);
         if (it == code.end()) return;
-        if (clearGuard && it->second.suspended) GuardByte(pidTags[page >> 13], page) = 0;
+        if (clearGuard && it->second.suspended) PageGuard(page) = 0;
         const auto n = accessPages.find(it->second.access);
         if (!--n->second) accessPages.erase(n);
         if (fillWatch) fillWatch[PageOf(page)] &= ~watchBit;
@@ -1123,7 +1134,16 @@ struct Env final : public A32::UserCallbacks {
     void CheckPage(uint32_t page, CodePage &c, std::vector<uint32_t> &moved) {
         stats.mapPagesChecked++;
         uint32_t access;
-        if (CodePa(PageOf(page), c, access) == c.pa && access == c.access) return;
+        const uint32_t pa = CodePa(PageOf(page), c, access);
+        const bool same = pa == c.pa && access == c.access;
+        if (ttbTags) {
+            // Unmapped: suspended (or left so). Back as it was: its blocks run again. Elsewhere: dropped.
+            if (c.suspended && same) Resume(page, c);
+            else if (pa == ~0u && (c.suspended || TtbSuspend(page, c))) return;
+            else if (!same) moved.push_back(page);
+            return;
+        }
+        if (same) return;
         if (c.suspended) {
             c.noted = false;
             if (jit->HasCodeIn(page << 12, 4096)) {
@@ -1326,21 +1346,40 @@ struct Env final : public A32::UserCallbacks {
 
     uint8_t &GuardByte(uint8_t pidTag, uint32_t page) {
         const uint32_t index = jitPrvTagFpscr(pidTag) >> 16;
-        return guard[index * guardPages + (page & (guardPages - 1))];
+        return guardBase[index * guardPages + page % guardPages];
+    }
+
+    // A code page's guard byte: under its PID's tag (FCSE) or its TTB tag.
+    uint8_t &PageGuard(uint32_t page) {
+        return ttbTags ? GuardByte(uint8_t(page >> 20), PageOf(page)) : GuardByte(pidTags[page >> 13], page);
     }
 
     bool Guarded(uint32_t pc) {
-        return !guard.empty() && tag && pc < guardEnd && GuardByte(tag, pc >> 12);
+        return guardBase && tag && pc < guardEnd && GuardByte(tag, pc >> 12);
     }
 
     void Suspend(uint32_t page, CodePage &c) {
         c.suspended = true;
-        GuardByte(pidTags[page >> 13], page) = 1;
+        PageGuard(page) = 1;
+    }
+
+    // TTB tags: suspends an unmapped page if its tag is guarded and the guard reaches it.
+    bool TtbSuspend(uint32_t page, CodePage &c) {
+        if (!guardBase || !(page >> 20) || PageOf(page) >= guardPages) return false;
+        stats.suspends++;
+        Suspend(page, c);
+        return true;
+    }
+
+    void Resume(uint32_t page, CodePage &c) {
+        c.suspended = false;
+        PageGuard(page) = 0;
+        stats.resumes++;
     }
 
     // Called after the JIT returns. An absent mapping stays guarded so the guest can fault it in.
     bool RevalidateGuard(uint32_t vaPage) {
-        const uint32_t page = CodePageOf(vaPage << 12);
+        const uint32_t page = CodePageOf(vaPage << 12) | codeKey;
         const auto it = code.find(page);
         if (it == code.end() || !it->second.suspended) {
             GuardByte(tag, vaPage) = 0;
@@ -1348,7 +1387,7 @@ struct Env final : public A32::UserCallbacks {
         }
         CodePage &c = it->second;
         uint32_t access;
-        const uint32_t pa = CodePa(page, c, access);
+        const uint32_t pa = CodePa(PageOf(page), c, access);
         if (!c.stale && pa == ~0u) {
             stats.guardAbsent++;
             return false;
@@ -1379,12 +1418,14 @@ struct Env final : public A32::UserCallbacks {
             s->lastRun = ttbRuns;
             return lastTtbTag;
         }
+        // Tag 0's runs aren't guarded, so with a guard only tags 1 up are used.
+        const unsigned first = guardBase ? 1 : 0;
         unsigned pick = kPidTags;
-        for (unsigned t = 0; t < kPidTags && pick == kPidTags; t++)
+        for (unsigned t = first; t < kPidTags && pick == kPidTags; t++)
             if (ttbSlots[t].used && ttbSlots[t].ttb == ttb && ttbSlots[t].cpar == cpar) pick = t;
         if (pick == kPidTags) {
-            pick = 0;
-            for (unsigned t = 1; t < kPidTags; t++) {
+            pick = first;
+            for (unsigned t = first + 1; t < kPidTags; t++) {
                 const TtbTagSlot &o = ttbSlots[t], &p = ttbSlots[pick];
                 if (p.used && (!o.used || o.lastRun < p.lastRun)) pick = t;
             }
@@ -1436,6 +1477,9 @@ struct Env final : public A32::UserCallbacks {
 #endif
         if (fillWatch)
             for (const auto &[page, c] : code) fillWatch[PageOf(page)] &= ~watchBit;
+        if (ttbGuard)
+            for (const auto &[page, c] : code)
+                if (c.suspended) PageGuard(page) = 0;
         code.clear();
         // A clear or a session load starts the tags afresh, as a boot does.
         ResetTtbTags();
@@ -2801,6 +2845,7 @@ struct FrondJit {
     uint32_t maxUnchecked = 0, hot = 1;
     unsigned queuedBranches = 1;
     bool singleStep = false;  // ARM920T probe diagnostic: one instruction per check, blocks end at each line
+    bool ttbTags = false;  // jitSetTtbTags, for the user level
     A32::Jit::CompileThread mode{};
     unsigned ahead = 0;
     FrondJitAbort abort{};  // the last run's, for FROND_JIT_ABORT
@@ -2863,13 +2908,23 @@ void jitSetSync(bool sync) { jitPrvSync = sync; }
 
 // The user level only: kernel code is mapped the same in every TTB. The single-step JIT and the ARM920T
 // (FCSE PID tags) are left as they are.
+static Level *jitPrvMakeLevel(FrondJit *j, bool privileged);
+
 void jitSetTtbTags(FrondJit *j, bool on) {
     const char *v = getenv("FROND_JIT_TTB_TAGS");
     if (v && *v) on = strcmp(v, "0") != 0;
+    j->ttbTags = on;
     Level *l = j->level[0].get();
     if (!l || l->env.arm920 || j->singleStep || l->env.ttbTags == on) return;
     jitPrvEach(j, [](Env &e) { e.ClearCode(); });
-    l->env.ttbTags = on;
+    // The user level is made again: its page guard is part of its dynarmic config.
+    if (stats.on) {
+        std::lock_guard<std::mutex> lock(stats.jitsMutex);
+        stats.AddCompiled(*l->jit);
+        std::erase(stats.jits, l->jit.get());
+    }
+    j->level[0].reset();
+    jitPrvMakeLevel(j, false);
 }
 
 static A32::Jit::CompileThread jitPrvCompileThread() {
@@ -2992,9 +3047,25 @@ static Level *jitPrvMakeLevel(FrondJit *j, bool privileged) {
         e.watchBit = privileged ? 2 : 1;
         const uint32_t *ring;
         e.seenFills = cpuJitWatchedFills(j->cpu, &ring);
-        e.guard.resize(kGuardTags * Env::guardPages);
-        conf.frond_page_guard = e.guard.data();
-        conf.frond_page_guard_end = Env::guardEnd;
+        e.guard.resize(kGuardTags * e.guardPages);
+        e.guardBase = e.guard.data();
+    }
+    // The SL-C3000's user level (jitSetTtbTags). FROND_JIT_TTB_GUARD=0 drops unmapped pages instead.
+    e.ttbTags = !privileged && j->ttbTags && !e.arm920 && !j->singleStep;
+    static const bool ttbGuardOn = [] {
+        const char *v = getenv("FROND_JIT_TTB_GUARD");
+        return !v || strcmp(v, "0") != 0;
+    }();
+    if (e.ttbTags && ttbGuardOn) {
+        e.guardEnd = Env::ttbGuardEnd;
+        e.guardPages = e.guardEnd >> 12;
+        e.ttbGuard.reset(static_cast<uint8_t *>(calloc(size_t(kGuardTags) * e.guardPages, 1)));
+        if (!e.ttbGuard) abort();
+        e.guardBase = e.ttbGuard.get();
+    }
+    if (e.guardBase) {
+        conf.frond_page_guard = e.guardBase;
+        conf.frond_page_guard_end = e.guardEnd;
         conf.frond_page_guard_fpscr = jitPrvTagFpscr(kPidTags - 1);  // tag 0 (PID 0) runs are never guarded
     }
     // Unaligned accesses go through the callbacks, which fault on them.
@@ -3196,6 +3267,7 @@ bool jitCodeWritten(FrondJit *j, uint8_t *hostPage, uint32_t offset, uint32_t si
 uint64_t jitKeepStoreDrops() { return stats.keepStoreDrops; }
 uint64_t jitMapDrops() { return stats.mapChanged; }
 uint64_t jitTtbEvicts() { return stats.ttbEvicts; }
+uint64_t jitPageResumes() { return stats.resumes; }
 
 void jitCodeWrittenPa(FrondJit *j, uint32_t pa, uint32_t size, const void *data) {
     bool dropped = false;

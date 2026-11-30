@@ -3,7 +3,9 @@
 // invalidate, TTB write, TLB flush) and drops to user code at VA 0x8000, which adds its process's number 64
 // times. With more processes than tags the least recently run tag is taken back. Then a TTB is reused with its
 // code page moved, while another process runs and while it runs itself: the next run of that TTB runs the new
-// code. Each result is checked against what the code adds, in Fast and in Exact.
+// code. Last a page is unmapped while its process runs elsewhere, then mapped back where it was (its code is kept
+// behind the page guard and runs again) and then mapped somewhere else (dropped). Each result is checked against
+// what the code adds, in Fast and in Exact.
 
 #include <cassert>
 #include <cstdint>
@@ -22,8 +24,9 @@
 
 namespace {
 constexpr uint32_t ramSize = 4u << 20;
-constexpr unsigned processes = 34;  // more than the JIT's 32 tags
+constexpr unsigned processes = 34;  // more than the JIT's 31 guarded tags
 constexpr uint32_t l1Base = 0x100000, l2Base = 0x190000, codeBase = 0x200000, moved = 0x300000, moved2 = 0x301000;
+constexpr uint32_t side = 0x9000, sidePa = 0x302000, sidePa2 = 0x303000, branchPa = 0x304000;
 constexpr uint32_t stub = 0xc0001000, park = 0xc0000200, user = 0x8000, userEnd = 0x8010;
 constexpr uint32_t usrCpsr = 0xd0, svcCpsr = 0xd3;
 
@@ -76,6 +79,16 @@ struct Machine {
         }
         code(moved, 200);
         code(moved2, 77);
+        // With r2 set, the code at 0x8000 goes through the page at 0x9000 for its result.
+        word(branchPa, 0xe3520000);      // cmp r2, #0
+        word(branchPa + 4, 0x1a0003fd);  // bne 0x9000
+        word(branchPa + 8, 0xe3a00005);  // mov r0, #5
+        word(branchPa + 12, 0xe1a00000); // nop
+        word(branchPa + 16, 0xeafffffe); // b .
+        for (const auto &[pa, value] : {std::pair{sidePa, 33u}, std::pair{sidePa2, 44u}}) {
+            word(pa, 0xe3a00000 | value);  // mov r0, #value
+            word(pa + 4, 0xeafffc01);      // b 0x8010
+        }
         // Bootstrap with the MMU off: TTB, domain 0 client, MMU on, then the kernel's park loop.
         word(0x100, mcr(2, 4));
         word(0x104, mcr(3, 5));
@@ -100,9 +113,10 @@ struct Machine {
         assert(reg(15) == park);
     }
     // Switches to process i's table and runs its code from the kernel stub; returns what it added.
-    uint32_t run(unsigned i) {
+    uint32_t run(unsigned i, uint32_t r2 = 0) {
         cpuSetReg(cpu, ARM_REG_NUM_CPSR, svcCpsr);
         cpuSetReg(cpu, 0, 0);
+        cpuSetReg(cpu, 2, r2);
         cpuSetReg(cpu, 4, l1(i));
         cpuSetReg(cpu, 14, user);
         cpuSetReg(cpu, 15, stub);
@@ -112,8 +126,8 @@ struct Machine {
     }
 };
 
-void check(Machine& exact, Machine& fast, unsigned i, uint32_t want, const char* what) {
-    const uint32_t e = exact.run(i), f = fast.run(i);
+void check(Machine& exact, Machine& fast, unsigned i, uint32_t want, const char* what, uint32_t r2 = 0) {
+    const uint32_t e = exact.run(i, r2), f = fast.run(i, r2);
     if (e != want || f != want) {
         std::printf("FAIL %s: process %u added %u in Exact, %u in Fast, want %u\n", what, i, e, f, want);
         std::exit(1);
@@ -161,6 +175,37 @@ int main() {
     check(exact, fast, 0, 64 * 77, "moved under its own tag");
     if (cpuJitMapDrops() == drops) {
         std::printf("FAIL moved under its own tag: no page dropped as moved\n");
+        return 1;
+    }
+
+    // Process 0 again, at 0x8000 with a second code page at 0x9000. That page is unmapped while process 0 runs
+    // without it, then mapped back at the same physical page: its blocks run again, nothing dropped.
+    const auto map = [&](uint32_t entry) {
+        for (Machine* m : {&exact, &fast}) m->word(l2(0) + (side >> 12) * 4, entry);
+    };
+    for (Machine* m : {&exact, &fast}) m->word(l2(0) + (user >> 12) * 4, page(branchPa));
+    map(page(sidePa));
+    check(exact, fast, 0, 33, "through the second page", 1);
+    check(exact, fast, 0, 33, "through the second page", 1);
+    map(0);
+    check(exact, fast, 0, 5, "second page unmapped");
+    map(page(sidePa));
+    drops = cpuJitMapDrops();
+    const uint64_t resumes = cpuJitPageResumes();
+    check(exact, fast, 0, 33, "second page mapped back", 1);
+    if (cpuJitMapDrops() != drops || cpuJitPageResumes() == resumes) {
+        std::printf("FAIL mapped back: %llu pages dropped, %llu resumed\n", (unsigned long long)(cpuJitMapDrops() - drops),
+                    (unsigned long long)(cpuJitPageResumes() - resumes));
+        return 1;
+    }
+    // Unmapped again, then mapped to another physical page: the old blocks go.
+    map(0);
+    check(exact, fast, 0, 5, "second page unmapped again");
+    map(page(sidePa2));
+    drops = cpuJitMapDrops();
+    check(exact, fast, 0, 44, "second page mapped elsewhere", 1);
+    if (cpuJitMapDrops() == drops) {
+        std::printf("FAIL mapped elsewhere: no page dropped as moved\n");
         return 1;
     }
     std::printf("PASS: TTB tags, %llu tags taken back\n", (unsigned long long)(cpuJitTtbEvicts() - evicts));

@@ -973,6 +973,8 @@ The 68k Palms work as in VS Code, in Eclipse's Terminal view.
 | `FROND_JIT_MAX_UNCHECKED` | Most cycles generated code runs without checking its budget. `0` means unchecked. |
 | `FROND_JIT_STATS` | Print JIT counters at exit. |
 | `FROND_JIT_REUSE_PROFILE`, `FROND_JIT_INVAL_LINE_PROFILE` | With `FROND_JIT_STATS`, also count the reuse of saved blocks across translation tables, or the instruction cache line invalidates by instruction address. |
+| `FROND_JIT_TTB_TAGS` | `0` turns off the SL-C3000 Fast engine's keeping of each process's user code by translation table. |
+| `FROND_JIT_TTB_GUARD` | `0` makes the SL-C3000 Fast engine drop user code pages Linux unmaps instead of keeping them behind a page guard. |
 | `FROND_JIT_NO_KEEP` | Any value turns off the ARM920T (Zodiac) Fast engine's keeping of page table word records. |
 | `FROND_JIT_FASTMEM` | Set to `1` on arm64 with 4 KiB pages to let generated code reach guest memory through the reserved arena directly. Off by default. |
 | `FROND_JIT_FASTMEM_VERIFY` | Any value but empty or `0` reserves that arena on any host and checks its mapping against the JIT's page tables, stopping on a mismatch. For tests. |

@@ -117,6 +117,7 @@ uint64_t jitKeepStoreDrops();
 uint64_t jitMapDrops();
 // PXA270 TTB tags taken back from the least recently run TTB (jitSetTtbTags).
 uint64_t jitTtbEvicts();
+uint64_t jitPageResumes();
 // Sends stores to the RAM pages in [host, host + size) back through the callbacks.
 void jitWriteProtect(FrondJit *jit, const uint8_t *host, uint32_t size);
 // The same for the one RAM page at hostPage, after a line of it was flagged.
