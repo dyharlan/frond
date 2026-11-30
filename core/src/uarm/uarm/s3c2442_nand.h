@@ -1,8 +1,7 @@
 #ifndef FROND_S3C2442_NAND_H
 #define FROND_S3C2442_NAND_H
 
-// The S3C2442's NAND flash controller at 0x4E000000 (manual chapter 6) and a small page NAND chip behind
-// it, the K5D1258KCM's 64 MB part: 4096 blocks of 32 pages, each 512 bytes plus 16 spare. Commands: reset,
+// The S3C2410 and S3C2442 NAND controllers at 0x4E000000 with small-page Samsung flash. Commands: reset,
 // read ID, status, the three reads (A, B and C, which also point programs), page program, block erase and
 // Samsung's unique ID page, with the main area ECC the controller makes as data passes either way. Program
 // and erase are immediate (busy for no time) and never fail; blocks they change are marked dirty for the
@@ -18,6 +17,11 @@ class S3cNand {
     static constexpr uint32_t pageData = 512, pageSpare = 16, pageSize = pageData + pageSpare;
     static constexpr uint32_t pagesPerBlock = 32, blocks = 4096;
     static constexpr uint32_t pages = pagesPerBlock * blocks;
+
+    explicit S3cNand(bool s3c2410 = false) : s3c2410(s3c2410) {}
+    // NAND boot copies the first eight data pages into the 4 KiB steppingstone SRAM.
+    bool loadSteppingstone(uint8_t (&sram)[4096]);
+    uint32_t dataRegister() const { return s3c2410 ? 0x0c : 0x10; }
 
     // Where the pages are kept when not in flash: the board's NAND file, a page at a time. Erase sets a whole
     // block to ones.
@@ -41,14 +45,14 @@ class S3cNand {
     void reset();
     void setImage(std::vector<uint8_t> image) {
         flash = std::move(image);
-        dirty.assign(blocks, false);
+        dirty.assign(blockCount(), false);
     }
     // Erases count blocks from first as the chip's erase does (store or flash, marked dirty), for a hard reset
     // done by the host. The controller and chip registers are left alone. False if the store failed.
     bool eraseBlocks(uint32_t first, uint32_t count);
     // Blocks programmed or erased since the image was set or clearDirty.
     bool blockDirty(uint32_t block) const { return block < dirty.size() && dirty[block]; }
-    void clearDirty() { dirty.assign(blocks, false); }
+    void clearDirty() { dirty.assign(blockCount(), false); }
     uint64_t programs = 0, erases = 0;
     S3cAccess read(uint32_t offset, unsigned size, uint32_t& value);
     S3cAccess write(uint32_t offset, unsigned size, uint32_t value, S3cIntc& intc);
@@ -80,6 +84,12 @@ class S3cNand {
 
    private:
     enum class Mode : uint8_t { idle, id, status, read, program, erase };
+    const bool s3c2410;
+    uint32_t blockCount() const { return s3c2410 ? blocks / 2 : blocks; }
+    uint32_t pageCount() const { return pagesPerBlock * blockCount(); }
+    unsigned rowCycles() const { return s3c2410 ? 2 : 3; }
+    bool chipSelected() const { return s3c2410 ? !(nfconf & 0x0800) : !(nfcont & 2); }
+    void resetEcc();
     uint8_t dataByte();
     void startRead();
     // The byte offset in a page the A, B or C pointer starts at, from the column.

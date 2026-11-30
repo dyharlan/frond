@@ -9,7 +9,8 @@ import java.io.RandomAccessFile
 // Firmware images in app storage, one folder per device: files/firmware/<device id>/.
 object Firmware {
     fun folder(context: Context, device: Device) = File(File(context.filesDir, "firmware"), device.id)
-    fun nor(context: Context, device: Device) = File(folder(context, device), "nor.bin")
+    fun primaryFirmware(context: Context, device: Device) =
+        File(folder(context, device), if (device.nandBoot) "boot-nand.bin" else "nor.bin")
     fun nand(context: Context, device: Device) = File(folder(context, device), "nand.bin")
     // Present when the firmware was imported with "Allow other firmware" on; launches then pass --any-firmware.
     fun anyFirmwareMarker(context: Context, device: Device) = File(folder(context, device), "any-firmware")
@@ -17,11 +18,14 @@ object Firmware {
 
     // The rx1950's files are checked by SHA-256 at import only (HP's size alone with other firmware allowed);
     // here by size, and the core checks their CRC-32 at start.
-    fun ready(context: Context, device: Device): Boolean {
-        val nor = nor(context, device)
-        val nand = nand(context, device)
-        if (device.rx1950) return nor.length() == RX1950_CEBL.bytes && rx1950SizeFits(nand.length())
-        return nor.isFile && (nand.isFile || !device.nandRequired) && check(device, nor, nand.takeIf { it.isFile }) == null
+    fun ready(context: Context, device: Device): Boolean =
+        ready(device, primaryFirmware(context, device), nand(context, device))
+
+    internal fun ready(device: Device, primary: File, secondary: File): Boolean {
+        if (device.rx1950) return primary.length() == RX1950_CEBL.bytes && rx1950SizeFits(secondary.length())
+        val nand = secondary.takeIf { !device.nandBoot && it.isFile }
+        return primary.isFile && (!device.hasSecondaryNand || !device.nandRequired || nand != null) &&
+            check(device, primary, nand) == null
     }
 
     // A firmware file Frond takes only as it is, by size and SHA-256 (core/src/common/device_profile5.h).
@@ -176,7 +180,29 @@ object Firmware {
         }
     }
 
+    private const val Z22_NAND_BYTES = 65_536L * 528
+    // The IPL and SPL signatures include the spare bytes in their raw offsets.
+    private fun z22Nand(image: File): Boolean {
+        if (image.length() != Z22_NAND_BYTES) return false
+        return try {
+            RandomAccessFile(image, "r").use { file ->
+                fun matches(at: Long, bytes: ByteArray): Boolean {
+                    file.seek(at)
+                    val found = ByteArray(bytes.size)
+                    file.readFully(found)
+                    return found.contentEquals(bytes)
+                }
+                matches(0, byteArrayOf(0x18, 0xf0.toByte(), 0x9f.toByte(), 0xe5.toByte())) &&
+                    matches(0x40, "sectIPL1".toByteArray()) && matches(0x58, "TIGA".toByteArray()) &&
+                    matches(0x1a0, byteArrayOf(0x04, 0, 0, 0x4c)) &&
+                    matches(0x5a4, byteArrayOf(0x0c, 0, 0, 0x4e)) &&
+                    matches(0x14a10, "sectSPL1".toByteArray())
+            }
+        } catch (e: IOException) { false }
+    }
+
     fun detect(nor: File): Device? {
+        if (z22Nand(nor)) return Device.byId("palm-z22")
         when (try { epocRom(nor) } catch (e: IOException) { return null }) {
             EpocRom.REVO -> return Device.byId(EPOC_REVO)
             EpocRom.SIXTEEN -> return Device.byId(EPOC_618C)
@@ -395,12 +421,14 @@ object Firmware {
 
     // Bigger than any NOR the app takes; anything past it is refused while copying. With the rx1950 chosen the
     // limit is the biggest OS .nbf, so one picked as the NOR gets its own message from check().
-    private const val PICK_LIMIT = 32L shl 20
-    internal fun pickLimit(device: Device?) = if (device?.rx1950 == true) maxOf(PICK_LIMIT, RX1950_NBF_MAX) else PICK_LIMIT
+    internal fun pickLimit(device: Device?) =
+        if (device?.rx1950 == true) RX1950_NBF_MAX else Z22_NAND_BYTES
     // The message for a picked file over pickLimit: the rx1950's NOR is CEBL.nbf, other devices can't be told.
     internal fun tooBig(device: Device?, anyFirmware: Boolean = false) =
         if (device?.rx1950 == true && anyFirmware) RX1950_ANY_SIZE
-        else if (device?.rx1950 == true) "The NOR image must be CEBL.nbf from HP's WM5 ROM 1.01.00 ENG." else NOT_DETECTED
+        else if (device?.rx1950 == true) "The NOR image must be CEBL.nbf from HP's WM5 ROM 1.01.00 ENG."
+        else if (device?.nandBoot == true) "Choose a raw 34,603,008-byte Palm Z22 NAND image with spare bytes."
+        else NOT_DETECTED
 
     // Copies a picked NOR into picked(). Returns an error message or null. Runs off the main thread.
     // For the Zodiac (or when `device` is not chosen yet) Tapwave's Zodiac 1.1 update, the zip or the PRC, is
@@ -445,7 +473,7 @@ object Firmware {
             return null
         } catch (e: Exception) {
             to.delete()
-            return "Couldn't read the NOR image."
+            return "Couldn't read the ${device?.firmwareLabel ?: "firmware image"}."
         }
     }
 
@@ -454,6 +482,14 @@ object Firmware {
     // The same checks as desktop/FirmwareInput.h: the header names this device and the sizes fit.
     // Returns a message to show, or null when the files are fine. nand is null when none was chosen.
     fun check(device: Device, nor: File, nand: File?, anyFirmware: Boolean = false): String? {
+        val bootNand = z22Nand(nor)
+        if (device.nandBoot || bootNand) return when {
+            !device.nandBoot -> "This is a Palm Z22 NAND image. Choose Palm Z22."
+            !bootNand -> "Choose a raw 34,603,008-byte Palm Z22 NAND image with spare bytes."
+            nand != null -> "The Palm Z22 takes one NAND image."
+            else -> null
+        }
+        if (nand != null && z22Nand(nand)) return "This NAND image is for the Palm Z22."
         if (device.epoc) return checkEpoc(device, nor, nand)
         val epoc = try { epocRom(nor) } catch (e: IOException) { EpocRom.NONE }
         if (epoc != EpocRom.NONE) return epocChoice(epoc)
@@ -543,7 +579,7 @@ object Firmware {
     // All or nothing per device: when any file with an .old is missing, the import was stopped, so the
     // new files go and every .old comes back. Otherwise the import finished and the .old files go.
     fun recover(context: Context) = synchronized(lock) {
-        for (device in Device.entries) recover(listOf(nor(context, device), nand(context, device)))
+        for (device in Device.entries) recover(listOf(primaryFirmware(context, device), nand(context, device)))
     }
 
     internal fun recover(targets: List<File>) {
@@ -573,20 +609,20 @@ object Firmware {
     private fun importLocked(context: Context, device: Device, pickedNor: File, nandUri: Uri?, anyFirmware: Boolean = false, norChosen: Boolean? = null): String? {
         val folder = folder(context, device)
         folder.mkdirs()
-        recover(listOf(nor(context, device), nand(context, device)))
-        val newNor = File(folder, "nor.bin.new")
+        recover(listOf(primaryFirmware(context, device), nand(context, device)))
+        val newNor = File(primaryFirmware(context, device).path + ".new")
         val newNand = File(folder, "nand.bin.new")
         try {
             val keepNor = anyFirmware && !(norChosen ?: pickedNor.isFile)
-            if (keepNor && !nor(context, device).isFile) return RX1950_ANY_NO_NOR
-            if (!keepNor && !pickedNor.isFile) return "Couldn't read the NOR image."
+            if (keepNor && !primaryFirmware(context, device).isFile) return RX1950_ANY_NO_NOR
+            if (!keepNor && !pickedNor.isFile) return "Couldn't read the ${device.firmwareLabel}."
             // A copy, so the pick stays for another try after an error.
-            if (!keepNor && !copyFile(pickedNor, newNor)) return "Couldn't read the NOR image."
+            if (!keepNor && !copyFile(pickedNor, newNor)) return "Couldn't read the ${device.firmwareLabel}."
             if (nandUri != null && !copy(context, nandUri, newNand)) return "Couldn't read the NAND image."
-            check(device, if (keepNor) nor(context, device) else newNor, if (nandUri != null) newNand else null, anyFirmware)?.let { return it }
+            check(device, if (keepNor) primaryFirmware(context, device) else newNor, if (nandUri != null) newNand else null, anyFirmware)?.let { return it }
             // The old pair moves to *.old first, so a failed rename puts it back and never leaves
             // a NOR from one pair with the NAND from the other.
-            val pairs = listOfNotNull(if (keepNor) null else newNor to nor(context, device), if (nandUri != null) newNand to nand(context, device) else null)
+            val pairs = listOfNotNull(if (keepNor) null else newNor to primaryFirmware(context, device), if (nandUri != null) newNand to nand(context, device) else null)
             // A device whose NAND is optional loses the old one when the new firmware has none.
             val dropped = if (nandUri == null && !device.nandRequired) nand(context, device).takeIf { it.exists() } else null
             // The marker goes first, so a failed write stops the import before any file changes.

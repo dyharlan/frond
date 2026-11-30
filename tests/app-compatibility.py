@@ -70,7 +70,7 @@ class MatrixTests(unittest.TestCase):
         self.calls += 1
         root = args.output
         root.mkdir(parents=True, mode=0o700)
-        origins = [args.session] if args.session else [p for p in (args.nor, args.nand) if p]
+        origins = [args.session] if args.session else [p for p in (args.nor, args.nand, args.boot_nand) if p]
         sources = [args.core, *origins, *args.install, *([args.replay] if args.replay else [])]
         result = {'status': 'ok', 'stage': 'complete', 'core_exit_code': 0,
                   'inputs': [self.ident(p) for p in sources],
@@ -143,26 +143,28 @@ class MatrixTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix.validate_manifest(self.raw, self.root, 'palm-m515')
 
-    def test_zire_nor_only_cold_fixture_and_device_forwarding(self):
-        app = self.raw['apps'][0]
-        app['fixture'] = {'mode': 'cold-boot', 'nor': self.ident(self.fixture)}
-        visual = {'run_for': 0, 'assertions': [
-            {'kind': 'visual-review', 'expected': 'launcher', 'at_ms': [0]}]}
-        app['stages']['cold-boot'] = visual
-        for label in matrix.STAGES[1:]:
-            app['stages'][label] = copy.deepcopy(visual)
-        app['stages']['interaction']['replay'] = self.ident(self.replay)
-        seen = []
-        original = self.fake_run
-        def fake(args):
-            seen.append(args.device)
-            return original(args)
-        self.fake_run = fake
-        report = self.run_case('palm-zire-72')
-        self.assertEqual(report['execution_status'], 'ok', report)
-        self.assertEqual(seen, ['palm-zire-72'] * 5)
-        self.assertEqual(report['plan']['device'], 'palm-zire-72')
-        self.assertEqual(len(report['input_preservation']), 4)
+    def test_one_file_cold_fixture_and_device_forwarding(self):
+        for device, field in (('palm-zire-72', 'nor'), ('palm-z22', 'boot_nand')):
+            with self.subTest(device=device):
+                self.output = self.root / device
+                self.calls = 0
+                app = self.raw['apps'][0]
+                app['fixture'] = {'mode': 'cold-boot', field: self.ident(self.fixture)}
+                visual = {'run_for': 0, 'assertions': [
+                    {'kind': 'visual-review', 'expected': 'launcher', 'at_ms': [0]}]}
+                for label in matrix.STAGES:
+                    app['stages'][label] = copy.deepcopy(visual)
+                app['stages']['interaction']['replay'] = self.ident(self.replay)
+                seen = []
+                def fake(args):
+                    seen.append((args.device, args.boot_nand is not None))
+                    return MatrixTests.fake_run(self, args)
+                self.fake_run = fake
+                report = self.run_case(device)
+                self.assertEqual(report['execution_status'], 'ok', report)
+                self.assertEqual(seen, [(device, device == 'palm-z22')] + [(device, False)] * 4)
+                self.assertEqual(report['plan']['device'], device)
+                self.assertEqual(len(report['input_preservation']), 4)
 
     def test_device_specific_nand_schema(self):
         app = self.raw['apps'][0]

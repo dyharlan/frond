@@ -144,6 +144,7 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
     if (cp15->arm920Bootstrap) {
         // DDI0151C 2.3: reject unmodelled forms before they can change CPU state.
         if (Rx == 15) return false;
+        const bool z22 = mmuArm920Z22BootCompatibility(cp15->mmu);
         // Control, TTB and domain writes can change any translation the Fast engine holds. The TLB operations
         // below flush it through mmuTlbInvalidate, which the JIT tells from the rest.
         if (!read && (CRn == 1 || CRn == 2 || CRn == 3)) cpuArm920LeanFlush(cpu);
@@ -164,8 +165,11 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
             // MMU off before it enters the OS. C requires translation-table memory attributes. Big endian
             // remains unsupported.
             val |= 0x78;
-            if ((val & ~0xc000737fu) ||
-                (val & 0xc0000000) == 0x80000000 || ((val & 4) && !(val & 1))) return false;
+            // Z22 SPL sets C while the MMU is still off. With no table attributes its early accesses bypass
+            // the data cache. Keep rejecting a transition that switches off M while leaving C set.
+            const bool earlyCache = !(cp15->control & 1) && z22;
+            if ((val & ~0xc000737fu) || (val & 0xc0000000) == 0x80000000 ||
+                ((val & 4) && !(val & 1) && !earlyCache)) return false;
             if ((val ^ cp15->control) & 1)
                 icacheArm920PrepareMmuSwitch(cp15->ic, cpuGetRegisters(cpu)[15],
                     (cpuGetRegExternal(cpu, ARM_REG_NUM_CPSR) & ARM_SR_M) != ARM_SR_MODE_USR);
@@ -217,7 +221,17 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
                 return true;
             }
         }
+        if (z22 && CRn == 15 && CRm == 1 && op2 == 0) {
+            // The Z22 saves and restores the shared firmware's XScale CPAR slot as zero.
+            if (read) cpuSetReg(cpu, Rx, 0);
+            return true;
+        }
         if (read) return false;
+        if (CRn == 7 && CRm == 2 && op2 == 5 && !(cp15->control & 1) && z22) {
+            // The shared Palm SPL asks XScale to allocate temporary D-cache lines here. On the Z22
+            // it uses local SRAM and the MMU is off, so there is no cache line to allocate.
+            return true;
+        }
         if (CRn == 7 && CRm == 5 && op2 == 2 && cp15->arm920IcacheIndexCompatibility) {
             // Undocumented on ARM920T: opt-in compatibility flushes the whole I-cache.
             icacheInvalGuest(cp15->ic);
@@ -229,7 +243,8 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
             return cp15->dataCache.maintain(val, true, true, CRm == 14);
         }
         if (CRn == 7 && op2 == 0 && (CRm == 5 || CRm == 6 || CRm == 7)) {
-            if (val) return false;
+            // Palm reset leaves c1 here. Z22 suspend leaves the interrupt register address in c7,c5,0.
+            if (val && !(z22 && (CRm == 5 || !(cp15->control & 1)))) return false;
             if (CRm != 5) cp15->dataCache.invalidate();
             if (CRm != 6) icacheInvalGuest(cp15->ic);
             return true;

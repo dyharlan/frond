@@ -62,7 +62,8 @@ class S3cIntc {
 // Clock and power management at 0x4C000000 (manual chapter 7). Crystal in Hz.
 class S3cClock {
    public:
-    explicit S3cClock(uint32_t crystal = 16934400) : crystal(crystal) { reset(); }
+    explicit S3cClock(uint32_t crystal = 16934400, bool s3c2410 = false)
+        : crystal(crystal), s3c2410(s3c2410) { reset(); }
     void reset();
     S3cAccess read(uint32_t offset, uint32_t& value);
     S3cAccess write(uint32_t offset, uint32_t value);
@@ -91,6 +92,7 @@ class S3cClock {
     }
    private:
     void refreshRates();
+    const bool s3c2410;
     uint32_t locktime, mpllcon, upllcon, clkslow, clkdivn, camdivn;
     uint64_t fastHz, busHz, peripheralHz;
 };
@@ -117,6 +119,10 @@ class S3cPwm {
     uint64_t ticksToEvent(uint32_t timers = 0x1f) const;
     // The timer's count, TCNTO.
     uint32_t count(unsigned timer) const { return timers[timer].count; }
+    uint64_t divisor(unsigned timer) const;
+    bool autoReload(unsigned timer) const;
+    // Average high level for TOUT0 through TOUT3, from 0 to 1000.
+    int outputDuty(unsigned timer) const;
 
     uint32_t tcfg0, tcfg1, tcon;
     struct Timer {
@@ -131,8 +137,6 @@ class S3cPwm {
     }
 
    private:
-    uint64_t divisor(unsigned timer) const;
-    bool autoReload(unsigned timer) const;
     void writeTcon(uint32_t value);
 };
 
@@ -234,6 +238,7 @@ private:
 // sc2440usbfn.dll was seen moving every packet through the FIFO registers, see the R8 notes).
 class S3cUsbDevice {
 public:
+    explicit S3cUsbDevice(bool z22 = false) : z22(z22) {}
     void reset();
     S3cAccess read(uint32_t offset, uint32_t& value);
     S3cAccess write(uint32_t offset, uint32_t value);
@@ -276,9 +281,10 @@ public:
     uint32_t dmaRegs[0x1c]{};  // 0x200 to 0x26c
     uint8_t activeAddress{0};
     // A control transfer is between its SETUP and its status stage.
-    bool controlOpen{false}, addressPending{false}, setupIn{false};
+    bool controlOpen{false}, addressPending{false}, setupIn{false}, setConfiguration{false};
 
 private:
+    bool z22;
     uint32_t& reg(uint32_t offset) { return regs[(offset - 0x140) / 4]; }
     uint32_t reg(uint32_t offset) const { return regs[(offset - 0x140) / 4]; }
     void endpointInterrupt(unsigned ep) { reg(0x148) |= 1u << ep; }
@@ -553,8 +559,7 @@ class S3cUart {
     void interrupts(S3cIntc& intc, bool sent);
 };
 
-// The LCD controller at 0x4D000000 (manual chapter 15), as far as R1 needs it: the registers, the line
-// counter and the frame sync interrupt the OAL's DVS switch runs on. No picture yet.
+// The LCD controller at 0x4D000000, including the line counter, frame interrupt and scanout.
 class S3cLcd {
    public:
     void reset();
@@ -570,7 +575,7 @@ class S3cLcd {
     uint32_t frameLines() const;
     // The picture the controller scans out, one 0xRRGGBB per pixel, row by row. Width and height come
     // from HOZVAL and LINEVAL, the frame from LCDSADDR1 and the line stride from LCDSADDR3 (PAGEWIDTH plus
-    // OFFSIZE), and the pixel format from BPPMODE, FRM565, BPP24BL, BSWP and HWSWP. TFT 16 and 24 bpp only.
+    // OFFSIZE). Supports TFT 16 and 24 bpp and packed RGB444 on 8-bit single-scan STN panels.
     // memory reads n bytes at a physical address, false where there's no memory. False, with why, when
     // the controller is off or set to something not decoded.
     bool frame(const std::function<bool(uint32_t, void*, size_t)>& memory, std::vector<uint32_t>& pixels,
@@ -579,11 +584,11 @@ class S3cLcd {
     struct Layout {
         unsigned width, height;
         uint32_t start, stride, lineBytes;
-        bool bpp24, frm565, bpp24bl, bswp, hwswp;
+        bool packedStn, bpp24, frm565, bpp24bl, bswp, hwswp;
         bool operator==(const Layout& o) const {
             return width == o.width && height == o.height && start == o.start && stride == o.stride &&
-                   lineBytes == o.lineBytes && bpp24 == o.bpp24 && frm565 == o.frm565 && bpp24bl == o.bpp24bl &&
-                   bswp == o.bswp && hwswp == o.hwswp;
+                   lineBytes == o.lineBytes && packedStn == o.packedStn && bpp24 == o.bpp24 &&
+                   frm565 == o.frm565 && bpp24bl == o.bpp24bl && bswp == o.bswp && hwswp == o.hwswp;
         }
         bool operator!=(const Layout& o) const { return !(*this == o); }
         uint32_t lineAddress(unsigned y) const { return start + y * stride; }
@@ -605,6 +610,7 @@ class S3cLcd {
     }
 
    private:
+    bool isPackedStn() const { return (lcdcon[0] & 0x7e) == ((2u << 5) | (4u << 1)); }
     void interrupts(S3cIntc& intc);
 };
 
@@ -617,13 +623,17 @@ struct S3cLcdView {
     // Each line's bytes as last converted into pixels, in layout; empty when pixels aren't from them.
     std::vector<uint8_t> source;
     S3cLcd::Layout layout{};
+    unsigned light = 255;
+    int contrastGain = 256;
     unsigned width = 0, height = 0;
     uint32_t dirtyFirst = UINT32_MAX, dirtyLast = 0;  // none when dirtyFirst > dirtyLast
     bool pending = false;
 
     // span: the host bytes of SDRAM at a physical address, or null. lcd null: the LCD is off.
+    // Contrast scales the distance from white. 256 gives the panel's original colours.
     void scan(unsigned width, unsigned height, const S3cLcd::Layout* lcd,
-              const std::function<const uint8_t*(uint32_t, size_t)>& span);
+              const std::function<const uint8_t*(uint32_t, size_t)>& span, unsigned light = 255,
+              int contrast = 256);
     void dirty(unsigned y);
     void all();
     // The frame and its dirty rows (0 to 0 when only pending), or null when nothing changed.

@@ -311,7 +311,7 @@ fun LinkChoiceDialog(kind: LinkKind, model: RunningModel, onDismiss: () -> Unit)
                 onDismiss(); model.changeUsbCable(it == "on")
             }
         else {
-            val sync = SyncProtocol.cradleHotSync(model.device)
+            val sync = SyncProtocol.usbHotSync(model.device)
             RelayDialog("USB HotSync", listOf("Off", "Wait for a peer", "Connect to an address"), UsbLink,
                 model.usb.mode, onDismiss, syncAttached = model.usbSync,
                 useSync = if (sync) ({ onDismiss(); model.changeUsbSync() }) else null,

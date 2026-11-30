@@ -18,12 +18,21 @@ void S3cLcd::reset() {
 // plus one), a frame VSPW + VBPD + LINEVAL + VFPD lines.
 uint64_t S3cLcd::lineTicks() const {
     const uint64_t clkval = (lcdcon[0] >> 8) & 0x3ff;
+    const uint32_t active = ((lcdcon[2] >> 8) & 0x7ff) + 1;
+    if (isPackedStn()) {
+        // VCLK is HCLK / (2 * CLKVAL). WLH and WDLY count in 16 HCLK steps.
+        const uint32_t pulse = (lcdcon[3] & 3) + 1;
+        const uint32_t delay = ((lcdcon[2] >> 19) & 3) + 1;
+        const uint32_t blank = (lcdcon[2] & 0xff) * 8;
+        return active * 2 * std::max<uint64_t>(clkval, 2) + 16 * (pulse + delay) + blank;
+    }
     const uint64_t vclks = ((lcdcon[3] & 0xff) + 1) + (((lcdcon[2] >> 19) & 0x7f) + 1) +
-                           (((lcdcon[2] >> 8) & 0x7ff) + 1) + ((lcdcon[2] & 0xff) + 1);
+                           active + ((lcdcon[2] & 0xff) + 1);
     return vclks * (clkval + 1) * 2;
 }
 
 uint32_t S3cLcd::frameLines() const {
+    if (isPackedStn()) return ((lcdcon[1] >> 14) & 0x3ff) + 1;
     return ((lcdcon[1] & 0x3f) + 1) + (((lcdcon[1] >> 24) & 0xff) + 1) + (((lcdcon[1] >> 14) & 0x3ff) + 1) +
            (((lcdcon[1] >> 6) & 0xff) + 1);
 }
@@ -37,7 +46,8 @@ S3cAccess S3cLcd::read(uint32_t offset, uint32_t& value) {
             if (enabled()) {
                 const uint64_t line = phase / lineTicks();
                 const uint32_t lineval = (lcdcon[1] >> 14) & 0x3ff;
-                const uint64_t first = ((lcdcon[1] & 0x3f) + 1) + (((lcdcon[1] >> 24) & 0xff) + 1);
+                const uint64_t first = isPackedStn() ? 0 :
+                    ((lcdcon[1] & 0x3f) + 1) + (((lcdcon[1] >> 24) & 0xff) + 1);
                 uint32_t count = lineval;
                 if (line >= first) count = line - first > lineval ? 0 : uint32_t(lineval - (line - first));
                 value |= count << 18;
@@ -50,7 +60,7 @@ S3cAccess S3cLcd::read(uint32_t offset, uint32_t& value) {
         case 0x10: {
             // VSTATUS and HSTATUS: 0 sync, 1 back porch, 2 active, 3 front porch.
             value = lcdcon[4] & 0x1fff;
-            if (enabled()) {
+            if (enabled() && !isPackedStn()) {
                 const uint64_t lt = lineTicks(), line = phase / lt, inLine = phase % lt;
                 const uint64_t vspw = (lcdcon[1] & 0x3f) + 1, vbpd = ((lcdcon[1] >> 24) & 0xff) + 1,
                                lines = ((lcdcon[1] >> 14) & 0x3ff) + 1;
@@ -133,18 +143,43 @@ uint64_t S3cLcd::ticksToEvent(bool interruptOnly) const {
 
 bool S3cLcd::layout(Layout& out, std::string& why) const {
     if (!enabled()) { why = "LCD off (ENVID clear)"; return false; }
-    if (((lcdcon[0] >> 5) & 3) != 3) { why = "STN panel modes aren't decoded"; return false; }
+    out.packedStn = isPackedStn();
+    if (!out.packedStn && ((lcdcon[0] >> 5) & 3) != 3) { why = "unsupported STN panel mode"; return false; }
     const unsigned bppmode = (lcdcon[0] >> 1) & 0xf;
-    if (bppmode != 0xc && bppmode != 0xd) { why = "TFT modes below 16 bpp (palette) aren't decoded"; return false; }
+    if (!out.packedStn && bppmode != 0xc && bppmode != 0xd) {
+        why = "TFT modes below 16 bpp (palette) aren't decoded";
+        return false;
+    }
     out.bpp24 = bppmode == 0xd;
-    out.width = ((lcdcon[2] >> 8) & 0x7ff) + 1;
+    const uint32_t active = ((lcdcon[2] >> 8) & 0x7ff) + 1;
     out.height = ((lcdcon[1] >> 14) & 0x3ff) + 1;
-    out.lineBytes = out.width * (out.bpp24 ? 4 : 2);
-    // Halfwords per line: PAGEWIDTH shown, then OFFSIZE skipped.
-    const uint32_t pageWidth = saddr[2] & 0x7ff, offSize = (saddr[2] >> 11) & 0x7ff;
-    const uint32_t stride = (pageWidth + offSize) * 2;
-    out.stride = stride ? stride : out.lineBytes;
     out.start = frameAddress();
+    // PAGEWIDTH is the number of halfwords fetched per line. OFFSIZE is the gap after them.
+    const uint32_t pageWidth = saddr[2] & 0x7ff, offSize = (saddr[2] >> 11) & 0x7ff;
+    if (out.packedStn) {
+        // There are three colour components per pixel and eight outputs per VCLK.
+        if (active % 3) { why = "partial packed STN pixel group"; return false; }
+        out.width = active * 8 / 3;
+        out.lineBytes = out.width * 3 / 2;
+        // The Z22's loader leaves PAGEWIDTH at zero for a tightly packed line.
+        const uint32_t pageBytes = pageWidth ? pageWidth * 2 : out.lineBytes;
+        out.stride = pageBytes + offSize * 2;
+        if (pageBytes < out.lineBytes || ((out.start | out.stride) & 3)) {
+            why = "unaligned or short packed STN line";
+            return false;
+        }
+        // On single-scan panels LCDBASEL is the exclusive end in the same 4 MiB bank.
+        const uint32_t limit = (out.start & ~0x3fffffu) | ((saddr[1] & 0x1fffffu) << 1);
+        if (uint64_t(out.start) + uint64_t(out.height - 1) * out.stride + out.lineBytes > limit) {
+            why = "packed STN frame exceeds LCDSADDR2";
+            return false;
+        }
+    } else {
+        out.width = active;
+        out.lineBytes = out.width * (out.bpp24 ? 4 : 2);
+        const uint32_t stride = (pageWidth + offSize) * 2;
+        out.stride = stride ? stride : out.lineBytes;
+    }
     out.frm565 = lcdcon[4] & (1u << 11);
     out.bpp24bl = lcdcon[4] & (1u << 12);
     out.bswp = lcdcon[4] & 2;
@@ -154,6 +189,25 @@ bool S3cLcd::layout(Layout& out, std::string& why) const {
 
 void S3cLcd::convertLine(const Layout& l, const uint8_t* line, uint32_t* out, bool abgr) {
     const unsigned width = l.width;
+    if (l.packedStn) {
+        // DMA sends each little-endian word from its most significant byte, after the swap controls.
+        const unsigned byteMask = (l.bswp ? 0 : 3) ^ (l.hwswp ? 2 : 0);
+        uint32_t data = 0;
+        unsigned next = 0, bits = 0;
+        for (unsigned x = 0; x < width; ++x) {
+            while (bits < 12) {
+                data = data << 8 | line[next++ ^ byteMask];
+                bits += 8;
+            }
+            bits -= 12;
+            const uint32_t pixel = data >> bits;
+            const uint32_t r = ((pixel >> 8) & 0xf) * 17;
+            const uint32_t g = ((pixel >> 4) & 0xf) * 17;
+            const uint32_t b = (pixel & 0xf) * 17;
+            out[x] = abgr ? 0xff000000u | b << 16 | g << 8 | r : r << 16 | g << 8 | b;
+        }
+        return;
+    }
     if (l.bpp24) {
         for (unsigned x = 0; x < width; ++x) {
             uint32_t w = uint32_t(line[x * 4]) | uint32_t(line[x * 4 + 1]) << 8 | uint32_t(line[x * 4 + 2]) << 16 |
@@ -220,7 +274,8 @@ void S3cLcdView::all() {
 }
 
 void S3cLcdView::scan(unsigned w, unsigned h, const S3cLcd::Layout* lcd,
-                      const std::function<const uint8_t*(uint32_t, size_t)>& span) {
+                      const std::function<const uint8_t*(uint32_t, size_t)>& span, unsigned brightness,
+                      int contrast) {
     if (w != width || h != height || pixels.size() != size_t(w) * h) {
         width = w;
         height = h;
@@ -233,7 +288,10 @@ void S3cLcdView::scan(unsigned w, unsigned h, const S3cLcd::Layout* lcd,
         if (!span(lcd->lineAddress(y), lcd->lineBytes)) scanned = false;
     if (scanned) {
         const size_t lineBytes = lcd->lineBytes;
-        const bool fresh = source.size() != lineBytes * h || *lcd != layout;
+        const bool fresh = source.size() != lineBytes * h || *lcd != layout || light != brightness ||
+                           contrastGain != contrast;
+        light = brightness;
+        contrastGain = contrast;
         if (fresh) {
             source.resize(lineBytes * h);
             layout = *lcd;
@@ -245,6 +303,18 @@ void S3cLcdView::scan(unsigned w, unsigned h, const S3cLcd::Layout* lcd,
             if (!fresh && std::memcmp(line, last, lineBytes) == 0) continue;
             std::memcpy(last, line, lineBytes);
             S3cLcd::convertLine(*lcd, line, row.data(), true);
+            if (light < 255 || contrast != 256) {
+                const auto channel = [&](int value) {
+                    const int shaded = std::max(0, 255 - (255 - value) * contrast / 256);
+                    return shaded * light / 255;
+                };
+                for (auto& pixel : row) {
+                    const uint32_t r = channel(pixel & 0xff);
+                    const uint32_t g = channel((pixel >> 8) & 0xff);
+                    const uint32_t b = channel((pixel >> 16) & 0xff);
+                    pixel = 0xff000000 | (b << 16) | (g << 8) | r;
+                }
+            }
             uint32_t* out = pixels.data() + size_t(y) * w;
             if (std::memcmp(out, row.data(), w * 4) != 0) {
                 std::memcpy(out, row.data(), w * 4);

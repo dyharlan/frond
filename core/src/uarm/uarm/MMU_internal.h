@@ -60,6 +60,7 @@ struct ArmMmu {
     void (*permChanged)(void *ctx);
     void *permChangedCtx;
     SubpageWriteMemo subpageWrites[4];
+    bool arm920Z22BootCompatibility;
 
     template <typename T>
     void DoSaveLoad(T &chunkHelper);

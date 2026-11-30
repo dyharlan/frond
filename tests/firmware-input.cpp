@@ -1,6 +1,6 @@
 #include <QtTest>
 #include <QTemporaryDir>
-#include "FirmwareInput.h"
+#include "FirmwareStore.h"
 
 using frondFirmware::Device;
 // Sparse synthetic E2 NOR: card header at 'at' with the Palm company id and the E2 HAL id.
@@ -58,7 +58,7 @@ class FirmwareInputTest : public QObject {
             for (auto d : frondFirmware::devicesInGroup(group)) result << frondFirmware::deviceId(d);
             return result;
         };
-        QCOMPARE(ids(DeviceGroup5::palmOs5), QStringList({"palm-zire-31", "palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx"}));
+        QCOMPARE(ids(DeviceGroup5::palmOs5), QStringList({"palm-zire-31", "palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx", "palm-z22"}));
         QCOMPARE(ids(DeviceGroup5::palmClassic), QStringList({"pilot-1000", "pilot-5000", "pilot-professional", "pilot-personal",
             "pilot-2mb-upgrade", "pilot-original-2mb-upgrade", "palm-iii", "palm-iiix",
             "palm-v", "palm-iiie", "palm-vx", "palm-iiixe", "palm-iiic",
@@ -84,6 +84,50 @@ class FirmwareInputTest : public QObject {
         QCOMPARE(recent, QStringList({"palm-m515", "palm-tx", "palm-v"}));
         QCOMPARE(frondFirmware::pushRecentDevice(recent, QString()), recent);
     }
+    void palmZ22() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("synthetic-z22");
+        QFile nand(path);
+        QVERIFY(nand.open(QIODevice::ReadWrite));
+        QVERIFY(nand.resize(palmZ22NandBytes5));
+        auto put = [&](qint64 offset, const QByteArray& bytes) {
+            QVERIFY(nand.seek(offset));
+            QCOMPARE(nand.write(bytes), qint64(bytes.size()));
+        };
+        put(0, QByteArray::fromHex("18f09fe5"));
+        put(0x40, "sectIPL1");
+        put(0x58, "TIGA");
+        put(0x1a0, QByteArray::fromHex("0400004c"));
+        put(0x5a4, QByteArray::fromHex("0c00004e"));
+        put(0x14a10, "sectSPL1");
+        QVERIFY(nand.flush());
+        QCOMPARE(frondFirmware::detectDevice(path), Device::z22);
+        QCOMPARE(frondFirmware::deviceFromId("palm-z22"), Device::z22);
+        Device resolved = Device::automatic;
+        QVERIFY(frondFirmware::validateFiles(Device::automatic, path, {}, &resolved).isEmpty());
+        QCOMPARE(resolved, Device::z22);
+        QVERIFY(frondFirmware::validateFiles(Device::z22, path, {}, &resolved).isEmpty());
+        const auto store = dir.filePath("firmware");
+        QVERIFY(frondFirmware::importImages(store, Device::automatic, path, {}, &resolved).isEmpty());
+        QCOMPARE(resolved, Device::z22);
+        QVERIFY(frondFirmware::ready(store, Device::z22));
+        QVERIFY(frondFirmware::storedNand(store, Device::z22).isEmpty());
+        QVERIFY(frondFirmware::storedPrimaryFirmware(store, Device::z22).endsWith("/palm-z22/boot-nand.bin"));
+        QVERIFY(frondFirmware::validateFiles(Device::z22, path, path).contains("one NAND"));
+        QVERIFY(frondFirmware::validateFiles(Device::e2, path, {}).contains("Choose Palm Z22"));
+        const auto e2Path = dir.filePath("synthetic-e2");
+        QFile e2(e2Path);
+        QVERIFY(e2.open(QIODevice::ReadWrite));
+        e2Nor(e2, 8 << 20, 0x20000);
+        QVERIFY(frondFirmware::validateFiles(Device::e2, e2Path, path).contains("for the Palm Z22"));
+        put(0x14a10, "sectIPL1");
+        QVERIFY(nand.flush());
+        QCOMPARE(frondFirmware::detectDevice(path), Device::automatic);
+        QVERIFY(!frondFirmware::importImages(store, Device::z22, path, {}).isEmpty());
+        QVERIFY(frondFirmware::ready(store, Device::z22));
+    }
+
     void zodiac() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

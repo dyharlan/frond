@@ -2057,8 +2057,8 @@ void MainWindow::refresh() {
             if (auto* item = model->item(row)) item->setEnabled(on);
         if (auto* view = qobject_cast<QListView*>(combo->view())) view->setRowHidden(row, !on);
     };
-    // Serial and USB Sync Manager need a cradle HotSync; IR HotSync only a HotSync device with infrared.
     const bool hotSyncAvailable = syncAvailable && frondDesktopSync::cradleHotSync(currentDevice());
+    const bool usbSyncAvailable = syncAvailable && frondDesktopSync::usbHotSync(currentDevice());
     offerMode(serial, "sync", hotSyncAvailable);
     if (!hotSyncAvailable && serial->currentData() == "sync") serial->setCurrentIndex(serial->findData("off"));
     serial->setEnabled(editable && caps.serial);
@@ -2070,14 +2070,14 @@ void MainWindow::refresh() {
     offerMode(usb, "on", usbNetwork && !zaurus);
     offerMode(usb, "pty", !usbNetwork);
     offerMode(usb, "tcp", !usbNetwork);
-    offerMode(usb, "sync", hotSyncAvailable);
+    offerMode(usb, "sync", usbSyncAvailable);
     offerMode(usb, "storage-probe", zaurus);
     offerMode(usb, "pc-link", zaurus);
     const auto usbMode = usb->currentData().toString();
     offerMode(usb, "probe", zaurus && usbMode == "probe");
     if (usbMode != "off") {
         const bool available = zaurus ? usbMode == "storage-probe" || usbMode == "pc-link" || usbMode == "probe"
-            : usbNetwork ? usbMode == "on" : usbMode == "pty" || usbMode == "tcp" || (usbMode == "sync" && hotSyncAvailable);
+            : usbNetwork ? usbMode == "on" : usbMode == "pty" || usbMode == "tcp" || (usbMode == "sync" && usbSyncAvailable);
         if (!available) usb->setCurrentIndex(usb->findData("off"));
     }
     usbLabel->setText(usbNetwork ? tr("USB") : tr("USB HotSync"));
@@ -3293,7 +3293,7 @@ void MainWindow::startSession(const frondSessions::Info& info) {
         arguments << source;
     } else if (!frondFirmware::isZaurus(device)) {
         if (!ensureFirmware(device)) return;
-        arguments << "--device" << frondFirmware::deviceId(device) << frondFirmware::storedNor(firmwareRoot(), device);
+        arguments << "--device" << frondFirmware::deviceId(device) << frondFirmware::storedPrimaryFirmware(firmwareRoot(), device);
         if (!frondFirmware::storedNand(firmwareRoot(), device).isEmpty())
             arguments << "--nand" << frondFirmware::storedNand(firmwareRoot(), device);
         if (frondFirmware::storedAnyFirmware(firmwareRoot(), device)) arguments << "--any-firmware";
@@ -3411,10 +3411,10 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
                                             deviceProfileHasPalmBoardInputs5(int(runningDevice))))
         arguments << "--headphones-in";
     const auto sourceSession = !arguments.isEmpty() && !arguments.first().startsWith("--") ? arguments.first() : QString();
-    powerSupported = frondAudio::powerButtonSupported(startDevice, sourceSession, frondFirmware::storedNor(firmwareRoot(), startDevice));
+    powerSupported = frondAudio::powerButtonSupported(startDevice, sourceSession, frondFirmware::storedPrimaryFirmware(firmwareRoot(), startDevice));
     if (!m68k && runningPreferences.fastAudio) {
         const auto option = frondAudio::lowLatencyOption(startDevice, sourceSession,
-            frondFirmware::storedNor(firmwareRoot(), startDevice));
+            frondFirmware::storedPrimaryFirmware(firmwareRoot(), startDevice));
         if (!option.isEmpty()) arguments << option;
     }
     // Draw a 160-pixel Palm LCD at twice its pixel size at 1×.

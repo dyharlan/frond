@@ -45,7 +45,7 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
     device = new QComboBox(this);
     device->setObjectName("device");
     device->setVisible(false);
-    device->addItem(tr("Detect from the NOR image"), QString());
+    device->addItem(tr("Detect from the firmware"), QString());
     // The Zaurus has its own setup, offered only when making a machine.
     const auto offered = [initialSettings](Device d) { return !frondFirmware::isZaurus(d) || initialSettings; };
     for (auto d : frondFirmware::devices)
@@ -60,7 +60,7 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
     auto pick = [this](const QString& id) { device->setCurrentIndex(std::max(0, device->findData(id))); };
     auto fillMenu = [this, menu, pick, offered] {
         menu->clear();
-        auto* detect = menu->addAction(tr("Detect from the NOR image"));
+        auto* detect = menu->addAction(tr("Detect from the firmware"));
         detect->setObjectName("deviceDetect");
         connect(detect, &QAction::triggered, this, [pick] { pick(QString()); });
         const auto recent = QSettings().value("recentDevices").toStringList();
@@ -114,7 +114,7 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
         if (labelWidget) *labelWidget = text;
         return edit;
     };
-    nor = field(tr("NOR image"), "nor", &norLabel, images);
+    nor = field(tr("Firmware image"), "nor", &norLabel, images);
     nand = field(tr("NAND image (optional for the E2)"), "nand", &nandLabel, images);
     if (initialSettings) {
         cfMode = new QComboBox(this);
@@ -134,16 +134,24 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
     anyFirmware = new QCheckBox(tr("Allow other firmware"), this);
     anyFirmware->setObjectName("anyFirmware");
     form->addRow(QString(), anyFirmware);
-    // The Zire 72 has no NAND, and a 68k device takes one ROM file.
     auto nandShown = [this] {
-        const auto selected = frondFirmware::deviceFromId(device->currentData().toString());
+        auto selected = frondFirmware::deviceFromId(device->currentData().toString());
+        if (selected == Device::automatic && deviceProfile5(deviceTypePalmZ22)->frontend.available) {
+            QFile file(nor->text());
+            if (QFileInfo(file).isFile() && file.open(QIODevice::ReadOnly) && frondFirmware::z22Nand(file))
+                selected = Device::z22;
+        }
         const bool zaurus = frondFirmware::isZaurus(selected);
-        const bool none = frondFirmware::profile(selected).nandSize == 0;
+        const bool bootNand = frondFirmware::nandBootDevice(selected);
+        const bool none = bootNand || frondFirmware::profile(selected).nandSize == 0;
+        form->setRowVisible(nandLabel, !bootNand);
         nand->setEnabled(!none);
         if (auto* choose = findChild<QPushButton*>("nandChoose")) choose->setEnabled(!none);
         const bool create = zaurus && cfMode && cfMode->currentIndex() == 1;
         norLabel->setText(zaurus ? (create ? tr("CS0 font source (optional)") : tr("CS0 dump (optional)"))
-                                 : frondFirmware::runs68k(selected) ? tr("ROM image") : tr("NOR image"));
+                                 : bootNand ? tr("NAND image")
+                                 : frondFirmware::runs68k(selected) || frondFirmware::isPsion(selected) ? tr("ROM image")
+                                 : selected == Device::automatic ? tr("Firmware image") : tr("NOR image"));
         const bool rx1950 = frondFirmware::profile(selected).board == DeviceBoard5::s3c2442Rx1950;
         if (anyFirmware) anyFirmware->setVisible(rx1950);
         nandLabel->setText(zaurus ? tr("NAND backup (SYSTC300.DBK)") :
@@ -156,6 +164,7 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
         }
     };
     connect(device, &QComboBox::currentIndexChanged, this, nandShown);
+    connect(nor, &QLineEdit::textChanged, this, nandShown);
     if (cfMode) connect(cfMode, &QComboBox::currentIndexChanged, this, nandShown);
     nandShown();
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);

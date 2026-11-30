@@ -450,6 +450,21 @@ static void uartTests() {
 // FIFO, SERVICED_OUT_PKT_RDY through OUT_CSR1 with INDEX 0, the reply loaded with IN_PKT_RDY and DATA_END, the status
 // stage; SET_ADDRESS taking effect after its status; a stall; bulk IN and OUT on EP2 and EP3; AUTO_SET; FIFO counts.
 static void usbDeviceTests() {
+    {
+        // The Z22 driver resets its bulk endpoints before ending SET_CONFIGURATION.
+        S3cUsbDevice z22(true);
+        z22.reset();
+        const uint8_t configure[8] = {0, 9, 1, 0, 0, 0, 0, 0};
+        assert(z22.setup(configure) == UsbPacketResult::Ack);
+        assert(z22.write(0x184, 0x40) == S3cAccess::ok);
+        assert(z22.write(0x178, 2) == S3cAccess::ok);
+        assert(z22.write(0x1c8, 0x42) == S3cAccess::ok);
+        assert(z22.write(0x184, 0x08) == S3cAccess::ok && z22.fifo[2].empty());
+        unsigned count = 8;
+        assert(z22.in(0, nullptr, &count, true) == UsbPacketResult::Ack && count == 0);
+        assert(!z22.setConfiguration);
+    }
+
     using R = UsbPacketResult;
     S3cUsbDevice usb;
     usb.reset();
@@ -669,6 +684,68 @@ static void lcdFormatTests() {
     }
 }
 
+// The Z22's packed mode uses 32-bit DMA words, with some colours crossing a word boundary.
+static void lcdPackedStnTests() {
+    S3cIntc intc;
+    intc.reset();
+    S3cLcd lcd;
+    lcd.reset();
+    lcd.write(0x04, 0x0027c000, intc);
+    lcd.write(0x08, 0x00003b00, intc);
+    lcd.write(0x0c, 0x00000b00, intc);
+    lcd.write(0x14, 0x18340000, intc);
+    lcd.write(0x18, 0x00144b00, intc);
+    lcd.write(0x00, 0x2fc9, intc);
+    S3cLcd::Layout layout;
+    std::string why;
+    assert(lcd.layout(layout, why) && layout.width == 160 && layout.height == 160);
+    assert(layout.start == 0x30680000 && layout.lineBytes == 240 && layout.stride == 240);
+    assert(lcd.lineTicks() == 60 * 2 * 47 + 32 && lcd.frameLines() == 160);
+    lcd.advance(lcd.lineTicks() * 3, intc);
+    assert((get(lcd, 0x00) >> 18) == 156);
+
+    lcd.write(0x00, 0x2fc8, intc);
+    // An 8-pixel line has three DMA words and four bytes of padding.
+    lcd.write(0x04, 1u << 14, intc);
+    lcd.write(0x08, 2u << 8, intc);
+    lcd.write(0x18, 0x00140010, intc);
+    lcd.write(0x1c, (2u << 11) | 6, intc);
+    lcd.write(0x00, 0x2fc9, intc);
+    constexpr uint8_t encoded[][12] = {
+        {0x45, 0xf3, 0x02, 0xf1, 0x67, 0x45, 0x23, 0xf1, 0xef, 0xcd, 0xab, 0x89},
+        {0x02, 0xf1, 0x45, 0xf3, 0x23, 0xf1, 0x67, 0x45, 0xab, 0x89, 0xef, 0xcd},
+        {0xf1, 0x02, 0xf3, 0x45, 0xf1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef},
+        {0xf3, 0x45, 0xf1, 0x02, 0x45, 0x67, 0xf1, 0x23, 0xcd, 0xef, 0x89, 0xab},
+    };
+    constexpr uint32_t expected[] = {
+        0xff1100, 0x22ff33, 0x4455ff, 0x112233, 0x445566, 0x778899, 0xaabbcc, 0xddeeff,
+    };
+    uint8_t ram[32]{};
+    std::memset(ram + 16, 0xff, 12);
+    const auto memory = [&](uint32_t pa, void* out, size_t count) {
+        if (pa < 0x30680000 || uint64_t(pa) + count > 0x30680000 + sizeof ram) return false;
+        std::memcpy(out, ram + (pa - 0x30680000), count);
+        return true;
+    };
+    for (unsigned swap = 0; swap < 4; ++swap) {
+        lcd.write(0x10, swap, intc);
+        std::memcpy(ram, encoded[swap], sizeof encoded[swap]);
+        std::vector<uint32_t> pixels;
+        unsigned width, height;
+        assert(lcd.frame(memory, pixels, width, height, why) && width == 8 && height == 2);
+        assert(lcd.layout(layout, why) && layout.lineBytes == 12 && layout.stride == 16);
+        uint32_t abgr[8];
+        S3cLcd::convertLine(layout, ram, abgr, true);
+        for (unsigned x = 0; x < 8; ++x) {
+            const uint32_t c = expected[x];
+            assert(pixels[x] == c && pixels[8 + x] == 0xffffff);
+            assert(abgr[x] == (0xff000000u | (c & 0xff) << 16 | (c & 0xff00) | (c >> 16)));
+        }
+    }
+    lcd.write(0x18, 0x0014000d, intc);
+    assert(!lcd.layout(layout, why));
+}
+
 // S3cLcdView's dirty rows: a partial change, rows collecting until reset, a layout change, the LCD off.
 static void lcdViewTests() {
     S3cIntc intc;
@@ -755,6 +832,39 @@ static void lcdViewTests() {
     mem[3 * 64 + 1] ^= 0x55;
     scan(true);
     assert(view.take(first, last) && first == 0 && last == 0);
+    view.reset();
+    // A backlight change updates the same frame without changes to its source bytes.
+    const auto bright = view.pixels;
+    view.scan(8, 3, &layout, span, 0);
+    assert(view.take(first, last) && first == 0 && last == 2);
+    for (uint32_t p : view.pixels) assert(p == 0xff000000u);
+    view.reset();
+    view.scan(8, 3, &layout, span);
+    assert(view.take(first, last) && first == 0 && last == 2 && view.pixels == bright);
+    view.reset();
+    // Contrast updates unchanged source pixels, and brightness applies after contrast.
+    view.scan(8, 3, &layout, span, 255, 192);
+    assert(view.take(first, last) && first == 0 && last == 2);
+    const auto faded = view.pixels;
+    view.reset();
+    view.scan(8, 3, &layout, span, 255, 192);
+    assert(!view.take(first, last));
+    view.scan(8, 3, &layout, span, 255, 320);
+    assert(view.take(first, last) && first == 0 && last == 2);
+    for (size_t i = 0; i < bright.size(); ++i) {
+        for (unsigned shift = 0; shift < 24; shift += 8) {
+            const auto original = int((bright[i] >> shift) & 0xff);
+            assert(int((faded[i] >> shift) & 0xff) == 255 - (255 - original) * 192 / 256);
+            assert(int((view.pixels[i] >> shift) & 0xff) == std::max(0, 255 - (255 - original) * 320 / 256));
+        }
+    }
+    view.reset();
+    view.scan(8, 3, &layout, span, 0, 192);
+    assert(view.take(first, last) && first == 0 && last == 2);
+    for (uint32_t p : view.pixels) assert(p == 0xff000000u);
+    view.reset();
+    scan(true);
+    assert(view.take(first, last) && first == 0 && last == 2 && view.pixels == bright);
     view.reset();
     // LCD off: black, and the rows that weren't black are dirty.
     std::memset(mem + 3 * 64 + 128, 0, 64);
@@ -1566,6 +1676,7 @@ int main() {
     uartTests();
     usbDeviceTests();
     lcdTests();
+    lcdPackedStnTests();
     nandTests();
     nandEraseBlocksTests();
     nandImageTests();

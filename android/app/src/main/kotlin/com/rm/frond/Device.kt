@@ -158,13 +158,18 @@ data class Device internal constructor(
     fun familiesOf(slot: StorageSlot): List<CardFamily> = if (slot.stick) listOf(stickFamily) else slot.families
     val cardSupported: Boolean get() = sdSlot || memoryStick
     val cardLabel: String get() = if (storageSlot == "memory-stick") "Memory Stick" else "SD card"
+    val nandBoot: Boolean get() = detectKind == 5
     val hasNand: Boolean get() = nandSize > 0
-    // What the firmware file is called: a 68k device takes one ROM file.
-    val firmwareLabel: String get() = if (runs68k || epoc) "ROM image" else "NOR image"
+    val hasSecondaryNand: Boolean get() = hasNand && !nandBoot
+    val firmwareLabel: String get() = when {
+        nandBoot -> "NAND image"
+        runs68k || epoc -> "ROM image"
+        else -> "NOR image"
+    }
     val fastAudio: Boolean get() = fastAudioNorMd5 != null || firmwareVariants.any { it.fastAudioNorMd5 != null }
     // ARM devices use the preview on qualified firmware, otherwise the queue limits only. The Zodiac's
     // sound has neither.
-    val lowLatencyAudio: Boolean get() = sound && !runs68k && !zodiac && !epoc
+    val lowLatencyAudio: Boolean get() = sound && !runs68k && !zodiac && !epoc && !nandBoot
     val coreFlags: List<String> get() = listOf("--device", id)
     // New SD card sizes in MiB, 32 MB to the device's largest card. "2 GB" is 1886 MiB like a real 2 GB card.
     val sdSizes: List<Int> get() = if (!sdSlot) emptyList() else
@@ -180,7 +185,7 @@ data class Device internal constructor(
     val defaultEngine: Engine get() =
         if (coreDefaultsFast || zodiac || rx1950 || id == "palm-tx" || id == "palm-zire-72") Engine.FAST else Engine.EXACT
     // These cores need an explicit Exact override.
-    val coreDefaultsFast: Boolean get() = zaurus || epoc || zire31
+    val coreDefaultsFast: Boolean get() = zaurus || epoc || zire31 || nandBoot
     val buttons: List<String> get() = buttonsText.split('|')
 
     internal fun unresolvedFirmware(): Device = withFirmware(firmwareVariants.firstOrNull { !it.powerSupported })

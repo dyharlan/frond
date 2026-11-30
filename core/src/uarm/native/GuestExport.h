@@ -12,8 +12,15 @@
 class GuestExport {
  public:
     explicit GuestExport(SoC& soc, SyscallPrepareMode mode = SYSCALL_PREPARE_WAKE) : soc(soc) {
-        if (syscallDispatchPrepare(soc.GetSyscallDispatch(), mode))
+        // The Z22 may have to wake the UI task to reach its ROM PACE frame.
+        if (soc.GetDeviceType() == deviceTypePalmZ22 && syscallDispatchM68kSupport(soc.GetSyscallDispatch()))
             checkpoint = std::make_unique<ReadOnlyGuest>(soc);
+        if (!syscallDispatchPrepare(soc.GetSyscallDispatch(), mode)) {
+            if (checkpoint) checkpoint->Commit();
+            checkpoint.reset();
+            return;
+        }
+        if (!checkpoint) checkpoint = std::make_unique<ReadOnlyGuest>(soc);
     }
     bool Ready() const { return bool(checkpoint); }
     void Finish() {
