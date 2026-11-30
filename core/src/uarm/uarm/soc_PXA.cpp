@@ -453,6 +453,12 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
                 cpuCyclesInProgress(self->cpu), self->runningCyclesPerSecond);
             return pxaLcdSpitzHsync(self->lcd, now, pxaPwrClkLcdHz(self->pwrClk));
         }, this);
+        pxaGpioSetDrivenPin(gpio, 74, [](void* context) {
+            auto* self = static_cast<SocPXA*>(context);
+            const uint64_t now = self->GetTime() + self->scheduler->ElapsedNsec(
+                cpuCyclesInProgress(self->cpu), self->runningCyclesPerSecond);
+            return pxaLcdSpitzVsync(self->lcd, now, pxaPwrClkLcdHz(self->pwrClk));
+        }, this);
         pxaUartSetFuncs(ffUart, nullptr, [](uint_fast16_t value, void*) {
             std::fputc(value & 0xff, stderr);
         }, nullptr, nullptr, nullptr);

@@ -19,6 +19,7 @@ void pxaLcdResetPaletteBuffer(struct PxaLcd *lcd);
 void pxaLcdTick(struct PxaLcd *lcd);
 void pxaLcdTickSpitz(PxaLcd* lcd, uint64_t now, uint32_t clockHz, uint8_t brightness, bool qvga);
 bool pxaLcdSpitzHsync(const PxaLcd* lcd, uint64_t now, uint32_t clockHz);
+bool pxaLcdSpitzVsync(const PxaLcd* lcd, uint64_t now, uint32_t clockHz);
 
 uint32_t *pxaLcdGetPendingFrame(struct PxaLcd *lcd);
 void pxaLcdResetPendingFrame(struct PxaLcd *lcd);

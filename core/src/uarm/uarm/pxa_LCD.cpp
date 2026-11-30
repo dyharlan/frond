@@ -919,6 +919,21 @@ bool pxaLcdSpitzHsync(const PxaLcd* lcd, uint64_t now, uint32_t clockHz) {
     return pulse != ((lcd->lccr3 & (1u << 21)) != 0);
 }
 
+// L_FCLK: the VSW lines after the active lines and the end-of-frame wait, active high unless LCCR3 VSP.
+bool pxaLcdSpitzVsync(const PxaLcd* lcd, uint64_t now, uint32_t clockHz) {
+    if (!clockHz || !(lcd->lccr0 & 1)) return false;
+    const uint64_t linePeriod = pxaLcdLineTiming(lcd).total * pxaLcdPixelPeriod(lcd, clockHz) / 1000;
+    const uint32_t height = (lcd->lccr2 & 0x3ff) + 1;
+    const uint32_t vsync = ((lcd->lccr2 >> 10) & 63) + 1;
+    const uint32_t endWait = (lcd->lccr2 >> 16) & 255, beginWait = lcd->lccr2 >> 24;
+    const uint64_t frame = linePeriod * (height + vsync + endWait + beginWait);
+    if (!frame) return false;
+    const uint64_t phase = (now >= lcd->scanStart ? now - lcd->scanStart : 0) % frame;
+    const uint64_t start = linePeriod * (height + endWait);
+    const bool pulse = phase >= start && phase < start + linePeriod * vsync;
+    return pulse != ((lcd->lccr3 & (1u << 20)) != 0);
+}
+
 void pxaLcdTickSpitz(PxaLcd* lcd, uint64_t now, uint32_t clockHz, uint8_t brightness, bool qvga) {
     const bool disable = lcd->lccr0 & 0x400;
     if (!clockHz) {
