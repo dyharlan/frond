@@ -3,6 +3,7 @@
 
 #include <cstdio>
 
+#include "IrKeyboard.h"
 #include "SoC.h"
 #include "UsbHostHooks.h"
 #include "pace_patch.h"
@@ -22,6 +23,9 @@ class SocPalmZ22 final : public SoC, public RomPace {
     bool Halted() const { return halted; }
     std::string StopText() const { return machine->stopText(); }
     uint32_t Pc() const { return machine->pc(); }
+    // Fast: instructions run in Dynarmic blocks, and the delay loops skipped.
+    uint64_t JitRetired() const { return machine->jitRetired(); }
+    uint64_t DelaySkips() const { return machine->delaySkips(); }
 
     DeviceType5 GetDeviceType() override { return deviceTypePalmZ22; }
     DisplayMode GetDisplayMode() override { return DisplayMode::mode_160x160; }
@@ -57,6 +61,10 @@ class SocPalmZ22 final : public SoC, public RomPace {
     bool BatterySupported() const override { return true; }
     bool SetBattery(const BatteryPower& value) override;
     HostInfraredPort* InfraredHostPort() override;
+    // The Palm Universal Wireless Keyboard on the IR port, refused while a host IR link has it.
+    bool KeyboardAttached() const override { return irKeyboard.Attached(); }
+    void AttachKeyboard(bool value) override;
+    bool KeyboardKey(uint8_t code, bool down) override;
     UsbDevicePort GetUsbPort() { return machine->usbPort(); }
     void SetUsbCable(bool attached);
     bool UsbCableAttached() const { return machine->usbVbus(); }
@@ -88,6 +96,7 @@ class SocPalmZ22 final : public SoC, public RomPace {
     void ApplyBattery();
     void UpdateToneOutput();
     void ReplacePeripheralHosts();
+    void KickKeyboard();
     void ServicePeripheralHosts();
     void SchedulePeripheralHosts(uint64_t earliest);
     void ReleaseInput();
@@ -101,6 +110,7 @@ class SocPalmZ22 final : public SoC, public RomPace {
     MemoryBuffer nandPageBuffer{};
     S3cLcdView lcdView;
     std::unique_ptr<InfraredPort> infraredPort;
+    IrKeyboard irKeyboard;
     UsbHostHooks usbHostHooks;
     std::FILE* toneCapture{};
     uint64_t capturedFrames{}, capturedNonSilent{};

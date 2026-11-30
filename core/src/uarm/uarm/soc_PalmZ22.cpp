@@ -59,7 +59,7 @@ struct SocPalmZ22::InfraredPort final : HostInfraredPort {
     void Kick() override { soc.SchedulePeripheralHosts(Time()); }
     bool HostIoPaused() override { return soc.halted || soc.serialCheckpoints; }
     bool Sleeping() override { return soc.PowerSleeping(); }
-    bool KeyboardAttached() override { return false; }
+    bool KeyboardAttached() override { return soc.irKeyboard.Attached(); }
 
     void CheckMode() {
         auto mode = Mode();
@@ -144,6 +144,7 @@ SocPalmZ22::~SocPalmZ22() {
 }
 
 void SocPalmZ22::ReleaseInput() {
+    irKeyboard.Reset();
     keys.clear();
     jams.clear();
     for (unsigned bit = 0; bit < 8; ++bit) machine->setPin(S3cGpio::f, bit, true);
@@ -412,6 +413,28 @@ HostInfraredPort* SocPalmZ22::InfraredHostPort() {
     return infraredPort.get();
 }
 
+void SocPalmZ22::AttachKeyboard(bool value) {
+    InfraredHostPort();
+    if (value && infraredPort->hooks.read) return;
+    irKeyboard.Attach(value);
+    KickKeyboard();
+}
+
+void SocPalmZ22::KickKeyboard() {
+    if (!infraredPort || infraredPort->hooks.read || !irKeyboard.Pending()) return;
+    auto& next = machine->hostUartNextNs[1];
+    next = std::min(next, GetTime());
+    SchedulePeripheralHosts(GetTime());
+}
+
+bool SocPalmZ22::KeyboardKey(uint8_t code, bool down) {
+    // A press only reaches a listening receiver; a release always goes, so no key stays held.
+    if (down && !(infraredPort && infraredPort->ReceiveEnabled())) return false;
+    if (!irKeyboard.Key(code, down)) return false;
+    KickKeyboard();
+    return true;
+}
+
 void SocPalmZ22::ReplacePeripheralHosts() {
     if (infraredPort && infraredPort->hooks.replaced)
         infraredPort->hooks.replaced(infraredPort->hooks.context);
@@ -420,7 +443,7 @@ void SocPalmZ22::ReplacePeripheralHosts() {
 
 void SocPalmZ22::SchedulePeripheralHosts(uint64_t earliest) {
     uint64_t at = UINT64_MAX;
-    if (infraredPort && infraredPort->hooks.read && !infraredPort->HostIoPaused())
+    if (infraredPort && (infraredPort->hooks.read || irKeyboard.Pending()) && !infraredPort->HostIoPaused())
         at = machine->hostUartNextNs[1];
     if (usbHostHooks.tick && !UsbHostIoPaused()) {
         const uint64_t wake = usbHostHooks.wake ? usbHostHooks.wake(usbHostHooks.context) : GetTime();
@@ -453,6 +476,14 @@ void SocPalmZ22::ServicePeripheralHosts() {
                     }
                 }
             }
+        } else if (!hooks.read && irKeyboard.Pending() && next <= now) {
+            // Keyboard packets at its own 9600 baud pace, held while the receiver is off or full.
+            next = now + 1145834;
+            if (ir.ReceiveEnabled() && machine->uarts[1].rxRoom()) {
+                const uint_fast16_t byte = irKeyboard.Read(now);
+                if (!(byte & ~0xffu)) machine->uartReceive(1, uint8_t(byte));
+            }
+            if (!irKeyboard.Pending()) next = UINT64_MAX;
         }
     }
     if (usbHostHooks.tick && !UsbHostIoPaused() &&

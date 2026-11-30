@@ -192,11 +192,12 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
      {true, "zire31", 160, 160, 64, 56, "Calendar|Contacts||",
       "up|down|left|right|centre|app1|app2|home|menu|power", 12, 177, 12, 208, false, true, false, "", "zire31"},
      0, 0, 200000000},
-    // Samsung S3C2410 boots this Palm directly from its small-page NAND.
+    // Samsung S3C2410 boots this Palm directly from its small-page NAND. Its ROM has no PPP or Network panel, so
+    // no infrared phone; the infrared keyboard needs the add-on driver like the other Palms.
     {deviceTypePalmZ22, "palm-z22", "Palm Z22", DeviceGroup5::palmOs5, 200510, DeviceCohort5::z22Nand,
      DeviceSupport5::experimentalDesktop, DeviceDetect5::nandBoot, deviceCompanyPalm5,
      0x50303531 /* P051 */, DeviceBoard5::s3c2410Z22, DeviceArt::palmZ22,
-     {false, false, false, true, false, true, false, true},
+     {false, true, false, true, false, true, false, true},
      0, palmZ22NandBytes5, 16u << 20, 16u << 20, DisplayMode::mode_160x160, 1u << 1, true,
      DeviceNorLayout5::any, 0, 0, false, 0, 0,
      {true, "z22", 160, 160, 68, 54, "Calendar|Contacts||",
