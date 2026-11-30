@@ -48,8 +48,12 @@ static void pxaRtcPrvUpdateInterrupts(struct PxaRtc *rtc) {
     pxaIcInt(rtc->ic, PXA_I_RTC_HZ, !!(rtc->RTSR & 2));
 }
 
+uint32_t (*pxaRtcUnixNow)() = nullptr;
+
+static uint32_t pxaRtcHostNow() { return pxaRtcUnixNow ? pxaRtcUnixNow() : uint32_t(std::time(nullptr)); }
+
 static uint64_t pxaRtcCounter(const PxaRtc* rtc) {
-    return rtc->unixEpoch ? uint32_t(std::time(nullptr)) + rtc->counterOffset : palmEpochSeconds();
+    return rtc->unixEpoch ? pxaRtcHostNow() + rtc->counterOffset : palmEpochSeconds();
 }
 
 static void pxaRtcAlarmMatch(PxaRtc* rtc) {
@@ -113,7 +117,7 @@ static bool pxaRtcPrvMemAccessF(void *userData, uint32_t pa, uint_fast8_t size, 
         switch (pa) {
             case 0:
                 if (rtc->unixEpoch) {
-                    rtc->counterOffset = val - uint32_t(std::time(nullptr));
+                    rtc->counterOffset = val - pxaRtcHostNow();
                     rtc->lastAlarmCheck = val;
                     if (val == rtc->RTAR) pxaRtcAlarmMatch(rtc);
                     pxaRtcPrvUpdateInterrupts(rtc);
