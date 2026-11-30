@@ -104,6 +104,8 @@ class FirmwareInputTest : public QObject {
         QVERIFY(nand.flush());
         QCOMPARE(frondFirmware::detectDevice(path), Device::z22);
         QCOMPARE(frondFirmware::deviceFromId("palm-z22"), Device::z22);
+        QVERIFY(frondFirmware::serialAbsent(Device::z22) && frondFirmware::serialAbsent(Device::zire31));
+        QVERIFY(!frondFirmware::serialAbsent(Device::e2));
         Device resolved = Device::automatic;
         QVERIFY(frondFirmware::validateFiles(Device::automatic, path, {}, &resolved).isEmpty());
         QCOMPARE(resolved, Device::z22);

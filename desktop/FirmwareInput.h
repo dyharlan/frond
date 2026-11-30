@@ -190,8 +190,11 @@ inline QString importWarning(Device device, const QString& nandPath, bool anyFir
     return rx1950OsImage(nandPath) == Rx1950Os::other ? rx1950OsWarning() : QString();
 }
 
-// Hardware a device doesn't have at all, which is left out rather than greyed: the Zire 72 has no serial port.
-inline bool serialAbsent(Device device) { return device == Device::zire72 || device == Device::zire31; }
+// Hardware a device doesn't have at all, which is left out rather than greyed: the Zire 72, Zire 31 and Z22
+// have no serial port (USB only).
+inline bool serialAbsent(Device device) {
+    return device == Device::zire72 || device == Device::zire31 || device == Device::z22;
+}
 // The connector or cradle has a separate HotSync button on these boards.
 inline bool hasHotSyncButton(Device device) { return deviceProfileHasHotSyncButton5(int(device)); }
 
