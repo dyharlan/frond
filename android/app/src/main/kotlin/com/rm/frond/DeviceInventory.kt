@@ -318,6 +318,7 @@ internal val deviceInventory = listOf(
         wifiOnlyNetwork = false,
         clieGamepad = false,
         serialKeyboard = false,
+        directPpp = false,
         detectKind = 5,
         companyId = 1348562029L,
         halId = 1345336625L,

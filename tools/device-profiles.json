@@ -562,6 +562,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
