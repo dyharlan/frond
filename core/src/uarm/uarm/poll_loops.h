@@ -11,7 +11,7 @@
 // A pass changes only the loaded register, the counter and the flags. Matched by these instructions, from
 // the head (the load) to the branch back, wherever they sit.
 
-enum class PollLoopKind : uint8_t { e2NandReady, e2NandBusy };
+enum class PollLoopKind : uint8_t { e2NandReady, e2NandBusy, spitzVsyncLow, spitzVsyncHigh };
 
 struct PollLoop {
     PollLoopKind kind;
@@ -37,6 +37,25 @@ constexpr uint32_t kPollLoopE2NandBusy[] = {0xe5921000, 0xe2011c80, 0xe3510000,
 constexpr PollLoop kPollLoops[] = {
     {PollLoopKind::e2NandReady, kPollLoopE2NandReady, 3, 0, 1, 0x8000, false, kNoCounter, 0},
     {PollLoopKind::e2NandBusy, kPollLoopE2NandBusy, 6, 1, 2, 0x8000, true, 0, 500},
+};
+
+// SL-C3000 Sharp kernel idle at c0030bcc and c0030c30: wait for VSYNC (GPIO 74, GPLR2 bit 10) to go high, then
+// low, leaving early if the LCD is off (LCCR0 bit 0 through r4), an ICPR bit of r0 is set (through ip) or
+// OSCR reaches OSMR0 (through r1). Each pass reloads everything it tests, so a skip leaves the registers as
+// they are. Skipped through cpuSetVsyncWait only.
+// ldr r3, [r4]; tst r3, #1; beq out; ldr r3, [lr, #8]; tst r3, #0x400; bne (low) / beq (high) out;
+// ldr r3, [ip, #16]; tst r3, r0; bne out; ldr r2, [r1, #16]; ldr r3, [r1]; cmp r2, r3; bcc head.
+constexpr uint32_t kPollLoopSpitzVsyncLow[] = {0xe5943000, 0xe3130001, 0x0a000009, 0xe59e3008, 0xe3130b01,
+                                               0x1a000006, 0xe59c3010, 0xe1130000, 0x1a000003, 0xe5912010,
+                                               0xe5913000, 0xe1520003, 0x3afffff2};
+constexpr uint32_t kPollLoopSpitzVsyncHigh[] = {0xe5943000, 0xe3130001, 0x0a000009, 0xe59e3008, 0xe3130b01,
+                                                0x0a000006, 0xe59c3010, 0xe1130000, 0x1a000003, 0xe5912010,
+                                                0xe5913000, 0xe1520003, 0x3afffff2};
+
+// The SL-C3000's loops, matched only with cpuSetVsyncWait and kept out of kPollLoops (the ROM level polls).
+constexpr PollLoop kSpitzLoops[] = {
+    {PollLoopKind::spitzVsyncLow, kPollLoopSpitzVsyncLow, 13, 3, 4, 0x400, false, kNoCounter, 0},
+    {PollLoopKind::spitzVsyncHigh, kPollLoopSpitzVsyncHigh, 13, 3, 4, 0x400, true, kNoCounter, 0},
 };
 
 // What a pass that stays in the loop costs, and in *load what its load costs. Every instruction of a
@@ -75,6 +94,9 @@ inline uint32_t pollAfter(const PollLoop &l, uint32_t v, uint32_t passes, uint32
             return (d & 0x80000000u) | (d ? 0 : 0x40000000u) | (a >= b ? 0x20000000u : 0) |
                    ((((a ^ b) & (a ^ d)) >> 31) << 28);
         }
+        case PollLoopKind::spitzVsyncLow:
+        case PollLoopKind::spitzVsyncHigh:
+            break;
     }
     return flags;
 }

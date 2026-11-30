@@ -39,6 +39,9 @@ FrondJit *jitCreate(ArmCpu *cpu, bool singleStep);
 // compile thread with the guest thread waiting, so Fast runs repeat exactly (FROND_JIT_SYNC=1
 // does the same). Without it, blocks compile in the background and runs don't repeat.
 void jitSetSync(bool sync);
+// A board's own hot count (times a block's start is reached before it's compiled), in place of
+// kHot. FROND_JIT_HOT and the single-step JIT keep theirs.
+void jitSetHot(FrondJit *jit, uint32_t hot);
 void jitExecutionCounts(const FrondJit* jit, uint64_t* blocks, uint64_t* instructions);
 void jitSetExecutionCounts(FrondJit* jit, uint64_t blocks, uint64_t instructions);
 void jitDestroy(FrondJit *jit);

@@ -37,6 +37,8 @@
 #include "sdcard.h"
 #include "NandFile.h"
 #include "host-profile.h"
+#include "pxa_RTC.h"
+#include "spitz_nand.h"
 
 namespace {
 SoC* clockSoc = nullptr;
@@ -137,7 +139,7 @@ struct Machine {
 bool pxaBoard(DeviceBoard5 board) {
     return board==DeviceBoard5::pxa255E2 || board==DeviceBoard5::pxa270Tx ||
            board==DeviceBoard5::pxa270Zire72 || board==DeviceBoard5::pxa250SonyTG50 ||
-           board==DeviceBoard5::pxa255Zire31;
+           board==DeviceBoard5::pxa255Zire31 || board==DeviceBoard5::pxa270Spitz;
 }
 
 uint32_t ramSizeFromMemorySize(uint32_t memorySize) {
@@ -622,6 +624,12 @@ void runRevo(Machine& m, bool coldBoot, const char* replayArg, uint64_t duration
 uint64_t palmEpochSeconds() {
     return epoch + (clockSoc ? (clockSoc->GetTime()-clockStart)/1000000000ull : 0);
 }
+// The Zaurus RTC counts Unix seconds: the same guest-timed clock, local time taken as UTC.
+// The Zaurus RTC's Unix time; a Palm epoch time before 1970 reads as 1970.
+uint32_t benchUnixNow() {
+    const uint64_t palm=palmEpochSeconds();
+    return palm<2082844800ull ? 0 : uint32_t(palm-2082844800ull);
+}
 
 int main(int argc, char** argv) {
     // Fast compiles where asked for, so runs repeat. BENCH_JIT_ASYNC=1 compiles on the compile
@@ -645,18 +653,19 @@ int main(int argc, char** argv) {
             replay(argv[2],number(argv[3],600000),display.width,display.height+(zodiac?0:display.graffitiHeight),zodiac);
             return 0;
         }
-        std::string deviceName, nandPath, sdPath;
+        std::string deviceName, nandPath, sdPath, microdrivePath;
         int skip=0;
         while (argc>skip+2 && (std::string(argv[skip+1])=="--device" || std::string(argv[skip+1])=="--nand" ||
-                               std::string(argv[skip+1])=="--sd")) {
+                               std::string(argv[skip+1])=="--sd" || std::string(argv[skip+1])=="--microdrive")) {
             const std::string option=argv[skip+1];
-            (option=="--device"?deviceName:option=="--nand"?nandPath:sdPath)=argv[skip+2];
+            (option=="--device"?deviceName:option=="--nand"?nandPath:option=="--sd"?sdPath:microdrivePath)=argv[skip+2];
             skip+=2;
         }
+        pxaRtcUnixNow=benchUnixNow;
         char** arg=argv+skip;  // arg[1] is SESSION
         const int count=argc-skip;
         if (count!=7 && count!=8)
-            throw std::runtime_error("usage: benchmark-replay [--device NAME] [--nand NAND] [--sd CARD (Zodiac)] SESSION|NOR REPLAY|- MILLISECONDS MHZ|original on|off NEW-output-dir [palm-epoch-seconds]");
+            throw std::runtime_error("usage: benchmark-replay [--device NAME] [--nand NAND] [--sd CARD (Zodiac)] [--microdrive IMAGE (Zaurus)] SESSION|NOR REPLAY|- MILLISECONDS MHZ|original on|off NEW-output-dir [palm-epoch-seconds]");
         const auto duration=number(arg[3],600000);
         if (!duration) throw std::runtime_error("duration must be positive");
         const std::string soundArg=arg[5];
@@ -689,7 +698,24 @@ int main(int argc, char** argv) {
             }
         }
         if (!sdPath.empty()) throw std::runtime_error("--sd is for a Zodiac cold boot only");
-        if (coldBoot) { m=loadNor(std::move(data),deviceName,nandPath); data={}; }
+        const auto* named=deviceName.empty()?nullptr:deviceProfileNamed5(deviceName.c_str());
+        // A Zaurus cold boot: SESSION is its SYSTC300.DBK or raw NAND, started from the stock zImage with no CS0 PROM.
+        if (coldBoot && named && named->board==DeviceBoard5::pxa270Spitz) {
+            if (!nandPath.empty()) throw std::runtime_error("give the Zaurus NAND backup as the main input");
+            m.device=DeviceType5(named->deviceType);
+            if (data.size()==spitzNandRawSize) m.nand=std::move(data);
+            else if (!spitzImportDbk(data.data(),data.size(),m.nand)) throw std::runtime_error("expected an SL-C3000 SYSTC300.DBK or raw NAND");
+            // BENCH_SPITZ_PROM=CS0: power on through the 8 MiB CS0 dump instead.
+            if (const char* prom=std::getenv("BENCH_SPITZ_PROM"); prom && *prom) {
+                m.nor=readFile(prom);
+                if (m.nor.size()!=named->norSize) throw std::runtime_error("expected an 8 MiB SL-C3000 CS0 dump");
+            } else {
+                m.nor.assign(named->norSize,0xff);
+            }
+            m.ramSize=named->minRam;
+            data={};
+        }
+        if (coldBoot && m.device==deviceTypeInvalid) { m=loadNor(std::move(data),deviceName,nandPath); data={}; }
         const auto checkInputs=[&](DeviceType5 device) {
             const uint64_t mips=std::string(arg[4])=="original"?deviceProfileOriginalHz5(device)/1000000:number(arg[4],3000);
             if (!mips) throw std::runtime_error("MHz must be positive");
@@ -709,9 +735,19 @@ int main(int argc, char** argv) {
         const int width=display.width, height=display.height;
 
         const auto board=deviceProfile5(device)->board;
-        const bool pxa270=board==DeviceBoard5::pxa270Tx || board==DeviceBoard5::pxa270Zire72;
+        const bool spitz=board==DeviceBoard5::pxa270Spitz;
+        const bool pxa270=board==DeviceBoard5::pxa270Tx || board==DeviceBoard5::pxa270Zire72 || spitz;
         auto soc=std::make_unique<SocPXA>(device,m.ramSize,m.nor.data(),m.nor.size(),
-                   m.nand.empty()?nullptr:m.nand.data(),m.nand.size(),-1,pxa270?2:deviceGetSocRev());
+                   m.nand.empty()?nullptr:m.nand.data(),m.nand.size(),-1,pxa270?2:deviceGetSocRev(),!coldBoot);
+        // BENCH_MICRODRIVE_WRITABLE=1 lets the guest write to the --microdrive image: give it a fresh copy each run.
+        const char* writableEnv=std::getenv("BENCH_MICRODRIVE_WRITABLE");
+        const bool microdriveWritable=writableEnv && std::string(writableEnv)=="1";
+        if (!microdrivePath.empty() && (!spitz || !soc->MountMicrodrive(microdrivePath.c_str(),microdriveWritable)))
+            throw std::runtime_error("the Microdrive image did not open");
+        if (spitz && !coldBoot && microdrivePath.empty()) {
+            const auto own=m.folder/frondMachine::microdriveSibling;
+            if (!soc->MountMicrodrive(own.c_str(),false)) throw std::runtime_error("the session's Microdrive did not open");
+        }
         const bool original=std::string(arg[4])=="original";
         soc->SetFollowCoreClock(original);
         for (const auto& media : m.media)

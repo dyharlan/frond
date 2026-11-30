@@ -471,6 +471,16 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
                 cpuCyclesInProgress(self->cpu), self->runningCyclesPerSecond);
             return pxaLcdSpitzHsync(self->lcd, now, pxaPwrClkLcdHz(self->pwrClk));
         }, this);
+        pxaGpioSetDrivenPin(gpio, 74, [](void* context) {
+            auto* self = static_cast<SocPXA*>(context);
+            const uint64_t now = self->GetTime() + self->scheduler->ElapsedNsec(
+                cpuCyclesInProgress(self->cpu), self->runningCyclesPerSecond);
+            return pxaLcdSpitzVsync(self->lcd, now, pxaPwrClkLcdHz(self->pwrClk));
+        }, this);
+        cpuSetVsyncWait(cpu, SpitzVsyncWaitCB, this);
+        // Linux drops user code at every process switch; compiling only blocks reached 16 times
+        // cut sync Fast time 17% on the busy replay.
+        cpuSetJitHot(cpu, 16);
         pxaUartSetFuncs(ffUart, nullptr, [](uint_fast16_t value, void*) {
             std::fputc(value & 0xff, stderr);
         }, nullptr, nullptr, nullptr);
@@ -1856,6 +1866,36 @@ bool SocPXA::OscrPeekCB(void* ctx, uint32_t cycles, uint32_t* oscr) {
 // The Fast poll skip's look at a GPIO level register (cpuSetPollPeek).
 bool SocPXA::GpioPeekCB(void* ctx, uint32_t pa, uint32_t* value) {
     return pxaGpioPeekLevel(static_cast<SocPXA*>(ctx)->gpio, pa, value);
+}
+// The Fast skip's look at the SL-C3000 VSYNC wait (cpuSetVsyncWait). ICPR changes only at scheduler
+// events; VSYNC, OSCR and the timer matches go by the time a read happens, each later read no likelier to
+// stay, so the span is the first cycle count at which one of them would leave.
+uint32_t SocPXA::SpitzVsyncWaitCB(void* ctx, uint32_t cycles, bool high, uint32_t mask, uint32_t limit) {
+    auto* self = static_cast<SocPXA*>(ctx);
+    if (pxaIcPeekPending(self->ic) & mask) return 0;
+    const auto nsAt = [&](uint32_t c) {
+        return self->GetTime() + self->scheduler->ElapsedNsec(c, self->runningCyclesPerSecond);
+    };
+    const uint64_t start = nsAt(cycles);
+    uint64_t edge;
+    if (!pxaLcdSpitzVsyncSpan(self->lcd, start, pxaPwrClkLcdHz(self->pwrClk), high, &edge)) return 0;
+    const uint32_t match0 = pxaTimrPeekMatch0(self->tmr);
+    uint32_t first;
+    if (!pxaTimrPeek(self->tmr, self->TimerElapsedAt(cycles), &first) || first >= match0) return 0;
+    const auto stays = [&](uint32_t c) {
+        uint32_t oscr;
+        return nsAt(cycles + c) < start + edge && pxaTimrPeek(self->tmr, self->TimerElapsedAt(cycles + c), &oscr) &&
+               oscr >= first && oscr < match0;
+    };
+    if (stays(limit)) return limit;
+    // Below lo stays, hi leaves.
+    uint32_t lo = 1, hi = limit;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (stays(mid)) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
 }
 void SocPXA::TimerRescheduleCB(void* ctx) {
     auto* self = static_cast<SocPXA*>(ctx);

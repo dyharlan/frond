@@ -362,6 +362,9 @@ struct ArmCpu {
     IdleMatch pollMatch[2];
     bool (*pollPeek)(void *, uint32_t, uint32_t *);
     void *pollPeekContext;
+    // The SL-C3000 VSYNC wait's span for the poll skip (cpuSetVsyncWait). Host binding, never saved.
+    uint32_t (*vsyncWait)(void *, uint32_t, bool, uint32_t, uint32_t);
+    void *vsyncWaitContext;
     bool sleeping;
     bool arm920WaitEnabled, arm920Waiting;
 
@@ -7118,6 +7121,16 @@ void cpuJitPollSkips(uint64_t *skips, uint64_t *cycles) {
     *cycles = cpuPrvPollSkipCycles;
 }
 
+void cpuSetJitHot(ArmCpu *cpu, uint32_t hot) {
+    if (cpu->jit) jitSetHot(cpu->jit, hot);
+}
+
+void cpuSetVsyncWait(ArmCpu *cpu, uint32_t (*span)(void *, uint32_t, bool, uint32_t, uint32_t), void *context) {
+    cpu->vsyncWait = span;
+    cpu->vsyncWaitContext = context;
+    cpuPrvIdleForget(cpu);
+}
+
 void cpuSetPollPeek(ArmCpu *cpu, bool (*peek)(void *, uint32_t, uint32_t *), void *context) {
     cpu->pollPeek = peek;
     cpu->pollPeekContext = context;
@@ -7150,8 +7163,16 @@ static const PollLoop *cpuPrvPollLoopAt(ArmCpu *cpu, uint32_t pc, bool thumb, Ar
             if (match) *match = &m;
             return m.poll;
         }
-    for (const PollLoop &l : kPollLoops) {
-        if (!cpuPrvPollCodeAt(cpu, pc, l)) continue;
+    const auto find = [&]() -> const PollLoop * {
+        for (const PollLoop &l : kPollLoops)
+            if (cpuPrvPollCodeAt(cpu, pc, l)) return &l;
+        if (cpu->vsyncWait)
+            for (const PollLoop &l : kSpitzLoops)
+                if (cpuPrvPollCodeAt(cpu, pc, l)) return &l;
+        return nullptr;
+    };
+    if (const PollLoop *found = find()) {
+        const PollLoop &l = *found;
         // Kept in the slot already at pc, else an empty one, else one not at a current head.
         ArmCpu::IdleMatch *slot = &cpu->pollMatch[0];
         for (auto &m : cpu->pollMatch)
@@ -7175,6 +7196,46 @@ static const PollLoop *cpuPrvPollLoopAt(ArmCpu *cpu, uint32_t pc, bool thumb, Ar
     return nullptr;
 }
 
+// The SL-C3000 VSYNC wait (kSpitzLoops) at its head: the passes whose every read the span callback says
+// stays go at once, each charged its instructions and the region charges of its five loads, up to all but
+// the last pass that fits in left. Each pass reloads what it tests, so the registers stay as they are and
+// the pass after the skip runs as usual. Returns the cycles passed, 0 if none.
+static uint32_t cpuPrvVsyncWaitSkip(ArmCpu *cpu, const PollLoop &l, ArmCpu::IdleMatch *match, uint32_t left) {
+    uint32_t *r = cpu->regs;
+    if (!cpu->vsyncWait || !cpu->cyclesInProgress) return 0;
+    // LCCR0, GPLR2, ICPR, OSCR and OSMR0, through r4, lr + 8, ip + 16, r1 + 16 and r1.
+    static constexpr uint32_t kPa[5] = {0x44000000, 0x40e00008, 0x40d00010, 0x40a00010, 0x40a00000};
+    const uint32_t va[5] = {r[4], r[14] + 8, r[12] + 16, r[1] + 16, r[1]};
+    uint32_t charges = 0;
+    for (int i = 0; i < 5; i++) {
+        const MMUTranslateResult t = mmuTranslateCached<false, true>(cpu->memorySystem.mmu, va[i], cpu->privileged);
+        if (!MMU_TRANSLATE_RESULT_OK(t) || MMU_TRANSLATE_RESULT_PA(t) != kPa[i]) return 0;
+        if (cpu->costMemory) charges += cpu->regionCharge[cost::pxaRegion(kPa[i])][0];
+    }
+    const bool on = cpu->ic->costOn;
+    const cost::Core core = cost::Core(cpu->costCore);
+    uint32_t pass, load;
+    if (match) {
+        const uint32_t key = ((uint32_t(on) << 8) | cpu->costCore) + 1;
+        if (match->costKey != key) {
+            match->costKey = key;
+            match->cost[0] = pollPassCost(l, on, core, &match->cost[1]);
+        }
+        pass = match->cost[0];
+    } else {
+        pass = pollPassCost(l, on, core, &load);
+    }
+    pass += charges;
+    const uint32_t most = (left - 1) / pass;
+    if (!most) return 0;
+    const uint32_t now = *cpu->cyclesInProgress + cpu->jitHint.pending;
+    const uint32_t passes = cpu->vsyncWait(cpu->vsyncWaitContext, now, l.staysSet, r[0], most * pass) / pass;
+    if (!passes) return 0;
+    cpuPrvPollSkips++;
+    cpuPrvPollSkipCycles += uint64_t(passes) * pass;
+    return passes * pass;
+}
+
 // At a poll loop's head (cpuJitPlain leaves it to the interpreter, so a run stops there), the passes that
 // stay in the loop go at once, each charged what it costs, up to all but the last pass that fits in left,
 // or up to the pass its counter leaves on. The polled level changes only at scheduler events, which come
@@ -7190,6 +7251,8 @@ static uint32_t cpuPrvPollSkip(ArmCpu *cpu, uint32_t left) {
     ArmCpu::IdleMatch *match;
     const PollLoop *l = cpuPrvPollLoopAt(cpu, pc, false, &match);
     if (!l) return 0;
+    if (l->kind == PollLoopKind::spitzVsyncLow || l->kind == PollLoopKind::spitzVsyncHigh)
+        return cpuPrvVsyncWaitSkip(cpu, *l, match, left);
     const uint32_t va = r[l->base];
     if (va & 3) return 0;
     const MMUTranslateResult t = mmuTranslateCached<false, true>(cpu->memorySystem.mmu, va, cpu->privileged);
@@ -7234,7 +7297,8 @@ bool cpuJitPlain(ArmCpu *cpu, uint32_t pc, uint32_t word, bool thumb) {
         return false;
     }
     // A poll loop's head ends a run, for cpuPrvPollSkip.
-    if (cpuPrvPollFirst(word, thumb) && cpuPrvPollLoopAt(cpu, pc, thumb)) {
+    if ((cpuPrvPollFirst(word, thumb) || (cpu->vsyncWait && !thumb && word == kPollLoopSpitzVsyncLow[0])) &&
+        cpuPrvPollLoopAt(cpu, pc, thumb)) {
         if (pc != cpu->pollHeads[0] && pc != cpu->pollHeads[1]) {
             cpu->pollHeads[1] = cpu->pollHeads[0];
             cpu->pollHeads[0] = pc;
@@ -7636,6 +7700,8 @@ void cpuSetDelayTimer(ArmCpu *, uint32_t, bool (*)(void *, uint32_t, uint32_t *)
 void cpuSetPollSkip(bool) {}
 void cpuJitPollSkips(uint64_t *skips, uint64_t *cycles) { *skips = *cycles = 0; }
 void cpuSetPollPeek(ArmCpu *, bool (*)(void *, uint32_t, uint32_t *), void *) {}
+void cpuSetVsyncWait(ArmCpu *, uint32_t (*)(void *, uint32_t, bool, uint32_t, uint32_t), void *) {}
+void cpuSetJitHot(ArmCpu *, uint32_t) {}
 bool cpuArm920SetJit(ArmCpu *, bool on) { return !on; }
 bool cpuArm920JitOn(const ArmCpu *) { return false; }
 void cpuArm920DropJit(ArmCpu *) {}

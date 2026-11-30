@@ -2762,6 +2762,13 @@ static uint32_t jitPrvHot() {
     return kHot;
 }
 
+void jitSetHot(FrondJit *j, uint32_t hot) {
+    const char *v = getenv("FROND_JIT_HOT");
+    if ((v && *v) || j->singleStep || j->hot == 1 || !hot) return;
+    j->hot = hot;
+    jitPrvEach(j, [&](Env &e) { e.hot = hot; });
+}
+
 // Compile thread: on, unless FROND_JIT_THREAD=0 (compiles in place, as before). Sync mode
 // (FROND_JIT_SYNC=1 or jitSetSync) waits for each compile where it was asked for, so runs
 // stop at the same places every time; tests and replays use it.
