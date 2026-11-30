@@ -1062,6 +1062,7 @@ MainWindow::MainWindow(const QString& core, const QString& core68k)
                "F1: Home\nF2: Calendar\nF3: Contacts\nF4: Web\n"
                "On the Tungsten E2 and E3, F1 to F4 are Calendar, Contacts, Tasks and Note Pad.\n"
                "On the Zire 72, F1 to F4 are Calendar, Contacts, Music and Camera, and F5 is the side voice button.\n"
+               "On the Zire 31, F1 and F2 are Calendar and Contacts.\n"
                "On the Sony CLIÉ TG50, F1 to F4 are Date Book, Address, To Do and Memo Pad, F5 is the voice button, F6 is Home, and left and right Alt are Blue and Red.\n"
                "On the Sony CLIÉ T415, F1 to F4 are Date Book, Address, To Do and Memo Pad, Page Up and Page Down turn the Jog Dial, End presses it, and Home is the Jog Dial's Back.\n"
                "On the Tapwave Zodiac, the arrow keys push the stick, Enter and F10 press its centre, F1 to F4 are the Action buttons (bottom, right, left, top), F6 is Home, F7 is Function, and F8 and F9 are the left and right triggers.\n"
@@ -3418,7 +3419,8 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
         if (!option.isEmpty()) arguments << option;
     }
     // Draw a 160-pixel Palm LCD at twice its pixel size at 1×.
-    const bool lowRes = frondFirmware::profile(startDevice).frontend.width == 160;
+    const auto& lcd = frondFirmware::profile(startDevice).frontend;
+    const bool lowRes = lcd.width == 160 || (m68k && lcd.height == 160);
     arguments << "--window-scale" << QString::number(runningPreferences.scale / (lowRes ? 2.0 : 4.0));
     // The Palm's window follows Frond's window when it is embedded.
     embedWanted = runningRules::embedPossible(QGuiApplication::platformName(), qEnvironmentVariableIsSet("FROND_TRY_EMBED"));

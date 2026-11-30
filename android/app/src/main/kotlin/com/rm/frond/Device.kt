@@ -133,7 +133,7 @@ data class Device internal constructor(
     val listLabel: String get() = label
 
     // The real Zire 72 has no serial port, so it's left out of the list rather than greyed.
-    val serialAbsent: Boolean get() = id == "palm-zire-72"
+    val serialAbsent: Boolean get() = id == "palm-zire-72" || id == "palm-zire-31"
     // The Palm infrared keyboard. The Dana's and the Revo's keyboards are built in.
     val infraredKeyboard: Boolean get() = keyboard && !isDana() && !epoc
     // A CLIE with the jog side tab gets the Jog controls choice; with a silkscreen it has no

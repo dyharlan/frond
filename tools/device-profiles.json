@@ -472,7 +472,7 @@
       "microphone": false,
       "vibrate": false,
       "serial": false,
-      "keyboard": false,
+      "keyboard": true,
       "usb": true,
       "infrared": true,
       "bluetooth": false,
