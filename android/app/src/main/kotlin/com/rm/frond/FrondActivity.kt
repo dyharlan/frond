@@ -357,7 +357,7 @@ open class FrondActivity : SDLActivity() {
         val infraredListen = InfraredChoice.listen(machineSettings.infrared) != null && launchDevice().infrared
         val infraredLink = InfraredChoice.linkId(machineSettings.infrared) != null || infraredPhone || infraredPrinter || infraredSync || infraredListen
         val serialModem = machineSettings.serial == InfraredChoice.MODEM && launchDevice().modem
-        val serialPpp = machineSettings.serial == InfraredChoice.PPP && launchDevice().runs68k && launchDevice().serialPort
+        val serialPpp = machineSettings.serial == InfraredChoice.PPP && launchDevice().directPpp && launchDevice().serialPort
         val serialSync = machineSettings.serial == InfraredChoice.SYNC_MANAGER &&
             launchDevice().serialPort && SyncProtocol.cradleHotSync(launchDevice())
         val serialWired = InfraredChoice.linkId(machineSettings.serial) != null && launchDevice().serialPort

@@ -861,7 +861,8 @@ void MachineSettings::setDevice(Device device) {
         frondLink::setPppChoice(serial, hasSerial && frondFirmware::directPpp(device));
         frondLink::setKeyboardChoice(serial, known && frondFirmware::runs68k(device) && frondFirmware::capabilities(device).serial,
                                      known && frondFirmware::serialKeyboard(device));
-        if (const int at = serial->findData(mode); at >= 0) serial->setCurrentIndex(at);
+        const int at = serial->findData(mode);
+        serial->setCurrentIndex(at >= 0 ? at : std::max(0, serial->findData("off")));
     }
     for (QWidget* w : {static_cast<QWidget*>(serialLabel), static_cast<QWidget*>(serial)}) w->setVisible(hasSerial);
     serialPort->setVisible(hasSerial && serial->currentData() == "tcp");

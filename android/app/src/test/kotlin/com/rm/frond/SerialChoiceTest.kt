@@ -131,6 +131,13 @@ class SerialChoiceTest {
         for (id in listOf("pilot-2mb-upgrade", "pilot-original-2mb-upgrade")) assertEquals(id, true, requireNotNull(Device.byId(id)).serialKeyboard)
     }
 
+    @Test fun pppFallsBackToOffOnAPilotWithoutNetLib() {
+        val iii = requireNotNull(Device.byId("palm-iii"))
+        val personal = requireNotNull(Device.byId("pilot-personal"))
+        assertEquals(InfraredChoice.OFF, MachineSettings(serial = InfraredChoice.PPP).forDevice(iii, personal).serial)
+        assertEquals(InfraredChoice.PPP, MachineSettings(serial = InfraredChoice.PPP).forDevice(personal, iii).serial)
+    }
+
     @Test fun irHotSyncFollowsTheRomTheMachineLastRan() {
         val iii = requireNotNull(Device.byId("palm-iii"))
         assertEquals(true, InfraredChoice.offerIrSync(iii, MachineSettings()))
