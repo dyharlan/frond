@@ -69,7 +69,33 @@
       "rom": "Palm/Z22/Palm-Z22-nand.bin",
       "device": "palm-z22",
       "ms": 10000,
-      "mips": "original"
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 10000583481,
+          "cycles": 2000116696,
+          "instructions": 1018488539,
+          "jit_instructions": 0,
+          "lcd_frames": 69,
+          "changed_frames": 69,
+          "pcm_frames": 0,
+          "frame_sequence_hash": "2420d445cef89c8e",
+          "pcm_hash": "cbf29ce484222325",
+          "input": "14233cf431ba5c7e"
+        },
+        "fast": {
+          "guest_ns": 10000583481,
+          "cycles": 2000116696,
+          "instructions": 1018488539,
+          "jit_instructions": 450281626,
+          "lcd_frames": 69,
+          "changed_frames": 69,
+          "pcm_frames": 0,
+          "frame_sequence_hash": "2420d445cef89c8e",
+          "pcm_hash": "cbf29ce484222325",
+          "input": "14233cf431ba5c7e"
+        }
+      }
     },
     "zire31-boot": {
       "rom": "Palm/Zire-31/Palm-Zire-31-nor.bin",
