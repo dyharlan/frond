@@ -774,9 +774,9 @@ uint32_t SocPXA::DispatchTicks(uint32_t clientType, uint32_t batchedTicks) {
                                 deviceSpitzPanelBrightness(dev), deviceSpitzPanelQvga(dev));
             else {
                 if (type == deviceTypeZire31) {
-                    // The ROM programs PWM0 with period 56 and duty 15 (Low) or 44 (High); full until it does.
+                    // The ROM programs PWM0 with duty 15 (Low) or 44 (High) of period 56; High is full. Full until the period is set.
                     const auto regs = pxaPwmRegisters(pwm[0]);
-                    pxaLcdSetBrightness(lcd, regs.period ? std::min<uint32_t>(255, 255 * regs.duty / regs.period) : 255);
+                    pxaLcdSetBrightness(lcd, regs.period ? std::min<uint32_t>(255, 255 * regs.duty / 44) : 255);
                 }
                 pxaLcdTick(lcd);
             }
