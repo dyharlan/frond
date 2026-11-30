@@ -920,7 +920,9 @@ bool pxaLcdSpitzHsync(const PxaLcd* lcd, uint64_t now, uint32_t clockHz) {
 }
 
 // L_FCLK: the VSW lines after the active lines and the end-of-frame wait, active high unless LCCR3 VSP.
-bool pxaLcdSpitzVsync(const PxaLcd* lcd, uint64_t now, uint32_t clockHz) {
+// *edge, when given, takes the ns from now to the next level change.
+static bool pxaLcdPrvSpitzVsync(const PxaLcd* lcd, uint64_t now, uint32_t clockHz, uint64_t* edge) {
+    if (edge) *edge = 0;
     if (!clockHz || !(lcd->lccr0 & 1)) return false;
     const uint64_t linePeriod = pxaLcdLineTiming(lcd).total * pxaLcdPixelPeriod(lcd, clockHz) / 1000;
     const uint32_t height = (lcd->lccr2 & 0x3ff) + 1;
@@ -929,9 +931,19 @@ bool pxaLcdSpitzVsync(const PxaLcd* lcd, uint64_t now, uint32_t clockHz) {
     const uint64_t frame = linePeriod * (height + vsync + endWait + beginWait);
     if (!frame) return false;
     const uint64_t phase = (now >= lcd->scanStart ? now - lcd->scanStart : 0) % frame;
-    const uint64_t start = linePeriod * (height + endWait);
-    const bool pulse = phase >= start && phase < start + linePeriod * vsync;
+    const uint64_t start = linePeriod * (height + endWait), end = start + linePeriod * vsync;
+    const bool pulse = phase >= start && phase < end;
+    if (edge) *edge = pulse ? end - phase : phase < start ? start - phase : frame - phase + start;
     return pulse != ((lcd->lccr3 & (1u << 20)) != 0);
+}
+
+bool pxaLcdSpitzVsync(const PxaLcd* lcd, uint64_t now, uint32_t clockHz) {
+    return pxaLcdPrvSpitzVsync(lcd, now, clockHz, nullptr);
+}
+
+bool pxaLcdSpitzVsyncSpan(const PxaLcd* lcd, uint64_t now, uint32_t clockHz, bool high, uint64_t* edge) {
+    if (!clockHz || !(lcd->lccr0 & 1)) return false;
+    return pxaLcdPrvSpitzVsync(lcd, now, clockHz, edge) == high && *edge;
 }
 
 void pxaLcdTickSpitz(PxaLcd* lcd, uint64_t now, uint32_t clockHz, uint8_t brightness, bool qvga) {

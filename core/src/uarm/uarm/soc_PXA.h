@@ -295,6 +295,7 @@ class SocPXA : public SocGeneric<SocPXA> {
     static void TimerRescheduleCB(void* ctx);
     static bool OscrPeekCB(void* ctx, uint32_t cycles, uint32_t* oscr);
     static bool GpioPeekCB(void* ctx, uint32_t pa, uint32_t* value);
+    static uint32_t SpitzVsyncWaitCB(void* ctx, uint32_t cycles, bool high, uint32_t mask, uint32_t limit);
     uint32_t TimerElapsedAt(uint32_t cycles) const;
 
    private:

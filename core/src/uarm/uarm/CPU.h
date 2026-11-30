@@ -188,6 +188,12 @@ void cpuJitPollSkips(uint64_t *skips, uint64_t *cycles);
 // changing anything, and returns true only for registers that change only at scheduler events (between
 // cpuCycle runs). Without it there is no poll skip.
 void cpuSetPollPeek(ArmCpu *cpu, bool (*peek)(void *, uint32_t, uint32_t *), void *context);
+// The SL-C3000 kernel's VSYNC wait for the poll skip (kPollLoopSpitzVsync*): span gives, for a pass reading
+// at that many cycles in progress, the cycles from there over which every read the loop makes keeps it in
+// (VSYNC at high, LCD on, no ICPR bit of mask, OSCR below OSMR0 and short of a timer match), up to limit;
+// 0 if the loop leaves now. Without it those loops aren't skipped.
+void cpuSetVsyncWait(ArmCpu *cpu, uint32_t (*span)(void *, uint32_t cycles, bool high, uint32_t mask, uint32_t limit),
+                     void *context);
 // MRC and MCR p15 c3 (domain access control) run in generated code, in every CPU so far (tests).
 uint64_t cpuJitDomainCalls();
 // Translated ordinary blocks and instructions executed in generated code.

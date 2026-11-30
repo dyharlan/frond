@@ -53,6 +53,8 @@ struct PxaIc *pxaIcInit(struct ArmCpu *cpu, struct ArmMem *physMem, class SoC *s
                         uint_fast8_t socRev);
 
 void pxaIcInt(struct PxaIc *ic, uint_fast8_t intNum, bool raise);
+// ICPR (the first pending register) as a read would give it, without changing anything.
+uint32_t pxaIcPeekPending(const struct PxaIc *ic);
 
 template <typename T>
 void pxaIcSave(struct PxaIc *ic, T &savestate);

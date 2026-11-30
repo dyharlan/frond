@@ -256,6 +256,8 @@ bool pxaTimrPeek(const PxaTimr* timr, uint32_t elapsed, uint32_t* oscr) {
     return true;
 }
 
+uint32_t pxaTimrPeekMatch0(const PxaTimr* timr) { return timr->OSMR[0]; }
+
 uint32_t pxaTimrTicksToNextInterrupt(struct PxaTimr *timr) {
     uint32_t ticksToNextInterrupt = ~0;
 
