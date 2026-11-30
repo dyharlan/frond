@@ -10,6 +10,7 @@
 #include "device_configuration.h"
 #include "device_profile5.h"
 #include "HostUartPort.h"
+#include "machine_state_archive.h"
 #include "native_boundary.h"
 
 namespace {
@@ -36,7 +37,8 @@ struct SocPalmZ22::InfraredPort final : HostInfraredPort {
 
     uint64_t Time() override { return soc.GetTime(); }
     bool SetHooks(const SerialHostHooks* next) override {
-        if (next && soc.halted) return false;
+        // Not while the infrared keyboard has the port or still has bytes for the guest.
+        if (next && (soc.halted || soc.irKeyboard.Attached() || soc.irKeyboard.Pending())) return false;
         hooks = next ? *next : SerialHostHooks{};
         soc.machine->hostUartNextNs[1] = next ? Time() : UINT64_MAX;
         Kick();
@@ -59,7 +61,7 @@ struct SocPalmZ22::InfraredPort final : HostInfraredPort {
     void Kick() override { soc.SchedulePeripheralHosts(Time()); }
     bool HostIoPaused() override { return soc.halted || soc.serialCheckpoints; }
     bool Sleeping() override { return soc.PowerSleeping(); }
-    bool KeyboardAttached() override { return false; }
+    bool KeyboardAttached() override { return soc.irKeyboard.Attached(); }
 
     void CheckMode() {
         auto mode = Mode();
@@ -98,6 +100,7 @@ SocPalmZ22* SocPalmZ22::Create(uint8_t* flash, size_t size, std::string& error) 
     soc->machine = S3c2442Machine::create(options, error);
     if (!soc->machine) return nullptr;
     soc->cpu = soc->machine->cpu();
+    soc->machine->saveOwnerSections = [s = soc.get()](StateContainerWriter& file) { s->SaveKeyboard(file); };
     soc->syscallDispatch = initSyscallDispatch(soc.get());
 
     if (!memoryBufferAllocate(&soc->nandPageBuffer, MEMORY_BUFFER_GRANULARITY)) {
@@ -161,6 +164,7 @@ void SocPalmZ22::ResetMachine(bool holdPower) {
     EndGuestCall();
     paceSites = {};
     ReleaseInput();
+    irKeyboard.Reset();
     // Hold Power through the Palm Powered screen. Palm OS asks before erasing.
     if (holdPower) JamKey(keyIdPower, 3000);
     machine->reset();
@@ -178,15 +182,56 @@ bool SocPalmZ22::Save() {
     return false;
 }
 
+namespace {
+    // The infrared keyboard's section in the machine's state container: attached, its queue and held keys.
+    constexpr uint32_t secIrKeyboard = stateFourcc("IRKB"), irKeyboardStateVersion = 1;
+}
+
+void SocPalmZ22::SaveKeyboard(StateContainerWriter& file) {
+    if (irKeyboard.Idle()) return;
+    auto a = file.begin(secIrKeyboard, irKeyboardStateVersion);
+    irKeyboard.State(a);
+    file.end();
+}
+
+// A state without the section (an older session, or no keyboard in use) loads detached with nothing queued.
+bool SocPalmZ22::LoadKeyboard(const uint8_t* data, size_t size, IrKeyboard& keyboard, std::string& why) {
+    keyboard = IrKeyboard{};
+    StateContainerReader file;
+    if (file.open(data, size) != StateContainerError::ok) {
+        why = "not a saved S3C2442 machine, or a damaged one";
+        return false;
+    }
+    const auto* section = file.find(secIrKeyboard);
+    if (!section) return true;
+    if (section->version != irKeyboardStateVersion) {
+        why = "the saved infrared keyboard is from another version";
+        return false;
+    }
+    auto a = file.reader(*section);
+    keyboard.State(a);
+    if (!a.complete() || !keyboard.Valid()) {
+        why = "the saved infrared keyboard doesn't fit";
+        return false;
+    }
+    return true;
+}
+
 bool SocPalmZ22::Load(size_t size, void* data) {
     if (!size) {
         machine->powerOnReset();
+        irKeyboard = IrKeyboard{};
     } else {
         std::string why;
-        if (!data || !machine->loadState(static_cast<const uint8_t*>(data), size, why)) {
+        auto keyboard = std::make_unique<IrKeyboard>();
+        if (!data || !LoadKeyboard(static_cast<const uint8_t*>(data), size, *keyboard, why) ||
+            !machine->loadState(static_cast<const uint8_t*>(data), size, why)) {
             std::cerr << "Palm Z22: saved state refused: " << why << '\n';
             return false;
         }
+        irKeyboard = *keyboard;
+        // The keyboard's bytes go out through the port's service, made on first use.
+        if (!irKeyboard.Idle()) InfraredHostPort();
     }
     EndGuestCall();
     paceSites = {};
@@ -412,6 +457,28 @@ HostInfraredPort* SocPalmZ22::InfraredHostPort() {
     return infraredPort.get();
 }
 
+void SocPalmZ22::AttachKeyboard(bool value) {
+    InfraredHostPort();
+    if (value && infraredPort->hooks.read) return;
+    irKeyboard.Attach(value);
+    KickKeyboard();
+}
+
+void SocPalmZ22::KickKeyboard() {
+    if (!infraredPort || infraredPort->hooks.read || !irKeyboard.Pending()) return;
+    auto& next = machine->hostUartNextNs[1];
+    next = std::min(next, GetTime());
+    SchedulePeripheralHosts(GetTime());
+}
+
+bool SocPalmZ22::KeyboardKey(uint8_t code, bool down) {
+    // A press only reaches a listening receiver; a release always goes, so no key stays held.
+    if (down && !(infraredPort && infraredPort->ReceiveEnabled())) return false;
+    if (!irKeyboard.Key(code, down)) return false;
+    KickKeyboard();
+    return true;
+}
+
 void SocPalmZ22::ReplacePeripheralHosts() {
     if (infraredPort && infraredPort->hooks.replaced)
         infraredPort->hooks.replaced(infraredPort->hooks.context);
@@ -420,7 +487,7 @@ void SocPalmZ22::ReplacePeripheralHosts() {
 
 void SocPalmZ22::SchedulePeripheralHosts(uint64_t earliest) {
     uint64_t at = UINT64_MAX;
-    if (infraredPort && infraredPort->hooks.read && !infraredPort->HostIoPaused())
+    if (infraredPort && (infraredPort->hooks.read || irKeyboard.Pending()) && !infraredPort->HostIoPaused())
         at = machine->hostUartNextNs[1];
     if (usbHostHooks.tick && !UsbHostIoPaused()) {
         const uint64_t wake = usbHostHooks.wake ? usbHostHooks.wake(usbHostHooks.context) : GetTime();
@@ -453,6 +520,14 @@ void SocPalmZ22::ServicePeripheralHosts() {
                     }
                 }
             }
+        } else if (!hooks.read && irKeyboard.Pending() && next <= now) {
+            // Keyboard packets at its own 9600 baud pace, held while the receiver is off or full.
+            next = now + 1145834;
+            if (ir.ReceiveEnabled() && machine->uarts[1].rxRoom()) {
+                const uint_fast16_t byte = irKeyboard.Read(now);
+                if (!(byte & ~0xffu)) machine->uartReceive(1, uint8_t(byte));
+            }
+            if (!irKeyboard.Pending()) next = UINT64_MAX;
         }
     }
     if (usbHostHooks.tick && !UsbHostIoPaused() &&

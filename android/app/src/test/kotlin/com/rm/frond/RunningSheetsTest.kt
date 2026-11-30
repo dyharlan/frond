@@ -130,6 +130,8 @@ class RunningSheetsTest {
         assertTrue(SyncProtocol.usbHotSync(z22))
         assertFalse(SyncProtocol.cradleHotSync(z22))
         assertFalse(SyncProtocol.startsFromBar(z22))
+        assertTrue(z22.serialAbsent)
+        assertFalse(ConnRow.SERIAL in RunningSheets.connectionRows(z22, off, false))
     }
 
     @Test fun headphoneAndWriteProtectControlsFollowTheBoard() {

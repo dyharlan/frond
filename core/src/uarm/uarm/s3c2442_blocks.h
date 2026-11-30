@@ -119,6 +119,9 @@ class S3cPwm {
     uint64_t ticksToEvent(uint32_t timers = 0x1f) const;
     // The timer's count, TCNTO.
     uint32_t count(unsigned timer) const { return timers[timer].count; }
+    // TCNTO of a running timer after pclkTicks more with no reload on the way, or false when it would reload
+    // first or is stopped.
+    bool countAfter(unsigned timer, uint64_t pclkTicks, uint32_t& count) const;
     uint64_t divisor(unsigned timer) const;
     bool autoReload(unsigned timer) const;
     // Average high level for TOUT0 through TOUT3, from 0 to 1000.

@@ -43,11 +43,17 @@ class IrKeyboard {
         auto* chunk=loader.GetChunkOrFail(ChunkType::irKeyboard,0,"infrared keyboard");
         if (!chunk) return;
         LoadChunkHelper helper(*chunk); Transfer(helper);
+        if (!Valid()) { attached=false; Reset(); loader.NotifyError(); }
+    }
+    // The same fields for a state container section (machine_state_archive.h); check Valid() after a read.
+    template<class A> void State(A& a) { Transfer(a); }
+    bool Valid() const {
         bool valid=head<capacity && count<=capacity && byte<6 && (count || !byte);
         for (auto value:held) valid &= value<=1;
-        valid &= count+HeldCount()<=capacity;
-        if (!valid) { attached=false; Reset(); loader.NotifyError(); }
+        return valid && count+HeldCount()<=capacity;
     }
+    // Detached with nothing queued or held: nothing to save.
+    bool Idle() const { return !attached && !count && !HeldCount(); }
  private:
     uint32_t head{},count{},byte{};
     bool attached{};

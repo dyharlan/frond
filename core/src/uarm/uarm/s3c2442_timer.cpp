@@ -117,6 +117,16 @@ void S3cPwm::advance(uint64_t pclkTicks, S3cIntc& intc) {
     }
 }
 
+bool S3cPwm::countAfter(unsigned timer, uint64_t pclkTicks, uint32_t& value) const {
+    const auto& t = timers[timer];
+    const uint64_t d = divisor(timer);
+    if (!t.running || !d) return false;
+    const uint64_t n = (t.phase + pclkTicks) / d;
+    if (n > t.count) return false;
+    value = t.count - uint32_t(n);
+    return true;
+}
+
 uint64_t S3cPwm::ticksToEvent(uint32_t which) const {
     uint64_t best = UINT64_MAX;
     for (unsigned i = 0; i < 5; ++i) {

@@ -1085,6 +1085,83 @@ static void tickReadTests() {
     assert(fast->jitRetired() > fast->retired() / 2);
 }
 
+// The Z22 DAL's waits Fast passes at once, Exact against Fast at every stop with the S3C2410 options: the timer 3
+// microsecond delay (ldr t, [TCNTO3]; cmp t, #0; bne back) over one-shot and auto-reload starts, the NAND
+// driver's count loop after an NFADDR write, and the pen driver's ECFLG wait with tst #0x8000 encoded as 0xc80.
+// Each has a variant the skips mustn't take, and with the rx1950's options none of them is taken.
+static void z22SkipTests() {
+    S3c2442Options options;
+    options.s3c2410 = true;
+    options.crystal = 12000000;
+    options.ramBytes = 16u << 20;
+    options.chipId = 0x32410002;
+    auto same = [](S3c2442Machine& exact, S3c2442Machine& fast) {
+        for (const uint64_t slice : {1u, 7u, 1000u, 33333u, 250000u, 1000000u, 5000000u}) {
+            exact.run(slice);
+            fast.run(slice);
+            for (unsigned r = 0; r < 17; ++r)
+                if (cpuGetRegExternal(exact.cpu(), r) != cpuGetRegExternal(fast.cpu(), r)) {
+                    std::fprintf(stderr, "z22 skip: r%u %08x against %08x after %" PRIu64 " (pc %08x %08x, skips %" PRIu64 ")\n", r,
+                                 cpuGetRegExternal(exact.cpu(), r), cpuGetRegExternal(fast.cpu(), r), exact.retired(),
+                                 exact.pc(), fast.pc(), fast.delaySkips());
+                    assert(false);
+                }
+            assert(exact.retired() == fast.retired() && exact.nanoseconds() == fast.nanoseconds());
+        }
+    };
+    // mov r4, #0x51000000; back: mov r0, #0x400; str r0, [r4, #0x30] (TCNTB3)
+    // mov r0, #manual update; str r0, [r4, #8]; mov r0, #start; str r0, [r4, #8]
+    // ldr r1, [r4, #0x38]; cmp r1, #0; bne back 1; add r7, r7, #1; b back
+    for (const bool z22 : {true, false})
+    for (const bool reload : {false, true})
+    for (const bool known : {true, false}) {
+        if (!z22 && !known) continue;
+        std::vector<uint32_t> program{0xe3a04451, 0xe3a00b01, 0xe5840030, 0xe3a00802, 0xe5840008, 0xe3a00801,
+                                      0xe5840008, 0xe5941038, 0xe3510000, 0x1afffffc, 0xe2877001, 0xeafffff4};
+        if (reload) {
+            program[3] = 0xe3a0080a;  // manual update, auto reload
+            program[5] = 0xe3a00809;  // start, auto reload
+        }
+        if (!known) program[8] = 0xe2511000;  // subs r1, r1, #0
+        auto exact = make(program, z22 ? options : S3c2442Options{}), fast = make(program, z22 ? options : S3c2442Options{});
+        assert(fast->setFastEngine(true));
+        same(*exact, *fast);
+        assert(cpuGetRegExternal(fast->cpu(), 7) > 50);
+        assert(z22 && known ? fast->delaySkips() > 50 : fast->delaySkips() == 0);
+    }
+    // mov r4, #0x4e000000; back: mov r0, #0; str r0, [r4, #4] (NFCMD 00h); str r0, [r4, #8] (NFADDR)
+    // mov r2, #0; add r2, r2, #1; subs ip, r2, #0x2000; subcss ip, ip, #0x710; bcc back 1
+    // add r7, r7, #1; b back
+    for (const bool z22 : {true, false})
+    for (const bool known : {true, false}) {
+        if (!z22 && !known) continue;
+        std::vector<uint32_t> program{0xe3a0444e, 0xe3a00000, 0xe5840004, 0xe5840008, 0xe3a02000, 0xe2822001,
+                                      0xe252c902, 0x225cce71, 0x3afffffb, 0xe2877001, 0xeafffff5};
+        if (!known) program[4] = 0xe3a02001;  // mov r2, #1
+        auto exact = make(program, z22 ? options : S3c2442Options{}), fast = make(program, z22 ? options : S3c2442Options{});
+        assert(fast->setFastEngine(true));
+        same(*exact, *fast);
+        assert(cpuGetRegExternal(fast->cpu(), 7) > 5);
+        assert(z22 && known ? fast->delaySkips() > 5 : fast->delaySkips() == 0);
+    }
+    // mov r4, #0x58000000; ldr r0, [r4]; orr r0, r0, #1; str r0, [r4] (ENABLE_START)
+    // ldr r3, [r4]; tst r3, #0x8000 (as 0xc80); beq back
+    // add r7, r7, #1; ldr r5, [r4, #12]; b to the first ldr
+    for (const bool z22 : {true, false})
+    for (const bool known : {true, false}) {
+        if (!z22 && !known) continue;
+        std::vector<uint32_t> program{0xe3a04458, 0xe5940000, 0xe3800001, 0xe5840000, 0xe5943000,
+                                      0xe3130c80, 0x0afffffc, 0xe2877001, 0xe594500c, 0xeafffff6};
+        if (!known) program[5] = 0xe2139c80;  // ands r9, r3, #0x8000
+        auto exact = make(program, z22 ? options : S3c2442Options{}), fast = make(program, z22 ? options : S3c2442Options{});
+        assert(fast->setFastEngine(true));
+        for (auto* m : {exact.get(), fast.get()}) m->adc.adccon = (1u << 14) | (49u << 6);
+        same(*exact, *fast);
+        assert(cpuGetRegExternal(fast->cpu(), 7) > 10 && fast->adc.conversions > 10);
+        assert(z22 && known ? fast->delaySkips() > 10 : fast->delaySkips() == 0);
+    }
+}
+
 int main() {
     tickReadTests();
     pollSkipTests();
@@ -1095,6 +1172,7 @@ int main() {
     hostScheduleStateTests();
     watchdogHookTests();
     z22NandBootTests();
+    z22SkipTests();
     powerOnResetTests();
     usbNotifyTests();
     vbusLoadTests();

@@ -380,8 +380,10 @@ bool S3c2442Machine::mmio(uint32_t address, unsigned size, bool write, uint32_t&
         case 0x4e000000:
             name = "NAND controller";
             byteRegister = true;
-            if (write) result = (address & 3) ? S3cAccess::unsupported : nand.write(offset, size, value, intc);
-            else if (word == nand.dataRegister()) result = nand.read(offset, size, value);
+            if (write) {
+                result = (address & 3) ? S3cAccess::unsupported : nand.write(offset, size, value, intc);
+                if (options.s3c2410 && offset == 8) nandAddressed = true;
+            } else if (word == nand.dataRegister()) result = nand.read(offset, size, value);
             else readWord([&](uint32_t o, uint32_t& v) { return nand.read(o, 4, v); });
             if (result == S3cAccess::unsupported) detail = nand.refusal;
             break;
@@ -1306,6 +1308,14 @@ void S3c2442Machine::runFast(uint64_t n) {
         // With no cost model a run's clocks are its instructions (a Thumb BL pair is 2), and it passes its budget
         // by a block at most (slack instructions, 2 clocks for a pair), so it gets what's left less two blocks.
         if (pcStopsArmed && !blPending && cpuArm920CodeHookAt(cpuCore, pc())) break;
+        if (nandAddressed && !blPending) {
+            nandAddressed = false;
+            if (!pcStopsArmed)
+                if (const uint64_t skipped = skipCountLoop(left)) {
+                    left -= skipped;
+                    continue;
+                }
+        }
         if (leanCount == UINT32_MAX && !blPending && left > 2 * uint64_t(slack) && cpuArm920JitCanRun(cpuCore)) {
             int stop = arm920JitExit;
             uint32_t instructions = 0;
@@ -1370,7 +1380,9 @@ void S3c2442Machine::runFast(uint64_t n) {
 //   (until the 16-bit start s - WTCNT is above l).
 // - The touch driver's wait for a conversion at 01711890: ldr t, [b]; tst t, #0x8000; beq head with b on ADCCON
 //   (until ECFLG). ADCCON only changes at a write or the conversion's end, an event, so in a span every pass
-//   reads the same.
+//   reads the same. The Z22's pen driver has the same wait at 200b916c, with #0x8000 encoded as 0x80 ror 24.
+// - The Palm Z22's microsecond delay (DAL at 200b01f8 and 200b0258, the boot loader at 30640d38): ldr t, [b, #off];
+//   cmp t, #0; bne head with b + off on a PWM TCNTO (until the timer reaches 0). The Z22 only.
 // At the load, with its base on the register, the passes that stay in the loop within left go at once as the
 // lean path would run them: one cycle an instruction, each read seeing the register at its own instruction, and
 // the registers and flags as the last of them leaves them. Passes from the first WTCNT reload on aren't taken, so
@@ -1385,15 +1397,21 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
             if (!cpuArm920PeekWord(cpuCore, head + 4 * i, &code[i], &pa)) return false;
         return true;
     };
-    enum { eboot, delay, adcWait } kind;
-    unsigned t, b, sReg = 0, lReg = 0, pass;
+    enum { eboot, delay, adcWait, pwmWait } kind;
+    unsigned t, b, sReg = 0, lReg = 0, pass, timer = 0;
     if (!fetch(3)) return 0;
     t = (code[0] >> 12) & 15;
     b = (code[0] >> 16) & 15;
     if (code[0] == 0xe5923008 && code[1] == 0xe1530004 && code[2] == 0x2afffffc) {
         kind = eboot;
         pass = 3;
-    } else if ((code[0] & 0xfff00fff) == 0xe5900000 && code[1] == (0xe3100902 | t << 16) && code[2] == 0x0afffffc) {
+    } else if (options.s3c2410 && (code[0] & 0xfff00f00) == 0xe5900000 && code[1] == (0xe3500000 | t << 16) &&
+               code[2] == 0x1afffffc) {
+        kind = pwmWait;
+        pass = 3;
+    } else if ((code[0] & 0xfff00fff) == 0xe5900000 &&
+               (code[1] == (0xe3100902 | t << 16) || (options.s3c2410 && code[1] == (0xe3100c80 | t << 16))) &&
+               code[2] == 0x0afffffc) {
         kind = adcWait;
         pass = 3;
     } else if ((code[0] & 0xfff00fff) == 0xe5900008 && fetch(5) && (code[1] & 0xfff0ffff) == (0xe0400000 | t << 12 | t) &&
@@ -1407,9 +1425,20 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
         return 0;
     }
     if (t == 15 || b == 15 || t == b) return 0;
-    const uint32_t va = r[b] + (kind == adcWait ? 0 : 8);
-    if ((va & 3) || !cpuArm920PeekWord(cpuCore, va, nullptr, &pa) || pa != (kind == adcWait ? 0x58000000u : 0x53000008u))
-        return 0;
+    if (kind == pwmWait) {
+        // TCNTO0 to TCNTO3 at 0x14 + 12n, TCNTO4 at 0x40.
+        const uint32_t va = r[b] + (code[0] & 0xff);
+        if ((va & 3) || !cpuArm920PeekWord(cpuCore, va, nullptr, &pa) || (pa & ~0xffu) != 0x51000000u) return 0;
+        const uint32_t off = pa & 0xff;
+        if (off == 0x40) timer = 4;
+        else if (off >= 0x14 && off <= 0x38 && (off - 0x14) % 12 == 0) timer = (off - 0x14) / 12;
+        else return 0;
+    } else {
+        const uint32_t va = r[b] + (kind == adcWait ? 0 : 8);
+        if ((va & 3) || !cpuArm920PeekWord(cpuCore, va, nullptr, &pa) ||
+            pa != (kind == adcWait ? 0x58000000u : 0x53000008u))
+            return 0;
+    }
     const uint64_t hz = cpuHz(), pclk = clock.pclk(), most = left / pass;
     if (!hz || !pclk || most < 2) return 0;
     uint64_t passes;
@@ -1422,9 +1451,10 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
         // tst with a rotated immediate: Z, N and C (bit 31 of 0x8000) clear but Z set, V kept.
         nzcv = 0x40000000u | (cpuGetRegExternal(cpuCore, ARM_REG_NUM_CPSR) & 0x10000000u);
     } else {
-        // The count pass k reads, k passes after this one, as advance() would bring the watchdog there.
+        // The count pass k reads, k passes after this one, as advance() would bring the watchdog or timer there.
         auto countAt = [&](uint64_t k, uint32_t& v) {
-            return watchdog.countAfter(uint64_t((__uint128_t(k * pass) * pclk + pclkRest) / hz), v);
+            const uint64_t ticks = uint64_t((__uint128_t(k * pass) * pclk + pclkRest) / hz);
+            return kind == pwmWait ? pwm.countAfter(timer, ticks, v) : watchdog.countAfter(ticks, v);
         };
         uint32_t first;
         if (!countAt(0, first)) return 0;
@@ -1434,6 +1464,7 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
             uint32_t v;
             if (!countAt(k, v)) return false;
             if (kind == eboot) return v >= r[4];
+            if (kind == pwmWait) return v != 0;
             return start + (first - v) <= 0xffff && r[lReg] >= ((r[sReg] - v) & 0xffff);
         };
         if (!stays(0)) return 0;
@@ -1451,6 +1482,11 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
             r[3] = v;
             a = v;
             c = r[4];
+        } else if (kind == pwmWait) {
+            // cmp t, #0.
+            r[t] = v;
+            a = v;
+            c = 0;
         } else {
             r[t] = (r[sReg] - v) << 16;
             a = r[lReg];
@@ -1464,6 +1500,63 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
     // The last instruction run was the branch back.
     cpuSetCurInstrPC(cpuCore, head + 4 * (pass - 1));
     const uint64_t n = passes * pass;
+    retiredCount += n;
+    ++delaySkipCount;
+    delaySkipRetiredCount += n;
+    advance(n);
+    return n;
+}
+
+// Fast, the Z22 only: the NAND driver's wait after an address (DAL at 204b1c44 and 204b0978), entered after the
+// NFADDR write:
+//   mov c, #0; head: add c, c, #1; subs d, c, #A; subcss d, d, #B; bcc head
+// which passes while c < A + B, with no access. The mov and the passes that stay go at once within left, one cycle
+// an instruction as the lean path would run them, with the registers and flags the last of them leaves; the pass
+// that leaves runs as usual. Returns the instructions passed.
+uint64_t S3c2442Machine::skipCountLoop(uint64_t left) {
+    if (!delaySkip || cpuIsThumb(cpuCore)) return 0;
+    uint32_t* r = cpuGetRegisters(cpuCore);
+    const uint32_t at = r[15];
+    uint32_t code[5], pa;
+    for (unsigned i = 0; i < 5; ++i)
+        if (!cpuArm920PeekWord(cpuCore, at + 4 * i, &code[i], &pa)) return 0;
+    const unsigned c = (code[0] >> 12) & 15, d = (code[2] >> 12) & 15;
+    auto immediate = [](uint32_t w) {
+        const uint32_t v = w & 0xff, rot = ((w >> 8) & 15) * 2;
+        return rot ? (v >> rot) | (v << (32 - rot)) : v;
+    };
+    if (code[0] != (0xe3a00000u | c << 12) || code[1] != (0xe2800001u | c << 16 | c << 12) ||
+        (code[2] & 0xfffff000u) != (0xe2500000u | c << 16 | d << 12) ||
+        (code[3] & 0xfffff000u) != (0x22500000u | d << 16 | d << 12) || code[4] != 0x3afffffbu || c == d ||
+        c == 15 || d == 15)
+        return 0;
+    const uint64_t a = immediate(code[2]), b = immediate(code[3]), limit = a + b;
+    // Pass k (from 0) adds to k + 1 and stays while that is below limit.
+    if (limit < 2 || limit > 0xffffffffu || left < 1 + 4 * 2) return 0;
+    // Only where the JIT would run next. The NFADDR access's reschedule only asks for the interrupt check the
+    // JIT run makes anyway, as cpuArm920RunJit clears it.
+    cpuClearSlowPath(cpuCore, SLOW_PATH_REASON_RESCHEDULE);
+    if (!cpuArm920JitCanRun(cpuCore)) {
+        cpuSetSlowPath(cpuCore, SLOW_PATH_REASON_RESCHEDULE);
+        return 0;
+    }
+    const uint64_t passes = std::min<uint64_t>(limit - 1, (left - 1) / 4);
+    const uint32_t v = uint32_t(passes);
+    r[c] = v;
+    // The last pass's flags: subs d, c, #A, then subcs d, d, #B when it didn't borrow.
+    uint32_t x = v, y = uint32_t(a);
+    if (v >= a) {
+        x = v - uint32_t(a);
+        y = uint32_t(b);
+    }
+    const uint32_t diff = x - y;
+    r[d] = diff;
+    const uint32_t nzcv = (diff & 0x80000000u) | (diff ? 0 : 0x40000000u) | (x >= y ? 0x20000000u : 0) |
+                          ((((x ^ y) & (x ^ diff)) >> 31) << 28);
+    cpuSetReg(cpuCore, ARM_REG_NUM_CPSR, (cpuGetRegExternal(cpuCore, ARM_REG_NUM_CPSR) & 0x0fffffffu) | nzcv);
+    cpuSetReg(cpuCore, 15, at + 4);
+    cpuSetCurInstrPC(cpuCore, at + 16);
+    const uint64_t n = 1 + 4 * passes;
     retiredCount += n;
     ++delaySkipCount;
     delaySkipRetiredCount += n;
@@ -1552,7 +1645,9 @@ bool S3c2442Machine::leanWrite(void* context, uint32_t pa, uint32_t size, uint32
                                uint32_t* cost) {
     auto& m = *static_cast<S3c2442Machine*>(context);
     *cost = 0;
-    if ((pa & 0xffffffc0) != 0x4e000000 || (pa & 3) || m.nand.write(pa & 0x3c, size, value, m.intc) != S3cAccess::ok)
+    // The Z22's NFADDR writes go to the interpreter, which notes them for skipCountLoop.
+    if ((pa & 0xffffffc0) != 0x4e000000 || (pa & 3) || (m.options.s3c2410 && (pa & 0x3c) == 8) ||
+        m.nand.write(pa & 0x3c, size, value, m.intc) != S3cAccess::ok)
         return false;
     if (m.mmioTrace) m.mmioTrace(cpuGetCurInstrPC(m.cpuCore), pa, size, true, value);
     return true;
@@ -1728,6 +1823,7 @@ bool S3c2442Machine::saveState(std::vector<uint8_t>& out, std::string& why) {
         machineCounts(a, counts, std::size(counts), flags, std::size(flags), lastWake);
         file.end();
     }
+    if (saveOwnerSections) saveOwnerSections(file);
     file.finish();
     return true;
 }

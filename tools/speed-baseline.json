@@ -1,5 +1,5 @@
 {
-  "note": "Recipes for tools/speed-check.py --counts. A recipe runs in benchmark-replay, or in frond-68k with runner frond-68k; engines limits the engines it runs in. A cold boot without nand gets a blank NAND where the device has one. rom is under FROND_DEVICE_IMAGES, card (a Zodiac SD image) under ZODIAC_CARDS, session names the variable holding a session path, replay is in tests/fixtures. results are per engine; input is the start of the SHA-256 of the ROM or session they came from. Refresh with --update after a change that's meant to move them. A recipe with measure set runs and prints what it read (read: speedy takes Speedy 7.1's detail form from RAM) but has no results to compare. Psion Revo recipes (revo-boot, revo-busy, revo-plus-busy and revo-618c-busy) run on guest time with the RTC at 2000-01-01; their rom is beside the Palm folder (../psion/...), cycles are CPU clocks with halted time and, as Exact doesn't count instructions, Exact's instructions are its busy clocks.",
+  "note": "Recipes for tools/speed-check.py --counts. A recipe runs in benchmark-replay, or in frond-68k with runner frond-68k; engines limits the engines it runs in. A cold boot without nand gets a blank NAND where the device has one. rom is under FROND_DEVICE_IMAGES (the Z22's is its boot NAND), card (a Zodiac SD image) under ZODIAC_CARDS, session names the variable holding a session path, replay is in tests/fixtures. results are per engine; input is the start of the SHA-256 of the ROM or session they came from. Refresh with --update after a change that's meant to move them. A recipe with measure set runs and prints what it read (read: speedy takes Speedy 7.1's detail form from RAM) but has no results to compare. Psion Revo recipes (revo-boot, revo-busy, revo-plus-busy and revo-618c-busy) run on guest time with the RTC at 2000-01-01; their rom is beside the Palm folder (../psion/...), cycles are CPU clocks with halted time and, as Exact doesn't count instructions, Exact's instructions are its busy clocks.",
   "recipes": {
     "tg50-boot": {
       "rom": "Sony/CLIE-TG50/Sony-Clie-TG50-nor.bin",
@@ -62,6 +62,38 @@
           "frame_sequence_hash": "28c32cf2166efbb5",
           "pcm_hash": "9bbde0c070a362e5",
           "input": "9537b1caa0d657e3"
+        }
+      }
+    },
+    "z22-boot": {
+      "rom": "Palm/Z22/Palm-Z22-nand.bin",
+      "device": "palm-z22",
+      "ms": 10000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 10000583481,
+          "cycles": 2000116696,
+          "instructions": 1018488539,
+          "jit_instructions": 0,
+          "lcd_frames": 69,
+          "changed_frames": 69,
+          "pcm_frames": 0,
+          "frame_sequence_hash": "2420d445cef89c8e",
+          "pcm_hash": "cbf29ce484222325",
+          "input": "14233cf431ba5c7e"
+        },
+        "fast": {
+          "guest_ns": 10000583481,
+          "cycles": 2000116696,
+          "instructions": 1018488539,
+          "jit_instructions": 450281626,
+          "lcd_frames": 69,
+          "changed_frames": 69,
+          "pcm_frames": 0,
+          "frame_sequence_hash": "2420d445cef89c8e",
+          "pcm_hash": "cbf29ce484222325",
+          "input": "14233cf431ba5c7e"
         }
       }
     },

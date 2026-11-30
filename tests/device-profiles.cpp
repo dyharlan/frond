@@ -68,6 +68,11 @@ int main() {
         assert((p.deviceType == deviceTypeZire72) == (p.board == DeviceBoard5::pxa270Zire72));
         assert((p.deviceType == deviceTypeZire31) == (p.board == DeviceBoard5::pxa255Zire31));
         assert((p.deviceType == deviceTypePalmZ22) == (p.board == DeviceBoard5::s3c2410Z22));
+        if (p.deviceType == deviceTypePalmZ22) {
+            // IrDA with the infrared keyboard, no infrared phone (no PPP in its ROM), no serial port.
+            const auto& c = p.capabilities;
+            assert(c.infrared && c.keyboard && !c.irPhone && !c.serial && !c.modem && c.usb && !c.bluetooth);
+        }
         assert(deviceConfigurationGetNandSize(p.deviceType) == p.nandSize);
         assert(deviceConfigurationDefaultDisplayMode(p.deviceType) == p.defaultDisplay);
         for (uint32_t ram : {0u, 1u, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 24u << 20, 32u << 20, 64u << 20, 128u << 20, 1u << 31, UINT32_MAX}) {

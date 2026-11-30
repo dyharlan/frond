@@ -51,6 +51,8 @@ struct S3c2442Options {
     bool wifiBusEmpty = true;
 };
 
+class StateContainerWriter;
+
 enum class S3c2442Stop : uint8_t {
     running,
     budget,         // the instruction budget ran out
@@ -101,7 +103,8 @@ class S3c2442Machine {
     uint64_t jitRetired() const { return jitRetiredCount; }
     uint64_t leanRetired() const { return leanRetiredCount; }
     uint64_t stepRetired() const { return stepRetiredCount; }
-    // Fast: the WTCNT delay loops and ADC waits passed at once (skipDelay) and the instructions they would have run. delaySkip
+    // Fast: the WTCNT and PWM delay loops, ADC waits and the Z22's NAND count loops passed at once (skipDelay,
+    // skipCountLoop) and the instructions they would have run. delaySkip
     // turns it off for measuring (FROND_DELAY_SKIP=0 at create does too).
     uint64_t delaySkips() const { return delaySkipCount; }
     uint64_t delaySkipRetired() const { return delaySkipRetiredCount; }
@@ -169,6 +172,9 @@ class S3c2442Machine {
     bool saveState(std::vector<uint8_t>& out, std::string& why);
     bool loadState(const uint8_t* data, size_t size, std::string& why);
     static constexpr uint32_t stateVersion = 1;
+    // The owner's own sections, written last by saveState when set. The owner reads them back from the same
+    // container itself (machine_state_archive.h); loadState skips sections it doesn't know.
+    std::function<void(StateContainerWriter&)> saveOwnerSections;
 
     // Host input between runs: a board pin's level (keys, card detect, AC), and the stylus on the touch
     // panel in raw ADC units. Either can raise an interrupt for the next run.
@@ -322,6 +328,7 @@ class S3c2442Machine {
     uint32_t step(uint64_t n);
     void runFast(uint64_t n);
     uint64_t skipDelay(uint64_t left);
+    uint64_t skipCountLoop(uint64_t left);
     static uint8_t* leanPage(void* context, uint32_t pa, bool write, bool* counted);
     static bool leanRead(void* context, uint32_t pa, uint32_t size, uint32_t pc, uint32_t ran, uint32_t left, bool single,
                          uint32_t* value, uint32_t* cost);
@@ -413,6 +420,8 @@ class S3c2442Machine {
         advance(n);
     }
     bool sfrAccessed = false;  // since the Fast span started
+    // The Z22: an NFADDR write, after which the NAND driver may wait in a count loop (skipCountLoop).
+    bool nandAddressed = false;
     bool fastOn = false;
     uint64_t jitRetiredCount = 0, leanRetiredCount = 0, stepRetiredCount = 0;
     uint64_t delaySkipCount = 0, delaySkipRetiredCount = 0;
