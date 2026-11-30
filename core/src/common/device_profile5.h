@@ -184,7 +184,7 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
     {deviceTypeZire31, "palm-zire-31", "Zire 31", DeviceGroup5::palmOs5, 200404, DeviceCohort5::zire31Nor,
      DeviceSupport5::experimentalDesktop, DeviceDetect5::cardHeader, deviceCompanyPalm5,
      0x615a3232 /* aZ22 */, DeviceBoard5::pxa255Zire31, DeviceArt::zire31,
-     {false, false, false, true, false, true, false, true, false, false, false, true},
+     {false, true, false, true, false, true, false, true, false, false, false, true},
      0x3d0000, 0, 16u << 20, 16u << 20, DisplayMode::mode_160x160, 1u << 1, false,
      DeviceNorLayout5::smallAndBigCards, 0, 0x20000, false, 512, 1024u << 20,
      {true, "zire31", 160, 160, 64, 56, "Calendar|Contacts||",

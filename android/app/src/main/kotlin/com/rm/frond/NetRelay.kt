@@ -553,7 +553,7 @@ abstract class NetRelay(
     }
 }
 
-// USB HotSync on the TX, E2 and Zire 72. usb-state is "tcp 127.0.0.1:PORT waiting|connected PHASE" or "off[ reason]"; the
+// USB HotSync on the TX, E2, Zire 31 and Zire 72. usb-state is "tcp 127.0.0.1:PORT waiting|connected PHASE" or "off[ reason]"; the
 // core keeps the client through reset, Palm sleep and loads, which only replug the cable.
 object UsbLink : NetRelay(5034, "usb-mode", "usb-state", "usb", "usb") {
     const val DEFAULT_PORT = 5034

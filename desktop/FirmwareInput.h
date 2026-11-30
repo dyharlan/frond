@@ -186,7 +186,7 @@ inline QString importWarning(Device device, const QString& nandPath, bool anyFir
 }
 
 // Hardware a device doesn't have at all, which is left out rather than greyed: the Zire 72 has no serial port.
-inline bool serialAbsent(Device device) { return device == Device::zire72; }
+inline bool serialAbsent(Device device) { return device == Device::zire72 || device == Device::zire31; }
 // The connector or cradle has a separate HotSync button on these boards.
 inline bool hasHotSyncButton(Device device) { return deviceProfileHasHotSyncButton5(int(device)); }
 

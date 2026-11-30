@@ -157,6 +157,7 @@ struct Device {
     // replace it.
     std::array<uint8_t, 6> bluetoothAddress;
     bool resetting;
+    // Not saved: the USB host bridge replugs the cable after a session load, so both frontends get it back.
     bool zire31UsbAttached;
     BatteryPower battery;
 };
