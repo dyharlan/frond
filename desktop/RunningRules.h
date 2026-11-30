@@ -313,10 +313,12 @@ inline QString speedFigure(const QString& reply) {
     return match.captured(2) == "MHz" ? QObject::tr("%1 MHz").arg(value) : QObject::tr("%1 MIPS").arg(value);
 }
 
-// The line under the machine's name: the engine on ARM devices, else the device. A speed figure
-// follows the engine when the readout is on and the Palm isn't embedded in the window.
-inline QString subtitle(const Traits& t, bool fastEngine, const QString& deviceName, const QString& speed = {}) {
-    if (t.runs68k) return deviceName;
+// The line under the machine's name: the engine on ARM devices, else the device, left empty when the
+// machine has the device's own name. A speed figure follows the engine when the readout is on and the
+// Palm isn't embedded in the window.
+inline QString subtitle(const Traits& t, bool fastEngine, const QString& deviceName, const QString& speed = {},
+                        const QString& machine = {}) {
+    if (t.runs68k) return machine == deviceName ? QString() : deviceName;
     const auto engine = fastEngine ? QObject::tr("Fast") : QObject::tr("Exact");
     return speed.isEmpty() ? engine : engine + QStringLiteral(" \u00b7 ") + speed;
 }

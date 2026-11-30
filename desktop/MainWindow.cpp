@@ -1886,9 +1886,9 @@ void MainWindow::fillNetworkModes(bool wifiOnly) {
 
 void MainWindow::updateBarMachine() {
     const auto speed = runningPreferences.showMips && !embedded ? speedText : QString();
-    runningBar->setMachine(client.running() && !sessionPath.isEmpty() ? QFileInfo(sessionPath).completeBaseName() : QString(),
-                           runningRules::subtitle(runningRules::traitsFor(currentDevice()), runningPreferences.fastEngine,
-                                                  frondFirmware::deviceName(currentDevice()), speed));
+    const auto machine = client.running() && !sessionPath.isEmpty() ? QFileInfo(sessionPath).completeBaseName() : QString();
+    runningBar->setMachine(machine, runningRules::subtitle(runningRules::traitsFor(currentDevice()), runningPreferences.fastEngine,
+                                                           frondFirmware::deviceName(currentDevice()), speed, machine));
 }
 void MainWindow::refresh() {
     const bool running = client.running();
