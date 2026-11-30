@@ -1329,6 +1329,7 @@ void paintSilkscreen(Canvas& canvas, const DeviceSilkscreen& silk) {
     const bool m500=silk.style==SilkscreenStyle::m500,m515=silk.style==SilkscreenStyle::m515 || m500;
     // Palm III: the IIIx's layout on a mint panel, with smaller discs each labelled round its foot.
     const bool palmIII=silk.style==SilkscreenStyle::iii;
+    const bool palmZ22=silk.style==SilkscreenStyle::palmZ22;
     const bool narrow=iiix || v || iiic || palmIII,slanted=m125 || v || iiix || iiic || m515 || palmIII;
     const bool iiixLabels=iiix || iiic || palmIII;
     const SilkscreenLook look=
@@ -1344,6 +1345,8 @@ void paintSilkscreen(Canvas& canvas, const DeviceSilkscreen& silk) {
                               Rgb{46,49,48},Rgb{20,22,21},Rgb{186,194,186},0.06f,1,2,1.4f} :
         iiix ? SilkscreenLook{Rgb{178,188,164},Rgb{166,176,152},Rgb{60,64,58},Rgb{34,37,34},
                               Rgb{58,62,60},Rgb{34,37,36},Rgb{188,198,176},0.07f,0.8f,6,1.25f,0.85f} :
+        palmZ22 ? SilkscreenLook{Rgb{22,22,26},Rgb{17,17,20},Rgb{7,7,9},Rgb{192,194,196},
+                                 {},{},Rgb{218,220,222},0.04f,0.7f,4,1.45f,1.15f} :
         // Zire 31: a black panel printed light grey, with light grey discs and dark glyphs.
         silk.style==SilkscreenStyle::zire31 ? SilkscreenLook{Rgb{34,35,40},Rgb{22,23,27},Rgb{8,8,10},Rgb{176,180,188},
                                                              Rgb{204,207,212},Rgb{168,172,180},Rgb{30,32,38},0.06f,1,4,1.6f,1.3f} :
@@ -1384,7 +1387,9 @@ void paintSilkscreen(Canvas& canvas, const DeviceSilkscreen& silk) {
             // Lines sit on LCD pixel centres so they stay sharp at normal size.
             const float split=silk.numbers.x+0.5f;
             const float tick=std::min(box(x,y,split-look.line,0,split+look.line,13),box(x,y,split-look.line,H-15,split+look.line,H));
-            return std::min({tick,std::fabs(x-(silk.letters.x-5.5f))-look.line,std::fabs(x-(silk.numbers.x+silk.numbers.w+7.5f))-look.line});
+            const float left=silk.letters.x-(palmZ22 ? 0.5f : 5.5f);
+            const float right=silk.numbers.x+silk.numbers.w+(palmZ22 ? 0.5f : 7.5f);
+            return std::min({tick,std::fabs(x-left)-look.line,std::fabs(x-right)-look.line});
         };
         canvas.paint(0,0,W,H,[&](float x,float y) {return canvas.edge(lines(x,y));},[&](float,float,Rgb) {return ink;});
     }
@@ -1444,11 +1449,13 @@ void paintSilkscreen(Canvas& canvas, const DeviceSilkscreen& silk) {
                 // Lighter disc with a dark glyph, centred on the reachable rectangle; on the Palm III
                 // a smaller one set a little high, its label round its foot.
                 const float cy=r.y+r.h*0.5f-(palmIII ? 2.5f : 0),R=palmIII ? 17 : std::min(r.w,r.h)*0.5f-look.discInset;
-                canvas.paint(cx-R-1,cy-R-1,cx+R+1,cy+R+1,[&](float x,float y) {
-                    return canvas.edge(std::hypot(x-cx,y-cy)-R);
-                },[&](float x,float y,Rgb) {
-                    return mix(look.discTop,look.discBottom,clamp01((y-cy+R)/(2*R)))*(1-0.04f*clamp01((x-cx)/R));
-                });
+                if(!palmZ22) {
+                    canvas.paint(cx-R-1,cy-R-1,cx+R+1,cy+R+1,[&](float x,float y) {
+                        return canvas.edge(std::hypot(x-cx,y-cy)-R);
+                    },[&](float x,float y,Rgb) {
+                        return mix(look.discTop,look.discBottom,clamp01((y-cy+R)/(2*R)))*(1-0.04f*clamp01((x-cx)/R));
+                    });
+                }
                 const bool arrow=palmIII && button.icon==SilkscreenIcon::home;
                 canvas.paint(cx-R,cy-R,cx+R,cy+R,[&](float x,float y) {
                     x=(x-cx)*19/R;y=(y-cy)*19/R;
@@ -3389,6 +3396,40 @@ void paintZire31Controls(Canvas& canvas, const DeviceControlProfile& profile, in
                                                   Rgb{4,4,6},Rgb{64,66,74},Rgb{26,27,32},Rgb{120,124,136}});
 }
 
+// Palm Z22: white case, a bevel under the screen and silver controls.
+void paintPalmZ22Controls(Canvas& canvas, const DeviceControlProfile& profile, int width, DeviceKeyMask pressed) {
+    const float h=profile.height;
+    const int ox=(width-profile.width)/2;
+    canvas.paint(0,0,width,h,[](float,float) {return 1.f;},[&](float x,float y,Rgb) {
+        const float side=(x-width*0.5f)/(width*0.5f);
+        return mix(Rgb{246,246,244},Rgb{219,221,220},y/h)*(1-0.06f*side*side);
+    });
+    constexpr float bevel=6;
+    canvas.paint(0,0,width,bevel,[](float,float) {return 1.f;},[](float,float y,Rgb) {
+        return mix(Rgb{159,162,161},Rgb{246,247,245},std::sqrt(y/bevel));
+    });
+    const SilverKeyLook keys{Rgb{83,87,85},Rgb{249,249,247},Rgb{210,213,212},Rgb{18,20,19},Rgb{248,249,247},
+                             Rgb{62,71,66},Rgb{119,124,121},1.5f,0.67f};
+    for(size_t i=0;i<profile.count;++i) {
+        const auto& button=profile.buttons[i];
+        if(deviceNavigatorButton(profile,button))continue;
+        SDL_Rect key=button.bounds;
+        key.x+=ox;
+        const bool held=(pressed&deviceKeyBit(button.key))!=0;
+        const bool power=button.key==keyIdPower;
+        paintSilverKey(canvas,key,deviceButtonCorner(profile,button),held,button.icon,1,keys,!power);
+        if(power) {
+            const float x=key.x+key.w*0.5f,y=key.y+key.h*0.5f;
+            canvas.paint(x-3,y-8,x+3,y+8,[&](float px,float py) {
+                return canvas.edge(segment(px,py,x,y-5,x,y+5)-1.7f);
+            },[&](float,float,Rgb) {return held ? Rgb{29,74,60} : Rgb{36,106,80};});
+        }
+    }
+    paintNavigator(canvas,profile,ox,pressed,{Rgb{48,50,50},Rgb{250,250,249},Rgb{157,162,160},Rgb{213,216,214},
+                                               Rgb{241,242,240},Rgb{255,255,255},7,0.36f,0.24f,0.68f,
+                                               Rgb{57,61,58},Rgb{250,250,248},Rgb{216,219,217},Rgb{253,253,252}});
+}
+
 // Pilot: round keys in dark collars, two scroll bars and a teal power key.
 void paintPilotControls(Canvas& canvas, const DeviceControlProfile& profile, int width, DeviceKeyMask pressed) {
     const float H=profile.height;
@@ -4978,6 +5019,7 @@ void drawDeviceControls(SDL_Renderer* renderer, const DeviceControlProfile& prof
         case DeviceControlStyle::h4350: paintH4350Controls(canvas,profile,width*u,pressed,view);break;
         case DeviceControlStyle::treo650: paintTreo650Controls(canvas,profile,width*u,pressed,view);break;
         case DeviceControlStyle::zire31: paintZire31Controls(canvas,profile,width*u,pressed);break;
+        case DeviceControlStyle::palmZ22: paintPalmZ22Controls(canvas,profile,width*u,pressed);break;
         case DeviceControlStyle::pilot:
         case DeviceControlStyle::pilotPersonal:
         case DeviceControlStyle::pilotEarly: paintPilotControls(canvas,profile,width*u,pressed);break;

@@ -74,6 +74,9 @@ struct ArmMmu *mmuInit(struct ArmMem *mem, bool xscaleMode) {
 
 bool mmuIsOn(struct ArmMmu *mmu) { return mmu->transTablPA != MMU_DISABLED_TTP; }
 
+void mmuSetArm920Z22BootCompatibility(ArmMmu* mmu, bool enabled) { mmu->arm920Z22BootCompatibility = enabled; }
+bool mmuArm920Z22BootCompatibility(const ArmMmu* mmu) { return mmu->arm920Z22BootCompatibility; }
+
 static inline bool tableWordInRam(const ArmMemRegion& ram, uint32_t addr) {
     return addr >= ram.pa && addr < ram.ub && ram.ub - addr >= sizeof(uint32_t);
 }

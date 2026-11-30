@@ -204,6 +204,31 @@ static void sdTests() {
 // Sound: IIS playback through DMA, its interrupt and timing in both engines, the board's gain, recording from
 // the microphone into SDRAM, the codec's reset pin, headphones, and a save and load mid-stream.
 static void audioTests() {
+    {
+        // The Palm Z22 drives the speaker from GPB1/TOUT1. Run a short tone with a 50% duty.
+        auto m = make(stores({{0x56000010, 8}, {0x51000000, 9}, {0x51000004, 0x20},
+                              {0x51000018, 999}, {0x5100001c, 499}, {0x51000008, 0xa00},
+                              {0x51000008, 0x900}}, {loop}));
+        m->clock.clkcon |= 1u << 8;
+        std::vector<int16_t> tone;
+        m->pwmToneSink = [&](int16_t sample) { tone.push_back(sample); };
+        assert(m->run(m->clock.cpuClock() / 50) == S3c2442Stop::budget);
+        assert(tone.size() >= 880 && tone.size() <= 882);
+        assert(std::count(tone.begin(), tone.end(), 6144) > 300);
+        assert(std::count(tone.begin(), tone.end(), -6144) > 300);
+        tone.clear();
+        m->gpio.con[S3cGpio::b] = 0;
+        assert(m->run(m->clock.cpuClock() / 50) == S3c2442Stop::budget && tone.empty());
+
+        // A restored PWM register must fit the hardware width before it can drive sound.
+        m->pwm.timers[1].buffer = UINT32_MAX;
+        std::vector<uint8_t> state;
+        std::string why;
+        assert(m->saveState(state, why));
+        assert(!m->loadState(state.data(), state.size(), why));
+        assert(why == "a saved PWM register exceeds 16 bits");
+    }
+
     // Playback. Turning the channel on fills the 32-entry FIFO at once, so its count is 32 of 64; each
     // 44100 Hz frame then takes two halfwords, so the interrupt comes after 16 frames and the channel reloads.
     std::vector<Frame> exact;
@@ -388,6 +413,29 @@ static void usbTests() {
         assert(!m->usbListening() && (m->gpio.input[S3cGpio::g] & (1u << 5)));
     }
     {
+        // The Z22 shares the USB controller. GPG1 detects power and GPE7 connects the device.
+        S3c2442Options options;
+        options.s3c2410 = true;
+        options.usbSenseBit = 1;
+        options.usbSenseActiveHigh = true;
+        options.usbPullupPort = S3cGpio::e;
+        options.usbPullupBit = 7;
+        options.pinLevels[S3cGpio::g] &= ~(1u << 1);
+        auto program = stores({{0x56000040, 1u << 14}, {0x56000044, 1u << 7}, {0x520001c0, 0x12}}, {loop});
+        program[8] = 0xe5c01000;  // strb r1, [r0] to the EP0 FIFO, as in Palm OS's USB driver.
+        auto m = make(program, options);
+        m->clock.clkcon |= 0x80;
+        const auto port = m->usbPort();
+        m->setUsbVbus(false, true);
+        assert((m->gpio.input[S3cGpio::g] & (1u << 1)) && !port.Listening());
+        m->setUsbVbus(true);
+        assert(!port.Listening() && m->run(100) == S3c2442Stop::budget);
+        assert(m->usbDevice.fifo[0].size() == 1 && m->usbDevice.fifo[0].front() == 0x12);
+        assert(port.Listening() && port.EnableCount() == 1 && port.Reset());
+        m->setUsbVbus(false);
+        assert(!port.Listening() && !(m->gpio.input[S3cGpio::g] & (1u << 1)));
+    }
+    {
         // INT_USBD unmasked, IRQs on, wait for interrupt: a host SETUP wakes it into IRQ mode.
         auto m = make(stores({{0x560000d4, 0x20}, {0x4a000008, ~(1u << s3cIrq::usbd)}}, {0xe321f013, wfi, loop}));
         m->clock.clkcon |= 0x80;
@@ -541,6 +589,77 @@ static void watchdogHookTests() {
 }
 
 // A power-on reset after a host hard reset: SDRAM cleared, GSTATUS2 PWRST, the RTC's time kept.
+static void z22NandBootTests() {
+    S3c2442Options options;
+    options.s3c2410 = true;
+    options.crystal = 12000000;
+    options.ramBytes = 16u << 20;
+    options.chipId = 0x32410002;
+    auto m = make({loop}, options);
+    constexpr uint32_t row = 0x103;
+    std::vector<uint8_t> image(size_t(S3cNand::pages / 2) * S3cNand::pageSize, 0xff);
+    constexpr uint32_t jumpToPageTwo = 0xea00007e;
+    std::memcpy(image.data(), &jumpToPageTwo, sizeof jumpToPageTwo);
+    const uint32_t program[] = {
+        0xe3a0007c, mcr(1, 0), 0xee111f10,  // Latch C before M, then read c1 back.
+        0xee071fb2, 0xee071f17,             // The stock SPL's early cache operations.
+        0xe3a0b05a, 0xee0fbf11, 0xee1fbf11, // Save and restore the suspend frame's CPAR slot.
+        loop,
+    };
+    std::memcpy(image.data() + S3cNand::pageSize, program, sizeof program);
+    auto* page = image.data() + row * S3cNand::pageSize;
+    page[0] = 0x4d;
+    page[S3cNand::pageData] = 0x83;
+    const auto ecc = S3cNand::ecc512(page) & 0xffffff;
+    m->nand.setImage(std::move(image));
+
+    m->powerOnReset();
+    assert(m->run(48) == S3c2442Stop::budget);
+    assert(m->pc() == 0x220 && cpuGetRegisters(m->cpu())[1] == 0x7c && cpuGetRegisters(m->cpu())[11] == 0);
+    std::memset(m->steppingstone, 0xff, sizeof m->steppingstone);
+    m->reset();
+    assert(m->run(48) == S3c2442Stop::budget && m->pc() == 0x220);
+    assert(m->clock.write(0x04, 0x5c040) == S3cAccess::ok && m->clock.cpuClock() == 200000000);
+
+    auto put = [&](uint32_t reg, uint32_t value) {
+        assert(m->nand.write(reg, reg ? 1 : 4, value, m->intc) == S3cAccess::ok);
+    };
+    auto read = [&](uint32_t reg, unsigned size = 4) {
+        uint32_t value = 0;
+        assert(m->nand.read(reg, size, value) == S3cAccess::ok);
+        return value;
+    };
+    auto point = [&](uint32_t page) {
+        put(0x08, 0);
+        put(0x08, page & 255);
+        put(0x08, page >> 8);
+    };
+    put(0x00, 0x9041);  // Enable, select and reset ECC.
+    put(0x04, 0x90);
+    put(0x08, 0);
+    assert(read(0x0c) == 0xec && read(0x0c) == 0x75);
+    put(0x04, 0);
+    point(row);
+    assert(read(0x10) == 1 && read(0x0c) == 0x4d);
+    for (unsigned i = 1; i < S3cNand::pageData; ++i) assert(read(0x0c, 1) == 0xff);
+    assert(read(0x14) == ecc && read(0x0c) == 0x83);
+
+    put(0x04, 0);
+    put(0x04, 0x80);
+    point(row + 1);
+    assert(m->nand.write(0x0c, 4, 0x0102036e, m->intc) == S3cAccess::ok);
+    assert(m->nand.write(0x0c, 4, 0x03020129, m->intc) == S3cAccess::ok);
+    put(0x04, 0x10);
+    put(0x04, 0);
+    point(row + 1);
+    assert(read(0x0c) == 0x6e && read(0x0c) == 0x29 && read(0x0c) == 0xff);
+
+    assert(m->nand.eraseBlocks(1, 2) && m->nand.blockDirty(1) && m->nand.blockDirty(2));
+
+    auto strict = make({0xe3a0007c, mcr(1, 0), loop});
+    assert(strict->run(48) == S3c2442Stop::undefined);
+}
+
 static void powerOnResetTests() {
     auto m = make({loop});
     m->rtc.bcd[0] = 0x42;
@@ -975,6 +1094,7 @@ int main() {
     hostServiceSleepTests();
     hostScheduleStateTests();
     watchdogHookTests();
+    z22NandBootTests();
     powerOnResetTests();
     usbNotifyTests();
     vbusLoadTests();
@@ -1221,8 +1341,17 @@ int main() {
         m->pwm.tcon = 1;
         assert(m->backlightLevel() == 1000);
         m->pwm.timers[0].compare = 75;
+        assert(m->contrastLevel() == -1);
+        assert(m->gpio.write(0x10, 2 | (2u << 4), m->intc) == S3cAccess::ok);  // GPB2 as TOUT2
+        assert(m->pwm.write(0x24, 280) == S3cAccess::ok);
+        assert(m->pwm.write(0x28, 149) == S3cAccess::ok);
+        assert(m->pwm.write(0x08, 1 | (9u << 12)) == S3cAccess::ok);
+        assert(m->contrastLevel() == 150 * 1000 / 281 && m->backlightLevel() == 76 * 1000 / 151);
+        assert(m->pwm.write(0x08, 1 | (13u << 12)) == S3cAccess::ok);
+        assert(m->contrastLevel() == 1000 - 150 * 1000 / 281);
+        assert(m->pwm.write(0x08, 1) == S3cAccess::ok);
         assert(m->run(1000) == S3c2442Stop::budget && m->asleep() && m->sleepCount() == 1);
-        assert(m->backlightLevel() == -1);
+        assert(m->backlightLevel() == -1 && m->contrastLevel() == -1);
         const uint64_t ns = m->nanoseconds(), retired = m->retired();
         assert(m->run(50000000) == S3c2442Stop::budget && m->asleep() && m->retired() == retired && m->nanoseconds() > ns);
         assert(m->pwm.tcon == 1);  // nothing but the RTC moves asleep

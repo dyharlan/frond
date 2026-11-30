@@ -4,19 +4,23 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QString>
 #include <QTemporaryDir>
 #include "FirmwareInput.h"
 #include "../zodiac-rom/ZodiacRom.h"
 
-// Firmware copies the desktop keeps: <root>/<device name>/nor.bin and nand.bin.
+// Firmware copies the desktop keeps under <root>/<device name>/.
 namespace frondFirmware {
 inline QString folder(const QString& root, Device device) { return root + '/' + deviceId(device); }
-inline QString storedNor(const QString& root, Device device) { return folder(root, device) + "/nor.bin"; }
+inline QString storedPrimaryFirmware(const QString& root, Device device) {
+    return folder(root, device) + (nandBootDevice(device) ? "/boot-nand.bin" : "/nor.bin");
+}
 // Present when the firmware was imported with "Allow other firmware" on; launches then pass --any-firmware.
 inline QString anyFirmwareMarker(const QString& root, Device device) { return folder(root, device) + "/any-firmware"; }
 inline bool storedAnyFirmware(const QString& root, Device device) { return QFileInfo(anyFirmwareMarker(root, device)).isFile(); }
 inline QString storedNand(const QString& root, Device device) {
+    if (nandBootDevice(device)) return {};
     const auto path = folder(root, device) + "/nand.bin";
     return QFileInfo(path).isFile() ? path : QString();
 }
@@ -57,7 +61,7 @@ inline Device detectPicked(const QString& path) {
 // The stored images pass the same checks as an import.
 inline bool ready(const QString& root, Device device) {
     if (device == Device::automatic) return false;
-    return validateFiles(device, storedNor(root, device), storedNand(root, device), nullptr, storedAnyFirmware(root, device)).isEmpty();
+    return validateFiles(device, storedPrimaryFirmware(root, device), storedNand(root, device), nullptr, storedAnyFirmware(root, device)).isEmpty();
 }
 
 // Validates, then copies the images in (to .part files first, so a failure leaves the old ones).
@@ -70,13 +74,27 @@ inline QString importImages(const QString& root, Device chosen, const QString& n
     QString updateError;
     const auto norPath = norPicked.isEmpty() ? norPicked : norFile(norPicked, chosen, scratch, &updateError);
     if (!updateError.isEmpty()) return updateError;
-    if (const auto error = validateFiles(chosen, norPath, nandPath, &device, anyFirmware, storedNor(root, chosen));
+    if (const auto error = validateFiles(chosen, norPath, nandPath, &device, anyFirmware, storedPrimaryFirmware(root, chosen));
         !error.isEmpty())
         return error;
     const auto directory = folder(root, device);
     const bool keepNor = norPath.isEmpty();
     if (!QDir().mkpath(directory)) return QStringLiteral("Couldn't save the firmware.");
-    const auto nor = storedNor(root, device), nand = directory + "/nand.bin";
+    const auto nor = storedPrimaryFirmware(root, device), nand = directory + "/nand.bin";
+    if (nandBootDevice(device)) {
+        QFile input(norPath);
+        QSaveFile output(nor);
+        if (!input.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly))
+            return QStringLiteral("Couldn't save the firmware.");
+        char buffer[64 * 1024];
+        qint64 count;
+        while ((count = input.read(buffer, sizeof(buffer))) > 0)
+            if (output.write(buffer, count) != count) return QStringLiteral("Couldn't save the firmware.");
+        if (count < 0 || output.size() != qint64(profile(device).nandSize) || !output.commit())
+            return QStringLiteral("Couldn't save the firmware.");
+        if (resolved) *resolved = device;
+        return {};
+    }
     auto cleanup = [&] { QFile::remove(nor + ".part"); QFile::remove(nand + ".part"); };
     cleanup();
     // The marker is set first, so a failed write stops the import before any file changes.

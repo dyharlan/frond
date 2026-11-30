@@ -289,7 +289,7 @@ SocIMX1::SocIMX1(DeviceType5 type) : device(type) {}
 
 SocIMX1::~SocIMX1() {
     inputTrace::clearGuestClock(machine);
-    paceReleaseExternalMemory(this);
+    paceReleaseExternalMemory(static_cast<RomPace*>(this));
 }
 
 HostUartPort* SocIMX1::SerialHostPort() {

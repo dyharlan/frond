@@ -27,7 +27,25 @@ struct SyscallDispatch;
 struct ArmCpu;
 class SoC;
 
+struct ZodiacPaceSites;
+
+class RomPace {
+   public:
+    static constexpr uint32_t injectedReturn = 0xfffffff0;
+    virtual ~RomPace() = default;
+    virtual const ZodiacPaceSites& PaceSites() const = 0;
+    virtual bool GuestCallPending() const = 0;
+    virtual bool GuestRegisters(uint32_t (&registers)[16], uint32_t* cpsr = nullptr) const = 0;
+    virtual bool SetGuestRegister(unsigned reg, uint32_t value) = 0;
+    virtual bool ReadGuest(uint32_t address, void* data, uint32_t size) = 0;
+    virtual bool WriteGuest(uint32_t address, const void* data, uint32_t size) = 0;
+    virtual void SetTrap0Hook(std::function<bool()> hook) = 0;
+    virtual bool SkipTrap0Callout() = 0;
+    virtual bool WakeIdle() = 0;
+};
+
 struct SyscallDispatch* initSyscallDispatch(class SoC* cpu);
+void destroySyscallDispatch(struct SyscallDispatch* sd);
 
 bool syscallDispatchInProgress(struct SyscallDispatch* sd);
 

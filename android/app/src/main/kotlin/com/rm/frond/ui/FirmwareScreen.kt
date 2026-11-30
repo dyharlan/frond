@@ -52,7 +52,7 @@ fun FirmwareScreen(model: HomeModel) {
     // The file picked, kept so a device change can check it again.
     var norUri by remember { mutableStateOf<Uri?>(null) }
     var nand by remember { mutableStateOf<Uri?>(null) }
-    // The device picked from the menu, or null to detect it from the NOR.
+    // The device picked from the menu, or null to detect it from the firmware.
     var chosen by remember { mutableStateOf(model.startAfterImport) }
     var detected by remember { mutableStateOf<Device?>(null) }
     var choosing by remember { mutableStateOf(false) }
@@ -137,17 +137,16 @@ fun FirmwareScreen(model: HomeModel) {
                 },
             )
             ListItem(
-                headlineContent = { Text(device?.firmwareLabel ?: "NOR image") },
+                headlineContent = { Text(device?.firmwareLabel ?: "Firmware image") },
                 supportingContent = { Text(name(nor) ?: "Not chosen", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 trailingContent = { TextButton(onClick = { pickNor.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Choose") } },
             )
-            // A device with no NAND, like the Zire 72 or the IIIx, doesn't show the row.
             if (device?.rx1950 == true) MachineSwitchRow("Allow other firmware", anyFirmware, listStyle = true, enabled = !busy) {
                 anyFirmware = it
                 error = null
                 norUri?.let { uri -> loadNor(uri, chosen, it) }
             }
-            if (device?.hasNand != false) ListItem(
+            if (device?.hasSecondaryNand != false) ListItem(
                 headlineContent = { Text(if (device?.rx1950 == true) "OS image (CEOS.nbf)" else if (device?.nandRequired == false) "NAND image (optional)" else "NAND image") },
                 supportingContent = { Text(name(nand) ?: "Not chosen", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 trailingContent = { TextButton(onClick = { pickNand.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Choose") } },
@@ -156,7 +155,7 @@ fun FirmwareScreen(model: HomeModel) {
                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
             Button(
-                enabled = !busy && device != null && (nor != null || (anyFirmware && device.rx1950 && Firmware.nor(context, device).isFile)) && (nand != null || !device.nandRequired),
+                enabled = !busy && device != null && (nor != null || (anyFirmware && device.rx1950 && Firmware.primaryFirmware(context, device).isFile)) && (nand != null || !device.hasSecondaryNand || !device.nandRequired),
                 shape = MaterialTheme.shapes.small,
                 onClick = {
                     val d = device ?: return@Button
@@ -165,7 +164,7 @@ fun FirmwareScreen(model: HomeModel) {
                     scope.launch {
                         val (result, warning) = withContext(Dispatchers.IO) {
                             val any = anyFirmware && d.rx1950
-                            val r = Firmware.import(context, d, nand.takeIf { d.hasNand }, any, norUri != null)
+                            val r = Firmware.import(context, d, nand.takeIf { d.hasSecondaryNand }, any, norUri != null)
                             r to if (r == null) Firmware.importWarning(context, d, any) else null
                         }
                         busy = false

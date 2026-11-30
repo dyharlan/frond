@@ -10,7 +10,7 @@ Each device you run is a machine on the Devices list (Home on Android). For devi
 - The first start runs the device's own setup. On Palm OS, if taps land in the wrong place, calibrate the screen in Prefs. The rx1950 starts with Windows Mobile's screen alignment, then its setup.
 - **Edit settings…** changes a machine's display and sound settings while it's stopped. Cancel keeps the old ones. Two machines of the same model can have different settings.
 - **Rename…**, **Duplicate**, **Export…** and **Delete** are in the row's menu (right-click or the … button on Linux). **Import session…** in the File menu (Import session in the Android menu) brings an exported machine back. A row shows the device, when it was saved and its size. "Saved by an older Frond" rows can only be deleted.
-- **Hard reset** erases everything on the device. **Save first** in its prompt saves the machine before erasing. The T|X, E2, E3, TG50, the 68k Palms and Dana then ask whether to erase all data, press up to erase. The Zire 31 erases at once and starts at Welcome. The Zire 72 erases at once and starts at calibration. The rx1950 erases its storage (your files, programs and settings) and starts at Windows Mobile's first screen.
+- **Hard reset** erases everything on the device. **Save first** in its prompt saves the machine before erasing. The T|X, E2, E3, Palm Z22, TG50, the 68k Palms and Dana then ask whether to erase all data, press up to erase. The Zire 31 erases at once and starts at Welcome. The Zire 72 erases at once and starts at calibration. The rx1950 erases its storage (your files, programs and settings) and starts at Windows Mobile's first screen.
 - **Reset…** (a soft reset) is in the Machine menu on Linux and the ⋮ menu on Android.
 
 On Linux each machine is a folder, `~/.local/share/frond/sessions/<name>/`, with the session (`<name>.frond`), its settings (`<name>.frond.settings.json`), a lock file, the card files (`sd.frondsd`, `ms.frondms` or `ms.frondmsp`) and, on a device with NAND, its internal NAND (`nand.frondnand`). A machine that was never saved has a `<name>.frond.new` marker instead of the session. Export writes the same folder with the NAND packed as `nand.frondnand.gz`, so keep the settings with it when you move it. A T|X exports at about 43 MB though its folder is about 160 MB, and an E2 at about 9 MB against 40 MB. Android exports the folder as a zip, and both apps import either. Android keeps the same folders in the app's storage. A machine is locked while it's open, so two windows can't overwrite it.
@@ -18,6 +18,8 @@ On Linux each machine is a folder, `~/.local/share/frond/sessions/<name>/`, with
 The 6 MiB E2 de-NVFS image is imported as Tungsten E2, with 32 MiB RAM by default and no NAND file needed. Its databases live in RAM, so save the session to keep them. The NOR must have the rePalm/Dmitry.GR card header at 0x20000, with the card running to the end of the image. Power and automatic sleep are disabled for this firmware; it stays awake while running.
 
 The Tungsten E3 uses the modified 8 MiB ROM on the E2 board, with 32 MiB RAM by default. NAND is optional. Its saved device name stays `palm-e2-franken`. The 320×480 screen includes Palm OS's input area and status bar, with no extra silkscreen below it. Home and Menu use the status bar whether the input area is open or closed. Frond keeps sleep disabled for this ROM, so the E3 has no Power control. The ROM has no Bluetooth stack, and its network library needs one, so the E3 has no Bluetooth, mobile phone or dial-up; those rows are greyed out.
+
+The Palm Z22 takes one raw NAND dump with spare bytes. Choose it in Import firmware. Follow Palm OS setup if it opens. If you land in Date & Time, tap Done and then Home. The Display icon beside Graffiti has Low and High brightness and a contrast slider. For USB or infrared HotSync with Sync Manager, choose Sync Manager on that connection, then start the sync in the Palm HotSync app. The speaker plays alarms, system sounds and game tones. Stock Palm OS on this model leaves sampled audio playback unavailable.
 
 Which ROM each 68k device and the Zodiac take:
 
@@ -194,7 +196,7 @@ Keys, with the infrared keyboard detached (attached, they go to the Palm's keybo
 | F10 | | | | | Stick centre | |
 | Escape | Power | E2: Power | Power | Power | | Power |
 
-On the Zire 31, F1 is Calendar, F2 is Contacts, the arrows and Enter work the five-way and Escape is Power.
+On the Zire 31 and Palm Z22, F1 is Calendar, F2 is Contacts, the arrows and Enter work the five-way and Escape is Power.
 
 On the Zodiac, F1 to F4 are the Action buttons and Enter and F10 press the stick's centre. On the TG50 type with the computer keyboard, left Alt is Blue and right Alt is Red. Its jog wheel, jog press and Back are on the side tab. Help → Hardware Keyboard Controls lists the same keys.
 

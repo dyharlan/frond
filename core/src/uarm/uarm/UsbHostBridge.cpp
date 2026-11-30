@@ -2,6 +2,7 @@
 #include "soc_PXA.h"
 #include "soc_IMX1.h"
 #include "soc_S3C2442.h"
+#include "soc_PalmZ22.h"
 #include "net/DesktopLink.h"
 #include <cstdio>
 #include <cstring>
@@ -124,6 +125,21 @@ bool UsbHostBridge::Start(SoC* soc, const Config& config, std::string& error) {
             [rx](uint64_t now, const uint8_t* mac, uint32_t link) { rx->UsbEthernetPoll(now, mac, link); },
             [rx](std::vector<uint8_t>& frame) { return rx->UsbEthernetIn(frame); },
             [rx] { return rx->UsbPlugReadyAt(); }
+        };
+        return Start(std::move(backend), config, error);
+    }
+    if (auto* z22 = dynamic_cast<SocPalmZ22*>(soc)) {
+        Backend backend{
+            [z22] { return z22->GetUsbPort(); },
+            [z22](bool attached) { z22->SetUsbCable(attached); },
+            [z22] { return z22->UsbCableAttached(); },
+            [] { return false; },
+            [z22] { return z22->UsbHostIoPaused(); },
+            [z22] { return z22->GetTime(); },
+            [] {},
+            [z22](const UsbHostHooks* hooks) { z22->SetUsbHostHooks(hooks); },
+            [] { return true; },
+            {}, {}, {}, {}
         };
         return Start(std::move(backend), config, error);
     }

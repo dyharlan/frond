@@ -16,22 +16,22 @@ enum class DisplayMode {
     mode_480x320 = 10, mode_480x640 = 11, mode_480x160 = 12
 };
 
-enum class DeviceCohort5 { txNand, e2Nand, patchedE2, paravirtual, zire72Nor, tg50Nor, reserved, ez68k, vz68k, zodiacNor, rx1950Nand, spitzNand, epoc, zire31Nor };
+enum class DeviceCohort5 { txNand, e2Nand, patchedE2, paravirtual, zire72Nor, tg50Nor, reserved, ez68k, vz68k, zodiacNor, rx1950Nand, spitzNand, epoc, zire31Nor, z22Nand };
 enum class DeviceSupport5 { txDesktop, e2Desktop, zire72Desktop, inheritedUnverified, staged, reserved, experimentalDesktop };
 // How a device is told from its firmware: the card header's company and HAL IDs, the NOR size, or a
-// big-endian 68k card header (deviceProfileInspect68kRom5), or an EPOC ROM image (deviceProfileEpocRom5).
-enum class DeviceDetect5 { cardHeader, norSize, none, romHeader68k, epocRom };
+// big-endian 68k card header, an EPOC ROM image or a NAND boot header.
+enum class DeviceDetect5 { cardHeader, norSize, none, romHeader68k, epocRom, nandBoot };
 // Which board model runs it. ez328 and vz328 run in frond-68k, the others in frond. imx1Zodiac is the
 // guarded i.MX1 machine behind SocIMX1, s3c2442Rx1950 the S3C2442 machine behind SocS3C2442, windermereRevo
 // the Windermere machine behind SocRevo.
 enum class DeviceBoard5 { pxa255E2, pxa270Tx, pxa270Zire72, paravirtual, none, pxa250SonyTG50, ez328, vz328, imx1Zodiac,
-                          s3c2442Rx1950, pxa270Spitz, windermereRevo, pxa255Zire31 };
+                          s3c2442Rx1950, pxa270Spitz, windermereRevo, pxa255Zire31, s3c2410Z22 };
 // Which button bar and silkscreen art a device gets (native/DeviceControls.h draws them).
 enum class DeviceArt { none, tx, e2, zire72, m515, iiix, tg50, zodiac, hpIpaq210, hpIpaqRx1950, hpIpaqH4350,
                        m125, iiie, iiixe, v, vx, m100, m105, m500, c500, iiic, m505, m130, m520, t415, iii,
                        treo650, zire31, pilotProfessional,
                        t615c, n710c, nx70v,
-                       revo, pilotPersonal, pilot1000, pilot5000 };
+                       revo, pilotPersonal, pilot1000, pilot5000, palmZ22 };
 // Settings and peripherals a device supports; the desktop and core gate on these.
 // backgroundPanel: the device menu keeps the machine running without drawing and fences its audio.
 // modem: a Hayes modem for the serial port, snap-on on the Palms and on the dock cable on the Revo (the core's
@@ -147,6 +147,8 @@ constexpr DeviceProfile5 zodiacProfile5(DeviceType5 type, const char* name, cons
 }
 
 // Inventory of native models and reserved names, not a list of verified Palm devices.
+inline constexpr size_t palmZ22NandBytes5 = 34603008;
+
 inline constexpr DeviceProfile5 deviceProfiles5[] = {
     {deviceTypeTX, "palm-tx", "Palm TX", DeviceGroup5::palmOs5, 200510, DeviceCohort5::txNand, DeviceSupport5::txDesktop,
      DeviceDetect5::norSize, 0, 0, DeviceBoard5::pxa270Tx, DeviceArt::tx,
@@ -190,6 +192,15 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
      {true, "zire31", 160, 160, 64, 56, "Calendar|Contacts||",
       "up|down|left|right|centre|app1|app2|home|menu|power", 12, 177, 12, 208, false, true, false, "", "zire31"},
      0, 0, 200000000},
+    // Samsung S3C2410 boots this Palm directly from its small-page NAND.
+    {deviceTypePalmZ22, "palm-z22", "Palm Z22", DeviceGroup5::palmOs5, 200510, DeviceCohort5::z22Nand,
+     DeviceSupport5::experimentalDesktop, DeviceDetect5::nandBoot, deviceCompanyPalm5,
+     0x50303531 /* P051 */, DeviceBoard5::s3c2410Z22, DeviceArt::palmZ22,
+     {false, false, false, true, false, true, false, true},
+     0, palmZ22NandBytes5, 16u << 20, 16u << 20, DisplayMode::mode_160x160, 1u << 1, true,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "z22", 160, 160, 68, 54, "Calendar|Contacts||",
+      "up|down|left|right|centre|app1|app2|home|menu|power", 12, 175, 12, 204, false, false, false, "", "z22"}, 0, 0, 200000000},
     // XIP NOR with a small and a big card like the E2, on a PXA270; no NAND, Wi-Fi or serial. The camera stays
     // off until it's emulated.
     {deviceTypeZire72, "palm-zire-72", "Zire 72", DeviceGroup5::palmOs5, 200404, DeviceCohort5::zire72Nor,
@@ -594,6 +605,20 @@ inline bool deviceTypeIsZodiac5(int32_t deviceType) {
 // The Revo, Revo Plus and 618c: the Windermere board behind SocRevo.
 inline bool deviceTypeIsPsionRevo5(int32_t deviceType) {
     return deviceType == deviceTypePsionRevo || deviceType == deviceTypePsionRevoPlus || deviceType == deviceTypePsionRevo618c;
+}
+
+// Identify the Z22 by the IPL and SPL on the statically mapped boot pages. The user store
+// can change independently of these reads. Offsets include 16 spare bytes per page.
+template <class Reader>
+inline bool palmZ22NandImage5(size_t size, Reader read) {
+    if (size != palmZ22NandBytes5) return false;
+    uint8_t bytes[8];
+    auto matches = [&](size_t at, const char* expected, size_t count) {
+        return read(at, bytes, count) && std::memcmp(bytes, expected, count) == 0;
+    };
+    return matches(0, "\x18\xf0\x9f\xe5", 4) && matches(0x40, "sectIPL1", 8) &&
+           matches(0x58, "TIGA", 4) && matches(0x1a0, "\x04\x00\x00\x4c", 4) &&
+           matches(0x5a4, "\x0c\x00\x00\x4e", 4) && matches(0x14a10, "sectSPL1", 8);
 }
 
 // A shared ROM can identify the family. Sessions still check the exact device type.
@@ -1149,7 +1174,7 @@ inline DeviceFirmwareError5 deviceProfileValidateNorLayout5(int32_t deviceType, 
 // Bounds for readers that hash a NOR before matching its firmware fingerprint.
 inline bool deviceProfileNorSizeSupported5(int32_t deviceType, uint64_t bytes) {
     const auto* profile = deviceProfile5(deviceType);
-    if (!profile || !bytes) return false;
+    if (!profile || !bytes || profile->detect == DeviceDetect5::nandBoot) return false;
     if (!profile->norSize || bytes == profile->norSize) return true;
     for (const auto& v : deviceFirmwareVariants5)
         if (int32_t(v.deviceType) == deviceType && v.norSize == bytes) return true;
@@ -1167,8 +1192,11 @@ inline DeviceFirmwareError5 deviceProfileValidateFirmware5(
     bool variantSize = false;
     for (const auto& v : deviceFirmwareVariants5)
         if (&v == variant && int32_t(v.deviceType) == deviceType && v.norSize == norSize) variantSize = true;
-    if (norSize == 0 || (norSizeChecked && norSize != profile->norSize && !variantSize))
+    if (profile->detect == DeviceDetect5::nandBoot) {
+        if (norSize != 0) return DeviceFirmwareError5::norSize;
+    } else if (norSize == 0 || (norSizeChecked && norSize != profile->norSize && !variantSize)) {
         return DeviceFirmwareError5::norSize;
+    }
     if (profile->requiresExplicitNand && !fromSession && !explicitNand)
         return DeviceFirmwareError5::explicitNand;
     if (nandSize != profile->nandSize) return DeviceFirmwareError5::nandSize;

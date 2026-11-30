@@ -10,6 +10,7 @@
 
 #include "BluetoothBackend.h"
 #include "SoC.h"
+#include "syscall_dispatch.h"
 #include "UsbDevicePort.h"
 #include "UsbHostHooks.h"
 #include "guest_orientation.h"
@@ -40,7 +41,7 @@ inline constexpr uint32_t zodiacHardResetHoldMs = 2000;
 inline constexpr uint32_t zodiacRomBase = 0x20000000;
 
 // Where an injected call returns to: never code, as the run stops before fetching it.
-inline constexpr uint32_t zodiacInjectedReturn = 0xfffffff0;
+inline constexpr uint32_t zodiacInjectedReturn = RomPace::injectedReturn;
 
 // Facts of the 1.1 ROM: the stick filter (Thumb, 20095de6, called only from the stick sample at 2009617a every
 // 30 ms) takes the raw axes through r0 and r1 as pointers and writes the filtered ones back. Its state, at r4 from
@@ -66,7 +67,7 @@ inline constexpr uint32_t zodiacStickWeightsData[] = {27, 46, 27};
 inline constexpr uint32_t zodiacBluetoothHooks[] = {0x200f778c, 0x200f77c8, 0x200f77ec, 0x200f7854, 0x20094534,
                                                     0x200c9ae8, 0x200f6756};
 
-class SocIMX1 : public SoC {
+class SocIMX1 : public SoC, public RomPace {
    public:
     // nullptr with the reason in error when the ROM can't run.
     static SocIMX1* Create(const uint8_t* rom, size_t size, std::string& error, DeviceType5 device = deviceTypeZodiac2);
@@ -90,10 +91,10 @@ class SocIMX1 : public SoC {
     bool ExecuteInjected(uint64_t maxCycles, uint64_t cyclesPerSecond) override;
     // Called with the machine on PaceSites().trap0Site (r0 the 68k state) during an injected call. True once it
     // has run the trap and moved pc past the bl (SkipTrap0Callout); false lets the ROM run it. nullptr for none.
-    void SetTrap0Hook(std::function<bool()> hook) { trap0Hook = std::move(hook); }
-    bool SkipTrap0Callout() { return SetGuestRegister(15, paceSites.trap0Site + 4); }
+    void SetTrap0Hook(std::function<bool()> hook) override { trap0Hook = std::move(hook); }
+    bool SkipTrap0Callout() override { return SetGuestRegister(15, paceSites.trap0Site + 4); }
     // Wakes the UI task of an idle 68k app, as a nilEvent would: see WakeIdle in soc_IMX1.cpp.
-    bool WakeIdle();
+    bool WakeIdle() override;
     // Native guest calls (zodiac_native.cpp). RunToGuestPc runs until the guest is about to run pc (either
     // state) and leaves it stopped there as a pending call, like RunToPaceSyscall; false with none pending.
     bool RunToGuestPc(uint32_t pc, uint64_t maxCycles, uint64_t cyclesPerSecond);
@@ -110,16 +111,16 @@ class SocIMX1 : public SoC {
     // The pending call's site, set by RunToGuestPc; the machine stops there again after an ExecuteNative.
     uint32_t NativeSite() const { return nativeSite; }
     bool RomHas(uint32_t address, const void* code, size_t size) const;
-    const ZodiacPaceSites& PaceSites() const { return paceSites; }
-    bool GuestCallPending() const { return guestCall; }
-    bool GuestRegisters(uint32_t (&registers)[16], uint32_t* cpsr = nullptr) const {
+    const ZodiacPaceSites& PaceSites() const override { return paceSites; }
+    bool GuestCallPending() const override { return guestCall; }
+    bool GuestRegisters(uint32_t (&registers)[16], uint32_t* cpsr = nullptr) const override {
         return imx1MachineRegisters(machine, registers, cpsr);
     }
-    bool SetGuestRegister(unsigned reg, uint32_t value) { return imx1MachineSetRegister(machine, reg, value); }
-    bool ReadGuest(uint32_t address, void* data, uint32_t size) {
+    bool SetGuestRegister(unsigned reg, uint32_t value) override { return imx1MachineSetRegister(machine, reg, value); }
+    bool ReadGuest(uint32_t address, void* data, uint32_t size) override {
         return imx1MachineAccessMemory(machine, address, data, size, false);
     }
-    bool WriteGuest(uint32_t address, const void* data, uint32_t size) {
+    bool WriteGuest(uint32_t address, const void* data, uint32_t size) override {
         return imx1MachineAccessMemory(machine, address, const_cast<void*>(data), size, true);
     }
     void AnalogStick(float x, float y) override;

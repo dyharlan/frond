@@ -41,6 +41,7 @@ enum DeviceType5 {
     deviceTypePilot2MbUpgrade = 36,
     deviceTypePilotOriginal2MbUpgrade = 37,
     deviceTypeZire31 = 38,
+    deviceTypePalmZ22 = 39,
     deviceTypeInvalid = -1
 };
 

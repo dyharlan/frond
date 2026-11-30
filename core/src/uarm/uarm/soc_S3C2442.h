@@ -13,6 +13,7 @@
 #include "net/DesktopLink.h"
 #include "s3c2442_machine.h"
 #include "s3c2442_pen.h"
+#include "s3c_nand_store.h"
 #include "zodiac_audio.h"
 
 // The HP iPAQ rx1950 in the normal runtime: the S3C2442 machine (s3c2442_machine.h) with the rx1950's
@@ -143,12 +144,11 @@ class SocS3C2442 : public SoC {
     // After a load or reset (a watchdog reset too, from its hook): host input up, sound and frames again, and the
     // host side (RestartHost).
     void StateChanged();
-    struct NandPages;
 
     std::vector<uint8_t> rom, saved;
     bool anyFirmware = false;
     std::unique_ptr<S3c2442Machine> machine;
-    std::unique_ptr<NandPages> pages;
+    std::unique_ptr<S3cNandFileStore> pages;
     MemoryBuffer nandPageBuffer{};
     // Disarms now, or when the last checkpoint fence ends.
     void DisarmMicrophone();
@@ -215,8 +215,6 @@ class SocS3C2442 : public SoC {
     void ApplyUartLines();
     void UartSent(unsigned channel, uint8_t byte);
     UsbHostHooks usbHostHooks{};
-    void (*usbNotify)(void*){nullptr};
-    void* usbNotifyContext{nullptr};
     void TickUsbHost(uint64_t t);
 };
 

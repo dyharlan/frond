@@ -7,7 +7,7 @@ void S3cClock::reset() {
     upllcon = 0x0004d030;
     clkcon = 0x00fffff0;
     clkslow = 0x4;
-    clkdivn = 0x4;
+    clkdivn = s3c2410 ? 0 : 0x4;
     camdivn = 0;
     refreshRates();
 }
@@ -46,7 +46,7 @@ S3cAccess S3cClock::write(uint32_t offset, uint32_t value) {
 // p = PDIV + 2. The UPLL has no doubling.
 uint64_t S3cClock::mpll() const {
     const uint64_t m = ((mpllcon >> 12) & 0xff) + 8, p = ((mpllcon >> 4) & 0x3f) + 2, s = mpllcon & 3;
-    return 2 * m * crystal / (p << s);
+    return (s3c2410 ? 1 : 2) * m * crystal / (p << s);
 }
 
 uint64_t S3cClock::upll() const {
@@ -59,7 +59,7 @@ void S3cClock::refreshRates() {
     const uint32_t slowVal = clkslow & 7;
     fastHz = clkslow & 0x10 ? crystal / (slowVal ? 2 * slowVal : 1) : mpll();
     static constexpr unsigned dividers[] = {1, 2, 4, 3};
-    const unsigned select = (clkdivn >> 1) & 3;
+    const unsigned select = (clkdivn >> 1) & (s3c2410 ? 1 : 3);
     unsigned divisor = dividers[select];
     if ((select == 2 && (camdivn & 0x200)) || (select == 3 && (camdivn & 0x100))) divisor *= 2;
     busHz = fastHz / divisor;

@@ -6,6 +6,7 @@
 // stops with a refusal that names the address and pc at the first access to anything it doesn't model.
 // The board (the HP iPAQ rx1950) only sets options: pin levels, crystal, RAM size and the chip ID.
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "s3c2442_blocks.h"
 #include "s3c2442_nand.h"
 #include "uda1380.h"
+#include "UsbDevicePort.h"
 #include "wifi_access_point.h"
 
 struct ArmCpu;
@@ -26,6 +28,7 @@ struct ArmRam;
 struct VSD;
 
 struct S3c2442Options {
+    bool s3c2410 = false;
     uint32_t crystal = 16934400;
     uint32_t ramBytes = 32u << 20;
     // ASSUMPTION "rx1950 chip ID": GSTATUS1 reads the S3C2442's 0x32440aaa.
@@ -37,6 +40,9 @@ struct S3c2442Options {
     bool rtcBinaryYear = false;
     // Board pin levels per port, A to J. Every pin reads high unless set.
     uint32_t pinLevels[S3cGpio::ports] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
+    S3cGpio::Port usbSensePort = S3cGpio::g, usbPullupPort = S3cGpio::j;
+    unsigned usbSenseBit = 5, usbPullupBit = 5;
+    bool usbSenseActiveHigh = false;
     // nGCS5 (0x28000000, the debug board on a development unit) is an empty bus: writes are dropped and
     // reads give all ones. Off, any access there is refused.
     bool debugBoardEmpty = true;
@@ -54,6 +60,7 @@ enum class S3c2442Stop : uint8_t {
     idleNoWake,     // idle with no interrupt that can come
     dataCache,      // a cacheable access to something that isn't memory
     undefined,      // the CPU took the undefined instruction exception
+    pcStop,         // a host call stopped before this instruction
 };
 
 struct S3c2442StopInfo {
@@ -77,6 +84,9 @@ class S3c2442Machine {
     // Runs until the machine stops or about instructions more have run, idle CPU cycles counted as
     // instructions. Returns why it stopped, budget when it can go on.
     S3c2442Stop run(uint64_t instructions);
+    // Host call stops are outside the saved machine state.
+    bool setPcStops(const uint32_t* pcs, unsigned count);
+    void leavePcStop() { leaveStop = true; }
     const S3c2442StopInfo& stopInfo() const { return stopped; }
     // One line on why the machine stopped.
     std::string stopText() const;
@@ -134,6 +144,8 @@ class S3c2442Machine {
     // The backlight, PWM timer 0 on TOUT0 (GPB0): its duty, 0 to 1000, from TCMPB0 against TCNTB0 and the
     // inverter bit; with GPB0 a plain output, 0 or 1000 from its level. -1 while asleep.
     int backlightLevel() const;
+    // The Palm Z22's LCD contrast uses TOUT2 (GPB2), on the same scale as the backlight.
+    int contrastLevel() const { return pwmPinLevel(2); }
 
     // The reset button (nRESET): every block but the RTC to its reset state, then resetLoader as at power on.
     void reset();
@@ -171,6 +183,8 @@ class S3c2442Machine {
     // while it's off), moving its FIFOs through DMA and the UDA1380. Each frame it sends goes to pcmSink after
     // the codec's volume, with the board's gain on it as 16.16 (audioGain()), in guest time order.
     std::function<void(int16_t left, int16_t right, uint32_t gain16)> pcmSink;
+    // On boards with a speaker on TOUT1, mono samples at 44100 Hz while the timer makes a tone.
+    std::function<void(int16_t)> pwmToneSink;
     void audioRate(uint64_t& numerator, uint64_t& denominator) const;
     // The codec's output reaching the speaker or the headphones: 65536 or 0. The speaker needs its amplifier
     // (GPA1 driven high), the headphones (in, GPG12 low) need the codec's headphone driver; either needs the
@@ -234,7 +248,9 @@ class S3c2442Machine {
     // VBUS is on, the pull-up is on and CLKCON gives the controller its clock. usbHostChanged after each host
     // packet updates INT_USBD; usbNotify runs after a guest access that can change what the host sees: writes, and
     // FIFO accesses that leave a packet for the host or take the last byte of one (host side, not saved).
-    void setUsbVbus(bool on);
+    // An AC charger can assert the sense pin without attaching a USB data host.
+    void setUsbVbus(bool on, bool powerOnly = false);
+    UsbDevicePort usbPort();
     bool usbVbus() const { return usbVbusOn; }
     // The guest time VBUS last went away (a cable out, or a load of a state that had it in), UINT64_MAX if it hasn't
     // since the machine was made. Host side, not saved.
@@ -291,6 +307,7 @@ class S3c2442Machine {
 
    private:
     explicit S3c2442Machine(const S3c2442Options& options);
+    int pwmPinLevel(unsigned pin) const;
     static bool access(void* context, uint32_t address, uint_fast8_t size, bool write, void* data);
     static bool cacheCheck(void* context, uint32_t address, uint32_t size, bool write);
     bool mmio(uint32_t address, unsigned size, bool write, uint32_t& value);
@@ -323,6 +340,7 @@ class S3c2442Machine {
     void watchdogReset();
     // IIS frames: each sends, receives and keeps the FIFOs topped up through DMA.
     void audioFrames(uint64_t frames);
+    void emitPwmTone(uint64_t fromNs);
     void pumpAudioDma();
     // CPU cycles until a DMA interrupt the IIS's frames bring, UINT64_MAX with none; wakeOnly as cyclesToEvent.
     uint64_t audioCyclesToEvent(bool wakeOnly, bool frameBoundary = false) const;
@@ -339,6 +357,8 @@ class S3c2442Machine {
     // After a GPIO or clock write: whether the host sees the USB device, counting each time it shows up.
     void usbPins();
     bool usbVbusOn = false, usbListeningWas = false;
+    void (*usbPortNotify)(void*) = nullptr;
+    void* usbPortNotifyContext = nullptr;
     uint64_t usbVbusOffNs = UINT64_MAX;
     uint32_t usbEnables = 0;
     // The Wi-Fi chip's power and reset pins after a GPIO change; its events and interrupt pin.
@@ -350,12 +370,15 @@ class S3c2442Machine {
     std::unique_ptr<S3cSdCard> sdAdapter;
     bool sdPowerWas = true;
     void hardReset(uint32_t gstatus2);
+    void startAfterReset();
+    std::array<uint8_t, 2048> bootSram{};
     void resetBlocks();
     // sfrWrite: the change comes from an SFR write, so a new IRQ waits irqWriteLatency instructions.
     void updateLines(bool sfrWrite = false);
 
     S3c2442Options options;
     S3c2442StopInfo stopped;
+    bool pcStopsArmed{}, leaveStop{};
     ArmCpu* cpuCore = nullptr;
     ArmMem* mem = nullptr;
     ArmRam* ram[4] = {};

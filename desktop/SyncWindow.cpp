@@ -311,13 +311,18 @@ Protocol protocol(frondFirmware::Device device) {
     const auto caps = frondFirmware::capabilities(device);
     // The Dana's ROM has no IR connection for HotSync.
     const bool irHotSync = frondFirmware::palmOs(device) && caps.infrared && !frondFirmware::isDana(device);
-    return cradleHotSync(device) || irHotSync ? Protocol::hotSync : Protocol::none;
+    return cradleHotSync(device) || usbHotSync(device) || irHotSync ? Protocol::hotSync : Protocol::none;
 }
 
 bool cradleHotSync(frondFirmware::Device device) {
     if (device == frondFirmware::Device::automatic || !frondFirmware::palmOs(device)) return false;
     const auto caps = frondFirmware::capabilities(device);
     return frondFirmware::hasHotSyncButton(device) && (caps.serial || caps.usb);
+}
+
+bool usbHotSync(frondFirmware::Device device) {
+    return frondFirmware::capabilities(device).usb &&
+           (cradleHotSync(device) || frondFirmware::nandBootDevice(device));
 }
 
 bool startsFromBar(frondFirmware::Device device) {

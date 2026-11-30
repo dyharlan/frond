@@ -29,6 +29,9 @@ void mmuReset(struct ArmMmu *mmu);
 MMUTranslateResult mmuTranslate(struct ArmMmu *mmu, uint32_t va, bool priviledged, bool write);
 
 bool mmuIsOn(struct ArmMmu *mmu);
+// The Z22 SPL uses ARM920T cache controls outside the documented boot sequence.
+void mmuSetArm920Z22BootCompatibility(ArmMmu*, bool);
+bool mmuArm920Z22BootCompatibility(const ArmMmu*);
 
 MMUTranslateResult mmuTranslateInspect(ArmMmu*, uint32_t, bool write);
 // Moves on with every TLB flush, which every mapping change (TTB, MMU on or off, TLB

@@ -1063,17 +1063,18 @@ class RunningModel(
         private set
 
     fun acceptSyncRoute(port: String, state: String) {
-        if (!SyncProtocol.cradleHotSync(device)) return
         val attached = state == "sync" || state.startsWith("sync ")
-        if (port == "serial") serialSync = attached
-        if (port == "usb") usbSync = attached
+        if (port == "serial" && SyncProtocol.cradleHotSync(device)) serialSync = attached
+        if (port == "usb" && SyncProtocol.usbHotSync(device)) usbSync = attached
     }
 
     fun readSyncPorts() {
-        if (!SyncProtocol.cradleHotSync(device)) return
+        val serialSupported = device.serialPort && SyncProtocol.cradleHotSync(device)
+        val usbSupported = SyncProtocol.usbHotSync(device)
+        if (!serialSupported && !usbSupported) return
         val l = link ?: return
         activity.lifecycleScope.launch {
-            for ((port, supported) in listOf("serial" to device.serialPort, "usb" to device.usb)) {
+            for ((port, supported) in listOf("serial" to serialSupported, "usb" to usbSupported)) {
                 if (!supported) continue
                 val reply = withContext(Dispatchers.IO) { l.request("$port-state", timeoutSeconds = 5) }
                 if (reply.ok) acceptSyncRoute(port, reply.message)

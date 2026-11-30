@@ -60,18 +60,20 @@ int main() {
         desktopCount += deviceProfileSupportsDesktop5(p.deviceType);
         assert(deviceProfileSupportsDesktop5(p.deviceType) ==
                (p.deviceType == deviceTypeTX || p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeZire72 ||
-                p.deviceType == deviceTypeZire31 || p.deviceType == deviceTypeTG50 || deviceTypeIsZodiac5(p.deviceType) ||
+                p.deviceType == deviceTypeZire31 || p.deviceType == deviceTypePalmZ22 ||
+                p.deviceType == deviceTypeTG50 || deviceTypeIsZodiac5(p.deviceType) ||
                 p.board == DeviceBoard5::ez328 ||
                 p.deviceType == deviceTypeFrankenE2 || p.board == DeviceBoard5::vz328 || p.deviceType == deviceTypeRx1950 ||
                 deviceTypeIsPsionRevo5(p.deviceType)));
         assert((p.deviceType == deviceTypeZire72) == (p.board == DeviceBoard5::pxa270Zire72));
         assert((p.deviceType == deviceTypeZire31) == (p.board == DeviceBoard5::pxa255Zire31));
+        assert((p.deviceType == deviceTypePalmZ22) == (p.board == DeviceBoard5::s3c2410Z22));
         assert(deviceConfigurationGetNandSize(p.deviceType) == p.nandSize);
         assert(deviceConfigurationDefaultDisplayMode(p.deviceType) == p.defaultDisplay);
         for (uint32_t ram : {0u, 1u, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 24u << 20, 32u << 20, 64u << 20, 128u << 20, 1u << 31, UINT32_MAX}) {
             const bool expected = p.deviceType == deviceTypePV
                 ? ram >= (8u << 20) && (ram & (ram - 1)) == 0
-                : (p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeZire31) ? ram == (16u << 20)
+                : (p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeZire31 || p.deviceType == deviceTypePalmZ22) ? ram == (16u << 20)
                 : p.board == DeviceBoard5::ez328 ? ram == p.minRam
                 : vzPalm(p) ? ram == p.minRam
                 : deviceTypeIsZodiac5(p.deviceType) ? ram == p.minRam
@@ -89,9 +91,11 @@ int main() {
                 ((p.deviceType == deviceTypePV && mode <= 8) || mode == int(p.defaultDisplay));
             assert(deviceConfigurationDeviceSupportsDisplayMode(p.deviceType, DisplayMode(mode)) == expected);
         }
-        const size_t nor = p.norSize ? p.norSize : 256;
+        const bool nandBoot = p.detect == DeviceDetect5::nandBoot;
+        const size_t nor = nandBoot ? 0 : p.norSize ? p.norSize : 256;
         assert(deviceProfileValidateFirmware5(p.deviceType, nor, p.nandSize, false, true) == DeviceFirmwareError5::none);
-        assert(deviceProfileValidateFirmware5(p.deviceType, 0, p.nandSize, false, true) == DeviceFirmwareError5::norSize);
+        assert(deviceProfileValidateFirmware5(p.deviceType, nandBoot ? 1 : 0, p.nandSize, false, true) ==
+               DeviceFirmwareError5::norSize);
         assert(deviceProfileValidateFirmware5(p.deviceType, nor, p.nandSize + 1, true, false) == DeviceFirmwareError5::nandSize);
     }
     // The frontend reader recognises every card-header profile from the same public metadata.
@@ -128,7 +132,7 @@ int main() {
         nor.resize(at + 12);
         assert(!inspect().profile && !inspect().hasHeader);
     }
-    assert(desktopCount == 37 && names.size() == 41 && types.size() == 39);
+    assert(desktopCount == 38 && names.size() == 42 && types.size() == 40);
     assert(std::string(deviceName5(deviceTypeTX)) == "palm-tx" && std::string(deviceName5(deviceTypeE2)) == "palm-e2");
     assert(deviceProfileNamed5("palm-tx")->capabilities.serial && deviceProfileNamed5("palm-e2")->capabilities.serial);
     // Unknown names are refused, including numbers, old ids, case and prefixes.
@@ -136,7 +140,7 @@ int main() {
         assert(!deviceProfileNamed5(name) && deviceTypeNamed5(name) == deviceTypeInvalid);
     }
     assert(!deviceProfileNamed5(nullptr) && !deviceName5(deviceTypeInvalid) && !deviceName5(99));
-    for (int id : {INT_MIN, -1, int(deviceTypeZire31) + 1, 99, INT_MAX}) {
+    for (int id : {INT_MIN, -1, int(deviceTypePalmZ22) + 1, 99, INT_MAX}) {
         assert(!deviceProfile5(id) && !deviceProfileSupportsDesktop5(id));
         assert(!deviceProfileSupportsRam5(id, 32u << 20));
         assert(!deviceProfileSupportsDisplay5(id, 6));
@@ -645,10 +649,11 @@ static void pilotProfiles() {
 static void originalHz() {
     for (const auto& p : deviceProfiles5) {
         const bool pxa270 = p.deviceType == deviceTypeTX || p.deviceType == deviceTypeZire72;
-        const bool pxa25x = p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeFrankenE2 ||
-                           p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeZire31;
+        const bool clock200 = p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeFrankenE2 ||
+                           p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeZire31 ||
+                              p.deviceType == deviceTypePalmZ22;
         assert(deviceProfileOriginalHz5(p.deviceType) ==
-               (pxa270 ? 312000000u : pxa25x ? 200000000u : p.deviceType == deviceTypeRx1950 ? 296352000u :
+               (pxa270 ? 312000000u : clock200 ? 200000000u : p.deviceType == deviceTypeRx1950 ? 296352000u :
                 p.deviceType == deviceTypeSpitz ? 416000000u : deviceTypeIsPsionRevo5(p.deviceType) ? 36864000u : 100000000u));
     }
     assert(deviceProfileOriginalHz5(deviceTypeInvalid) == 100000000 && deviceProfileOriginalHz5(deviceTypeIIIx) == 100000000);
