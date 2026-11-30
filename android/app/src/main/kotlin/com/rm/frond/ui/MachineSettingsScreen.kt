@@ -156,7 +156,7 @@ fun MachineSettingsScreen(model: HomeModel) {
             if (draft.device.serialPort) {
                 val choices = remember(draft.device, draft.settings.serial) {
                     InfraredChoice.serialChoices(draft.settings.serial, LinkStore.choices(InfraredChoice.folder(context)),
-                        draft.device.modem, SyncProtocol.cradleHotSync(draft.device), ppp = draft.device.runs68k,
+                        draft.device.modem, SyncProtocol.cradleHotSync(draft.device), ppp = draft.device.directPpp,
                         keyboard = draft.device.serialKeyboard, listenPort = com.rm.frond.SerialRelay.defaultPort)
                 }
                 val current = draft.settings.serial.takeIf { value -> choices.any { it.first == value } } ?: InfraredChoice.OFF

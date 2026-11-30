@@ -252,7 +252,7 @@ data class MachineSettings(
         copy(
             engine = if (engine == from.defaultEngine) to.defaultEngine else engine,
             serial = when {
-                serial == InfraredChoice.PPP && !(to.runs68k && to.serialPort) -> InfraredChoice.OFF
+                serial == InfraredChoice.PPP && !(to.directPpp && to.serialPort) -> InfraredChoice.OFF
                 serial == InfraredChoice.SYNC_MANAGER && !(to.serialPort && SyncProtocol.cradleHotSync(to)) -> InfraredChoice.OFF
                 serial == InfraredChoice.KEYBOARD && !to.serialKeyboard -> InfraredChoice.OFF
                 else -> serial

@@ -97,6 +97,8 @@ data class Device internal constructor(
     val clieGamepad: Boolean = false,
     // The Palm Portable Keyboard on the serial port (the serial choice "keyboard"), run by the core.
     val serialKeyboard: Boolean = false,
+    // The ROM has the Net Library, so the serial port offers Direct PPP.
+    val directPpp: Boolean = false,
     // DragonBall devices run in libmain68k.so (Frond68kActivity), the others in libmain.so (FrondActivity).
     val runs68k: Boolean = false,
     val hotSyncButton: Boolean = false,

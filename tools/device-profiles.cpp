@@ -139,6 +139,7 @@ int main() {
                   << ",\"wifi_only_network\":" << (p.capabilities.wifiOnlyNetwork ? "true" : "false")
                   << ",\"clie_gamepad\":" << (f.clieGamepad ? "true" : "false")
                   << ",\"serial_keyboard\":" << (deviceProfileSerialKeyboard5(p.deviceType) ? "true" : "false")
+                  << ",\"direct_ppp\":" << (deviceProfileDirectPpp5(p.deviceType) ? "true" : "false")
                   << ",\"firmware_variants\":[";
         bool firstVariant = true;
         for (const auto& v : deviceFirmwareVariants5) {
