@@ -3051,7 +3051,7 @@ static Level *jitPrvMakeLevel(FrondJit *j, bool privileged) {
         e.guard.resize(kGuardTags * e.guardPages);
         e.guardBase = e.guard.data();
     }
-    // The SL-C3000's user level (jitSetTtbTags). FROND_JIT_TTB_GUARD=0 drops unmapped pages instead.
+    // The Zaurus user level (jitSetTtbTags). FROND_JIT_TTB_GUARD=0 drops unmapped pages instead.
     e.ttbTags = !privileged && j->ttbTags && !e.arm920 && !j->singleStep;
     static const bool ttbGuardOn = [] {
         const char *v = getenv("FROND_JIT_TTB_GUARD");

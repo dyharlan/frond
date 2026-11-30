@@ -76,7 +76,7 @@ Under Audio, plug in headphones or the **CE-RH2 remote**. The remote’s buttons
 
 #### Storage and connections
 
-- The internal CF, external CF and SD/MMC slot are separate. Unmount a removable card in Qtopia before ejecting it from Storage. Change the SD or MMC card type with the slot empty. **Files…** edits FAT12 or FAT16 on an ejected card. You can export other filesystems as raw images.
+- The internal CF, external CF and SD/MMC slot are separate. The SL-C1000 has no internal CF. Unmount a removable card in Qtopia before ejecting it from Storage. Change the SD or MMC card type with the slot empty. **Files…** edits FAT12 or FAT16 on an ejected card. You can export other filesystems as raw images.
 - To install an IPK, eject a writable card, queue the file under **Applications** and reinsert the card. Open **Add/Remove Software** in Qtopia to install it.
 - Save and stop before you duplicate or export a machine. A copy includes its private internal CF and removable cards. After an interrupted save, open the original machine and save it again before exporting. **Save a copy…** while running and **Hard reset** are unavailable.
 - In Storage, use the external CF slot for a **Billionton BIL-10BT Ethernet** or **D-Link DCF-660W Wi-Fi** card. Eject it before inserting an external CF disk. Use Qtopia’s Network settings for the corresponding LAN or wireless connection.

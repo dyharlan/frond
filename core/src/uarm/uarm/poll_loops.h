@@ -39,7 +39,8 @@ constexpr PollLoop kPollLoops[] = {
     {PollLoopKind::e2NandBusy, kPollLoopE2NandBusy, 6, 1, 2, 0x8000, true, 0, 500},
 };
 
-// SL-C3000 Sharp kernel idle at c0030bcc and c0030c30: wait for VSYNC (GPIO 74, GPLR2 bit 10) to go high, then
+// Sharp Zaurus kernel idle at c0030bcc and c0030c30 on the SL-C3000 and SL-C3100 (c0030e84 on the SL-C1000,
+// c0030bdc on the SL-C3200, the same code): wait for VSYNC (GPIO 74, GPLR2 bit 10) to go high, then
 // low, leaving early if the LCD is off (LCCR0 bit 0 through r4), an ICPR bit of r0 is set (through ip) or
 // OSCR reaches OSMR0 (through r1). Each pass reloads everything it tests, so a skip leaves the registers as
 // they are. Skipped through cpuSetVsyncWait only.
@@ -52,7 +53,7 @@ constexpr uint32_t kPollLoopSpitzVsyncHigh[] = {0xe5943000, 0xe3130001, 0x0a0000
                                                 0x0a000006, 0xe59c3010, 0xe1130000, 0x1a000003, 0xe5912010,
                                                 0xe5913000, 0xe1520003, 0x3afffff2};
 
-// The SL-C3000's loops, matched only with cpuSetVsyncWait and kept out of kPollLoops (the ROM level polls).
+// The Zaurus loops, matched only with cpuSetVsyncWait and kept out of kPollLoops (the ROM level polls).
 constexpr PollLoop kSpitzLoops[] = {
     {PollLoopKind::spitzVsyncLow, kPollLoopSpitzVsyncLow, 13, 3, 4, 0x400, false, kNoCounter, 0},
     {PollLoopKind::spitzVsyncHigh, kPollLoopSpitzVsyncHigh, 13, 3, 4, 0x400, true, kNoCounter, 0},

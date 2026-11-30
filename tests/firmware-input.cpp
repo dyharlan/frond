@@ -68,7 +68,8 @@ class FirmwareInputTest : public QObject {
         QCOMPARE(ids(DeviceGroup5::hp), QStringList({"hp-ipaq-rx1950"}));
         QCOMPARE(ids(DeviceGroup5::alphaSmart), QStringList({"alphasmart-dana", "alphasmart-dana-wireless"}));
         QCOMPARE(ids(DeviceGroup5::ibm), QStringList({"ibm-workpad-c500"}));
-        QCOMPARE(ids(DeviceGroup5::sharp), QStringList({"sharp-zaurus-sl-c3000"}));
+        QCOMPARE(ids(DeviceGroup5::sharp), QStringList({"sharp-zaurus-sl-c3000", "sharp-zaurus-sl-c1000",
+            "sharp-zaurus-sl-c3100", "sharp-zaurus-sl-c3200"}));
         size_t total = 0;
         for (auto group : deviceGroups5) total += frondFirmware::devicesInGroup(group).size();
         QCOMPARE(total, frondFirmware::devices.size());
@@ -214,7 +215,8 @@ class FirmwareInputTest : public QObject {
         QCOMPARE(int(frondFirmware::rx1950OsImage(bad.fileName())), int(frondFirmware::Rx1950Os::unusable));
         QVERIFY(!frondFirmware::firmwareFileMatches(dir.filePath("missing"), rx1950Cebl5));
         QVERIFY(!frondFirmware::palmOs(rx1950) && frondFirmware::palmOs(Device::tx) && frondFirmware::fastByDefault(rx1950));
-        QVERIFY(frondFirmware::coreDefaultsFast(Device::zaurus) && !frondFirmware::fastByDefault(Device::zaurus));
+        for (const auto zaurus : {Device::zaurus, Device::zaurusC1000, Device::zaurusC3100, Device::zaurusC3200})
+            QVERIFY(frondFirmware::coreDefaultsFast(zaurus) && !frondFirmware::fastByDefault(zaurus));
         QVERIFY(frondFirmware::installsToCard(rx1950) && frondFirmware::ceHardReset(rx1950) && frondFirmware::usbNetwork(rx1950));
         QVERIFY(!frondFirmware::installsToCard(Device::tx) && !frondFirmware::usbNetwork(Device::tx));
     }

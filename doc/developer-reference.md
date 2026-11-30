@@ -19,7 +19,7 @@ The 68k Palms (the Palm IIIx and the rest of the 68k group in the README's Devic
 | `--engine exact\|fast` | CPU engine: `exact` is the interpreter, `fast` is the JIT where it's built in. Default `exact`, or `fast` on the Zaurus and the Psion Revos. `FROND_JIT` overrides it. |
 | `--psion-model revo-plus\|mako` | For the Psion Revo Plus, the model: the UK Revo Plus or the Diamond Mako (US locale). A saved machine takes it at its next reset. |
 | `--battery SETTING` | Start with `max` (default), `level N` or `host N`, with N from 0 to 100. Quote settings with spaces. Add `charging` or `battery` for the charging state. |
-| `--headphones-in` | Start with headphones plugged in on the T\|X, Tungsten E2/E3, Zire 72 or Zaurus SL-C3000. |
+| `--headphones-in` | Start with headphones plugged in on the T\|X, Tungsten E2/E3, Zire 72 or Zaurus. |
 | `--run-for SECONDS` | Exit after this many wall-clock seconds and print execution diagnostics. Not with `--script` or `--desktop-socket`. |
 | `--framebuffer-output FILE` | Save the unrotated LCD as a PNG at the end of `--run-for`. Needs `--run-for`. |
 | `--input-replay FILE` | Replay timed pen and key events and snapshots, see [Input replay](#input-replay). |
@@ -974,8 +974,8 @@ The 68k Palms work as in VS Code, in Eclipse's Terminal view.
 | `FROND_JIT_MAX_UNCHECKED` | Most cycles generated code runs without checking its budget. `0` means unchecked. |
 | `FROND_JIT_STATS` | Print JIT counters at exit. |
 | `FROND_JIT_REUSE_PROFILE`, `FROND_JIT_INVAL_LINE_PROFILE` | With `FROND_JIT_STATS`, also count the reuse of saved blocks across translation tables, or the instruction cache line invalidates by instruction address. |
-| `FROND_JIT_TTB_TAGS` | `0` turns off the SL-C3000 Fast engine's keeping of each process's user code by translation table. |
-| `FROND_JIT_TTB_GUARD` | `0` makes the SL-C3000 Fast engine drop user code pages Linux unmaps instead of keeping them behind a page guard. |
+| `FROND_JIT_TTB_TAGS` | `0` turns off the Zaurus Fast engine's keeping of each process's user code by translation table. |
+| `FROND_JIT_TTB_GUARD` | `0` makes the Zaurus Fast engine drop user code pages Linux unmaps instead of keeping them behind a page guard. |
 | `FROND_JIT_NO_KEEP` | Any value turns off the ARM920T (Zodiac) Fast engine's keeping of page table word records. |
 | `FROND_JIT_FASTMEM` | Set to `1` on arm64 with 4 KiB pages to let generated code reach guest memory through the reserved arena directly. Off by default. |
 | `FROND_JIT_FASTMEM_VERIFY` | Any value but empty or `0` reserves that arena on any host and checks its mapping against the JIT's page tables, stopping on a mismatch. For tests. |
