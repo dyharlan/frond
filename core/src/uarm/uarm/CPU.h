@@ -191,6 +191,8 @@ void cpuJitPollSkips(uint64_t *skips, uint64_t *cycles);
 void cpuSetPollPeek(ArmCpu *cpu, bool (*peek)(void *, uint32_t, uint32_t *), void *context);
 // The Fast engine's hot count for this board (jitSetHot), when it has one.
 void cpuSetJitHot(ArmCpu *cpu, uint32_t hot);
+// The Fast engine keeps user code by TTB across process switches (jitSetTtbTags), for Linux boards.
+void cpuSetJitTtbTags(ArmCpu *cpu, bool on);
 // The SL-C3000 kernel's VSYNC wait for the poll skip (kPollLoopSpitzVsync*): span gives, for a pass reading
 // at that many cycles in progress, the cycles from there over which every read the loop makes keeps it in
 // (VSYNC at high, LCD on, no ICPR bit of mask, OSCR below OSMR0 and short of a timer match), up to limit;

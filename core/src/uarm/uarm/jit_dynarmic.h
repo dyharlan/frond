@@ -42,6 +42,9 @@ void jitSetSync(bool sync);
 // A board's own hot count (times a block's start is reached before it's compiled), in place of
 // kHot. FROND_JIT_HOT and the single-step JIT keep theirs.
 void jitSetHot(FrondJit *jit, uint32_t hot);
+// PXA270 boards running Linux (the SL-C3000): user code is kept by TTB, so a process switch keeps the
+// other processes' blocks. FROND_JIT_TTB_TAGS=0 turns it off, for measuring.
+void jitSetTtbTags(FrondJit *jit, bool on);
 void jitExecutionCounts(const FrondJit* jit, uint64_t* blocks, uint64_t* instructions);
 void jitSetExecutionCounts(FrondJit* jit, uint64_t blocks, uint64_t instructions);
 void jitDestroy(FrondJit *jit);

@@ -481,6 +481,8 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
         // Linux drops user code at every process switch; compiling only blocks reached 16 times
         // cut sync Fast time 17% on the busy replay.
         cpuSetJitHot(cpu, 16);
+        // Every process's code sits at the same VAs; keep each one's by TTB across switches.
+        cpuSetJitTtbTags(cpu, true);
         pxaUartSetFuncs(ffUart, nullptr, [](uint_fast16_t value, void*) {
             std::fputc(value & 0xff, stderr);
         }, nullptr, nullptr, nullptr);
