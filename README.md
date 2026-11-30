@@ -2,7 +2,7 @@
 
 Frond is a PDA emulator for Linux and Android, for running apps and games and writing your own. There are builds for Windows and macOS too, untested.
 
-It runs Palm OS, Windows Mobile, Psion EPOC and Sharp Zaurus Linux devices, with sound, cards, infrared, Bluetooth, sync, networking and saved sessions. The table below shows each one and what it has.
+It runs Palm OS, Windows Mobile, Psion EPOC and Sharp Zaurus Linux devices so far, with sound, cards, infrared, Bluetooth, sync, networking and saved sessions. The table below shows each one and what it has.
 
 It's built on [CloudpilotEmu](https://github.com/cloudpilot-emu/cloudpilot-emu) and [uARM](https://github.com/uARM-Palm/uARM), but expands on them by supporting new devices, increasing speed of emulation, and offering more options for simulating attached hardware/integrated peripherals. You need your own firmware for each device, none is included.
 
