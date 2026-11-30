@@ -460,6 +460,9 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
             return pxaLcdSpitzVsync(self->lcd, now, pxaPwrClkLcdHz(self->pwrClk));
         }, this);
         cpuSetVsyncWait(cpu, SpitzVsyncWaitCB, this);
+        // Linux drops user code at every process switch; compiling only blocks reached 16 times
+        // cut sync Fast time 17% on the busy replay.
+        cpuSetJitHot(cpu, 16);
         pxaUartSetFuncs(ffUart, nullptr, [](uint_fast16_t value, void*) {
             std::fputc(value & 0xff, stderr);
         }, nullptr, nullptr, nullptr);

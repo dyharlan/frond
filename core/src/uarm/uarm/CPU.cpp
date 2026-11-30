@@ -7116,6 +7116,10 @@ void cpuJitPollSkips(uint64_t *skips, uint64_t *cycles) {
     *cycles = cpuPrvPollSkipCycles;
 }
 
+void cpuSetJitHot(ArmCpu *cpu, uint32_t hot) {
+    if (cpu->jit) jitSetHot(cpu->jit, hot);
+}
+
 void cpuSetVsyncWait(ArmCpu *cpu, uint32_t (*span)(void *, uint32_t, bool, uint32_t, uint32_t), void *context) {
     cpu->vsyncWait = span;
     cpu->vsyncWaitContext = context;
@@ -7692,6 +7696,7 @@ void cpuSetPollSkip(bool) {}
 void cpuJitPollSkips(uint64_t *skips, uint64_t *cycles) { *skips = *cycles = 0; }
 void cpuSetPollPeek(ArmCpu *, bool (*)(void *, uint32_t, uint32_t *), void *) {}
 void cpuSetVsyncWait(ArmCpu *, uint32_t (*)(void *, uint32_t, bool, uint32_t, uint32_t), void *) {}
+void cpuSetJitHot(ArmCpu *, uint32_t) {}
 bool cpuArm920SetJit(ArmCpu *, bool on) { return !on; }
 bool cpuArm920JitOn(const ArmCpu *) { return false; }
 void cpuArm920DropJit(ArmCpu *) {}
