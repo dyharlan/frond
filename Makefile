@@ -1511,6 +1511,16 @@ $(OBJ_ROOT)/test-arm920-jit-tables: out/frond tests/arm920-jit-tables.cpp
 test-arm920-jit-tables: $(OBJ_ROOT)/test-arm920-jit-tables
 	$(OBJ_ROOT)/test-arm920-jit-tables
 
+# SL-C3000 Fast's TTB tags: user code at one VA in more processes than tags, and a reused TTB whose code page moved.
+.PHONY: test-jit-ttb-tags
+test: test-jit-ttb-tags
+$(OBJ_ROOT)/test-jit-ttb-tags: out/frond tests/jit-ttb-tags.cpp
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' > $(OBJ_ROOT)/jit-ttb-tags-core.rsp
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tests/jit-ttb-tags.cpp @$(OBJ_ROOT)/jit-ttb-tags-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
+test-jit-ttb-tags: $(OBJ_ROOT)/test-jit-ttb-tags
+	$(OBJ_ROOT)/test-jit-ttb-tags
+
 # Every option, command, environment variable, tool and target in the sources is in the developer reference.
 .PHONY: check-docs
 check-docs: prepare

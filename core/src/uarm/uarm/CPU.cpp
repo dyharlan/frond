@@ -6660,6 +6660,8 @@ static uint64_t jitExceptionReturns;
 uint64_t cpuJitExceptionReturns() { return jitExceptionReturns; }
 uint64_t cpuJitKeepStoreDrops() { return jitKeepStoreDrops(); }
 uint64_t cpuJitMapDrops() { return jitMapDrops(); }
+uint64_t cpuJitTtbEvicts() { return jitTtbEvicts(); }
+uint64_t cpuJitPageResumes() { return jitPageResumes(); }
 
 uint32_t cpuJitExceptionReturn(ArmCpu *cpu, uint32_t *regs, uint32_t cpsr, uint32_t target) {
     ++jitExceptionReturns;
@@ -7123,6 +7125,10 @@ void cpuJitPollSkips(uint64_t *skips, uint64_t *cycles) {
 
 void cpuSetJitHot(ArmCpu *cpu, uint32_t hot) {
     if (cpu->jit) jitSetHot(cpu->jit, hot);
+}
+
+void cpuSetJitTtbTags(ArmCpu *cpu, bool on) {
+    if (cpu->jit) jitSetTtbTags(cpu->jit, on);
 }
 
 void cpuSetVsyncWait(ArmCpu *cpu, uint32_t (*span)(void *, uint32_t, bool, uint32_t, uint32_t), void *context) {
@@ -7689,6 +7695,8 @@ uint32_t cpuArm920RunJit(ArmCpu *cpu, uint32_t budget, int *stop, uint32_t span,
 uint64_t cpuJitExceptionReturns() { return 0; }
 uint64_t cpuJitKeepStoreDrops() { return 0; }
 uint64_t cpuJitMapDrops() { return 0; }
+uint64_t cpuJitTtbEvicts() { return 0; }
+uint64_t cpuJitPageResumes() { return 0; }
 uint64_t cpuJitDomainCalls() { return 0; }
 uint64_t cpuJitCpsrWrites() { return 0; }
 uint64_t cpuJitCpsrInterprets() { return 0; }
@@ -7702,6 +7710,7 @@ void cpuJitPollSkips(uint64_t *skips, uint64_t *cycles) { *skips = *cycles = 0; 
 void cpuSetPollPeek(ArmCpu *, bool (*)(void *, uint32_t, uint32_t *), void *) {}
 void cpuSetVsyncWait(ArmCpu *, uint32_t (*)(void *, uint32_t, bool, uint32_t, uint32_t), void *) {}
 void cpuSetJitHot(ArmCpu *, uint32_t) {}
+void cpuSetJitTtbTags(ArmCpu *, bool) {}
 bool cpuArm920SetJit(ArmCpu *, bool on) { return !on; }
 bool cpuArm920JitOn(const ArmCpu *) { return false; }
 void cpuArm920DropJit(ArmCpu *) {}
