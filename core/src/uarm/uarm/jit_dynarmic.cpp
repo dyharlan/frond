@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #if defined(__ANDROID__) && defined(__aarch64__)
@@ -625,7 +626,8 @@ struct Env final : public A32::UserCallbacks {
     // tag << 20, 0 without TTB tags. A run checks the mappings of its own tag's pages only, when the TLB
     // was flushed or the TTB written since that tag's last check; the other tags' pages wait as they were.
     // Their blocks can't run before then: every TTB write flushes (mmuSetTTP). Dropping a page drops the
-    // blocks at its VA under every tag, which is never wrong, only more than needed.
+    // blocks at its VA under every tag, which is never wrong, only more than needed. Unwatched (ROM, flash)
+    // pages under a tag that isn't running stay until an I-cache invalidation; the SL-C3000 runs no user code there.
     bool ttbTags = false;
     uint32_t codeKey = 0;
     struct TtbTagSlot {
@@ -638,6 +640,15 @@ struct Env final : public A32::UserCallbacks {
     std::array<TtbTagSlot, kPidTags> ttbSlots{};
     uint64_t ttbRuns = 0;
     uint8_t lastTtbTag = 0;
+    // Each tag's code page keys, kept with code while ttbTags is set, so a check or a tag's eviction walks
+    // only that tag's pages.
+    std::array<std::unordered_set<uint32_t>, kPidTags> tagPages;
+    void ResetTtbTags() {
+        ttbSlots = {};
+        ttbRuns = 0;
+        lastTtbTag = 0;
+        for (auto &t : tagPages) t.clear();
+    }
     static uint32_t PageOf(uint32_t key) { return key & 0xfffffu; }
     // ARM920T Fast blocks: the FrondJit's code page map for the MMU's fill watch (cpuJitSetFillWatch), with this
     // level's bit in it set for each page in code, and the watched fill count this level has taken (TakeFills).
@@ -931,7 +942,8 @@ struct Env final : public A32::UserCallbacks {
         uint8_t *lines = nullptr;
         uint8_t *host = pa == ~0u ? nullptr : cpuJitWatchCode(cpu, pa << 12, &lines);
         const auto it = code.emplace(page, CodePage{pa, host, lines, access}).first;
-        if (fillWatch) fillWatch[page] |= watchBit;
+        if (ttbTags) tagPages[page >> 20].insert(page);
+        if (fillWatch) fillWatch[PageOf(page)] |= watchBit;
         accessPages[access]++;
         stats.codePages++;
         if (watchTables) Recheck(page, it->second);
@@ -977,6 +989,7 @@ struct Env final : public A32::UserCallbacks {
         const auto n = accessPages.find(it->second.access);
         if (!--n->second) accessPages.erase(n);
         if (fillWatch) fillWatch[PageOf(page)] &= ~watchBit;
+        if (ttbTags) tagPages[page >> 20].erase(page);
         code.erase(it);
     }
 
@@ -1155,10 +1168,15 @@ struct Env final : public A32::UserCallbacks {
             for (uint32_t page : recheck)
                 if (const auto c = code.find(page); c != code.end()) c->second.rechecking = false;
             recheck.clear();
-            for (auto &[page, c] : code) {
-                if (c.suspended && !c.noted) continue;
-                if (ttbTags && (page & ~0xfffffu) != codeKey) continue;  // other TTBs' pages wait for their tag
-                check(page, c);
+            if (ttbTags) {
+                // Only this tag's pages: the other TTBs' pages wait for their tag's check.
+                for (uint32_t page : tagPages[codeKey >> 20])
+                    if (const auto c = code.find(page); c != code.end()) check(page, c->second);
+            } else {
+                for (auto &[page, c] : code) {
+                    if (c.suspended && !c.noted) continue;
+                    check(page, c);
+                }
             }
         }
         if (stats.on) {
@@ -1372,9 +1390,7 @@ struct Env final : public A32::UserCallbacks {
             }
             if (ttbSlots[pick].used) {
                 stats.ttbEvicts++;
-                std::vector<uint32_t> keys;
-                for (const auto &[key, c] : code)
-                    if ((key & ~0xfffffu) == uint32_t(pick) << 20) keys.push_back(key);
+                const std::vector<uint32_t> keys(tagPages[pick].begin(), tagPages[pick].end());
                 stats.ttbEvictedPages += keys.size();
                 for (uint32_t key : keys) Drop(key);
             }
@@ -1419,8 +1435,10 @@ struct Env final : public A32::UserCallbacks {
         }
 #endif
         if (fillWatch)
-            for (const auto &[page, c] : code) fillWatch[page] &= ~watchBit;
+            for (const auto &[page, c] : code) fillWatch[PageOf(page)] &= ~watchBit;
         code.clear();
+        // A clear or a session load starts the tags afresh, as a boot does.
+        ResetTtbTags();
         accessPages.clear();
         permContext = cpuJitPermContext(cpu);
         byHost.clear();
@@ -3177,6 +3195,7 @@ bool jitCodeWritten(FrondJit *j, uint8_t *hostPage, uint32_t offset, uint32_t si
 
 uint64_t jitKeepStoreDrops() { return stats.keepStoreDrops; }
 uint64_t jitMapDrops() { return stats.mapChanged; }
+uint64_t jitTtbEvicts() { return stats.ttbEvicts; }
 
 void jitCodeWrittenPa(FrondJit *j, uint32_t pa, uint32_t size, const void *data) {
     bool dropped = false;

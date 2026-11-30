@@ -161,6 +161,8 @@ uint64_t cpuJitExceptionReturns();
 uint64_t cpuJitKeepStoreDrops();
 // Code pages dropped for a changed mapping, in every CPU so far (tests).
 uint64_t cpuJitMapDrops();
+// SL-C3000 Fast: TTB tags taken back for a new TTB once all were taken (cpuSetJitTtbTags).
+uint64_t cpuJitTtbEvicts();
 // MSR CPSR writes generated code hands to the interpreter's code, in every CPU so far (tests).
 uint64_t cpuJitCpsrWrites();
 // MSR CPSRs that couldn't run in place and went to the interpreter, in every CPU so far (tests).
