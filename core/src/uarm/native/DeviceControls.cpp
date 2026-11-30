@@ -4183,7 +4183,30 @@ float zaurusBlueMark(const char* name, float x, float y) {
     return std::min(d,t);
 }
 
-void paintZaurusCap(Canvas& canvas, const ZaurusKeyArt& key, bool held) {
+struct ZaurusColours {
+    Rgb bodyTop, bodyBottom, plateTop, plateBottom;
+    Rgb keyTop, keyBottom, keysInk, plateInk, plateBlue;
+    const char* model;
+};
+
+ZaurusColours zaurusColours(DeviceType5 device) {
+    switch (device) {
+        case deviceTypeAkita:
+            return {{198, 201, 206}, {169, 173, 179}, {218, 221, 225}, {189, 193, 199},
+                    {114, 118, 126}, {79, 84, 93}, {242, 244, 247}, zaurusInk, zaurusBlue, "SL-C1000"};
+        case deviceTypeBorzoi:
+            return {{49, 53, 58}, {27, 31, 35}, {61, 65, 72}, {36, 40, 46},
+                    {94, 98, 106}, {56, 60, 69}, {242, 244, 247}, {224, 226, 230}, {131, 176, 232}, "SL-C3100"};
+        case deviceTypeTerrier:
+            return {{213, 215, 219}, {182, 185, 191}, {232, 234, 237}, {204, 207, 214},
+                    {78, 83, 90}, {48, 52, 59}, {242, 244, 247}, zaurusInk, zaurusBlue, "SL-C3200"};
+        default:
+            return {{196, 199, 205}, {168, 171, 178}, {214, 217, 222}, {190, 193, 200},
+                    {252, 252, 253}, {230, 232, 236}, zaurusInk, zaurusInk, zaurusBlue, ""};
+    }
+}
+
+void paintZaurusCap(Canvas& canvas, const ZaurusKeyArt& key, bool held, const ZaurusColours& colours) {
     const SDL_Rect& b=key.bounds;
     const SDL_Rect cap{b.x+1,b.y+1,b.w-2,b.h-2};
     const float corner=std::min(cap.w,cap.h)*0.2f,sink=held ? 1.f : 0;
@@ -4207,16 +4230,16 @@ void paintZaurusCap(Canvas& canvas, const ZaurusKeyArt& key, bool held) {
         return canvas.edge(deviceRoundedDistance(face,corner*0.8f,x,y));
     },[&](float x,float y,Rgb) {
         const float t=clamp01((y-face.y)/face.h),side=std::fabs(x-face.x-face.w*0.5f)/(face.w*0.5f);
-        const Rgb c=mix(Rgb{252,252,253},Rgb{230,232,236},t)*(1-0.04f*side*side);
+        const Rgb c=mix(colours.keyTop,colours.keyBottom,t)*(1-0.04f*side*side);
         return held ? c*0.8f : c;
     });
     // Fn wears a blue ring.
     if(std::strcmp(key.name,"fn")==0)
         canvas.paint(cap.x-2,cap.y-2,cap.x+cap.w+2,cap.y+cap.h+2,[&](float x,float y) {
             return canvas.edge(std::fabs(outer(x,y)-0.6f)-0.6f);
-        },[](float,float,Rgb) {return zaurusBlue;});
+        },[&](float,float,Rgb) {return colours.plateBlue;});
 
-    const Rgb ink=held ? zaurusGlow : zaurusInk;
+    const Rgb ink=held ? zaurusGlow : colours.keysInk;
     const float cx=face.x+face.w*0.5f,cy=face.y+face.h*0.5f;
     auto fit=[&](const char* t,float size) {return std::min(size,(face.w-3)/std::max(1.f,zaurusTextWidth(t,1)));};
     if(*key.upper && zaurusLength(key.legend)>1) {
@@ -4260,7 +4283,7 @@ void paintZaurusCap(Canvas& canvas, const ZaurusKeyArt& key, bool held) {
 }
 
 // Round app key with its label and glyph printed above, and the Fn layer's word below.
-void paintZaurusAppKey(Canvas& canvas, const ZaurusKeyArt& key, bool held) {
+void paintZaurusAppKey(Canvas& canvas, const ZaurusKeyArt& key, bool held, const ZaurusColours& colours) {
     const SDL_Rect& b=key.bounds;
     const float cx=b.x+b.w*0.5f,cy=b.y+b.h*0.5f,r=b.w*0.5f;
     canvas.paint(cx-r-2,cy-r-2,cx+r+3,cy+r+4,[&](float x,float y) {
@@ -4284,28 +4307,28 @@ void paintZaurusAppKey(Canvas& canvas, const ZaurusKeyArt& key, bool held) {
             return canvas.edge(deviceRoundedDistance(tab,2.5f,x,y));
         },[](float,float,Rgb) {return Rgb{24,26,32};});
     }
-    const Rgb ink=held ? zaurusGlow : home ? Rgb{246,246,248} : zaurusInk;
+    const Rgb ink=held ? zaurusGlow : home ? Rgb{246,246,248} : colours.plateInk;
     paintZaurusText(canvas,key.legend,cx,labelTop,0.92f,ink);
     const float k=0.5f;
     canvas.paint(cx-7,glyphY-7,cx+7,glyphY+7,[&](float x,float y) {
         return canvas.edge(zaurusGlyph(key.mark,(x-cx)/k,(y-glyphY)/k)*k);
     },[&](float,float,Rgb) {return ink;});
-    if(*key.blue)paintZaurusText(canvas,key.blue,cx,b.y+b.h+4,0.85f,zaurusInk);
+    if(*key.blue)paintZaurusText(canvas,key.blue,cx,b.y+b.h+4,0.85f,colours.plateInk);
 }
 
-void paintZaurusKeyboard(Canvas& canvas, const ZaurusKeysHeld& held) {
+void paintZaurusKeyboard(Canvas& canvas, const ZaurusKeysHeld& held, const ZaurusColours& colours) {
     const float W=zaurusKeyboardWidth,H=zaurusKeyboardHeight;
     const auto& art=zaurusArt();
     // Brushed silver body, a slightly lighter plate inset from its edge, and two screws.
     canvas.paint(-1e5f,-1e5f,1e5f,1e5f,[](float,float) {return 1.f;},[&](float x,float y,Rgb) {
         const float t=clamp01(y/H);
-        return mix(Rgb{196,199,205},Rgb{168,171,178},t)+Rgb{3,3,3}*std::sin(y*3.1f+std::sin(x*0.05f)*2.f);
+        return mix(colours.bodyTop,colours.bodyBottom,t)+Rgb{3,3,3}*std::sin(y*3.1f+std::sin(x*0.05f)*2.f);
     });
     const SDL_Rect plate{5,6,int(W)-10,int(H)-12};
     canvas.paint(0,0,W,H,[&](float x,float y) {return canvas.edge(deviceRoundedDistance(plate,12,x,y));},
                  [&](float x,float y,Rgb) {
         const float t=clamp01((y-plate.y)/plate.h);
-        return mix(Rgb{214,217,222},Rgb{190,193,200},t)+Rgb{3,3,3}*std::sin(y*2.7f+std::sin(x*0.04f)*2.f);
+        return mix(colours.plateTop,colours.plateBottom,t)+Rgb{3,3,3}*std::sin(y*2.7f+std::sin(x*0.04f)*2.f);
     });
     canvas.paint(0,0,W,H,[&](float x,float y) {
         return canvas.edge(std::fabs(deviceRoundedDistance(plate,12,x,y)+0.6f)-0.5f)*0.6f;
@@ -4388,15 +4411,15 @@ void paintZaurusKeyboard(Canvas& canvas, const ZaurusKeysHeld& held) {
             return canvas.edge(std::min(segment(x,y,qx-3.6f,qy-3.6f,qx+3.6f,qy+3.6f),
                                         segment(x,y,qx+3.6f,qy-3.6f,qx-3.6f,qy+3.6f))-1.1f);
         },[&](float,float,Rgb) {return held_(cancel) ? zaurusGlow : zaurusInk;});
-        paintZaurusText(canvas,cancel->legend,qx-4,qy-rc-14,0.88f,zaurusInk);
+        paintZaurusText(canvas,cancel->legend,qx-4,qy-rc-14,0.88f,colours.plateInk);
     }
     for(size_t i=0;i<art.count;++i) {
         const auto& k=art.keys[i];
         if(k.part!=ZaurusPart::keyboard)continue;
         const bool down=held.Held(i);
         if(k.mark>=ZaurusMark::up && k.mark<=ZaurusMark::cancel)continue;
-        if(k.mark>=ZaurusMark::calendar && k.mark<=ZaurusMark::menu) {paintZaurusAppKey(canvas,k,down);continue;}
-        paintZaurusCap(canvas,k,down);
+        if(k.mark>=ZaurusMark::calendar && k.mark<=ZaurusMark::menu) {paintZaurusAppKey(canvas,k,down,colours);continue;}
+        paintZaurusCap(canvas,k,down,colours);
         // Blue legend on the plate above the key.
         if(*k.blue) {
             const float bx=k.bounds.x+k.bounds.w*0.5f,by=k.bounds.y-7.5f;
@@ -4405,11 +4428,12 @@ void paintZaurusKeyboard(Canvas& canvas, const ZaurusKeysHeld& held) {
             if(mark)
                 canvas.paint(bx-7,by-4,bx+7,by+9,[&](float x,float y) {
                     return canvas.edge(zaurusBlueMark(k.blue,(x-bx)*1.15f,(y-by-2.4f)*1.15f)/1.15f);
-                },[](float,float,Rgb) {return zaurusBlue;});
+                },[&](float,float,Rgb) {return colours.plateBlue;});
             // The 0 key's A is the smaller one (half-width letters, against full-width on 9).
-            else paintZaurusText(canvas,k.blue,bx,by,std::strcmp(k.name,"0")==0 ? 0.6f : 0.8f,zaurusBlue);
+            else paintZaurusText(canvas,k.blue,bx,by,std::strcmp(k.name,"0")==0 ? 0.6f : 0.8f,colours.plateBlue);
         }
     }
+    if (*colours.model) paintZaurusText(canvas, colours.model, W * 0.5f, H - 12, 0.85f, colours.plateInk);
 }
 
 // The bezel's hard icons: grey on black. Turned, the canvas is the strip beside the clamshell
@@ -4463,14 +4487,15 @@ float zaurusChrome(float t) {
     return stops[std::size(stops)-1][1];
 }
 
-void paintZaurusSide(Canvas& canvas, const ZaurusKeysHeld& held) {
+void paintZaurusSide(Canvas& canvas, const ZaurusKeysHeld& held, bool dark) {
     const auto& art=zaurusArt();
     const float L=704,mid=zaurusSideMid;
-    const Rgb ink{70,72,78};
+    const Rgb ink = dark ? Rgb{224,226,230} : Rgb{70,72,78};
     // The plastic face, rolling off at the outer edge and the two ends, and the line by the LCD.
     canvas.paint(-1e5f,-1e5f,1e5f,1e5f,[](float,float) {return 1.f;},[&](float x,float y,Rgb) {
         const float across=clamp01(x/zaurusSideWidth);
-        Rgb c=mix(Rgb{222,224,228},Rgb{198,201,207},across)+Rgb{1.5f,1.5f,1.5f}*speckle(x*3,y*3);
+        Rgb c=(dark ? mix(Rgb{64,67,74},Rgb{37,41,46},across) : mix(Rgb{222,224,228},Rgb{198,201,207},across))
+              +Rgb{1.5f,1.5f,1.5f}*speckle(x*3,y*3);
         if(x<3)c=mix(Rgb{150,152,158},c,clamp01(x/3)*clamp01(x/3));
         c=mix(c,Rgb{150,152,158},clamp01(x-(zaurusSideWidth-1.2f)));
         const float end=std::min(y,L-y);
@@ -5445,7 +5470,9 @@ const ZaurusArt& zaurusArt() {
     return art;
 }
 
-void drawZaurusControls(SDL_Renderer* renderer, const ZaurusLayout& layout, const ZaurusKeysHeld& held) {
+void drawZaurusControls(SDL_Renderer* renderer, const ZaurusLayout& layout, const ZaurusKeysHeld& held,
+                        DeviceType5 device) {
+    const auto colours = zaurusColours(device);
     // One canvas per part at window pixels, in that part's units.
     auto draw=[&](const SDL_Rect& dest,float units,auto paint) {
         if(dest.w<=0 || dest.h<=0)return;
@@ -5458,8 +5485,8 @@ void drawZaurusControls(SDL_Renderer* renderer, const ZaurusLayout& layout, cons
             SDL_DestroyTexture(texture);
         }
     };
-    draw(layout.keyboard,zaurusKeyboardWidth,[&](Canvas& c) {paintZaurusKeyboard(c,held);});
+    draw(layout.keyboard,zaurusKeyboardWidth,[&](Canvas& c) {paintZaurusKeyboard(c,held,colours);});
     const bool turned=layout.style==ZaurusStyle::clamshell;
     draw(layout.icons,turned ? zaurusIconsDepth : zaurusIconsLength,[&](Canvas& c) {paintZaurusIcons(c,turned,held);});
-    draw(layout.side,zaurusSideWidth,[&](Canvas& c) {paintZaurusSide(c,held);});
+    draw(layout.side,zaurusSideWidth,[&](Canvas& c) {paintZaurusSide(c,held,device==deviceTypeBorzoi);});
 }

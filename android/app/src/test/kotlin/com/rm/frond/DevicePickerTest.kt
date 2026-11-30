@@ -24,7 +24,8 @@ class DevicePickerTest {
         assertEquals(listOf("tapwave-zodiac-1", "tapwave-zodiac-2"), ids("Tapwave"))
         assertEquals(listOf("sony-clie-t415", "sony-clie-tg50"), ids("Sony CLIÉ"))
         assertEquals(listOf("alphasmart-dana", "alphasmart-dana-wireless"), ids("AlphaSmart"))
-        assertEquals(listOf("sharp-zaurus-sl-c3000"), ids("Sharp"))
+        assertEquals(listOf(Device.ZAURUS_ID, Device.ZAURUS_C1000_ID, "sharp-zaurus-sl-c3100",
+            Device.ZAURUS_C3200_ID), ids("Sharp"))
         assertEquals(
             listOf("pilot-1000", "pilot-5000", "pilot-professional", "pilot-personal",
                 "pilot-2mb-upgrade", "pilot-original-2mb-upgrade", "palm-iii", "palm-iiix", "palm-v", "palm-iiie",

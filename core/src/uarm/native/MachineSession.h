@@ -257,7 +257,7 @@ inline bool beginMachineSave(const std::filesystem::path& path, SoC& soc, Machin
                   << std::endl;
         return false;
     }
-    if (soc.GetDeviceType() == deviceTypeSpitz) {
+    if (deviceTypeHasZaurusMicrodrive5(soc.GetDeviceType())) {
         const auto& managed = managedMicrodriveFolder();
         if (!managed.empty() && !std::filesystem::equivalent(folder, managed, ec)) {
             std::cerr << "save: close the Zaurus machine before making a copy" << std::endl;
@@ -336,7 +336,7 @@ inline bool beginMachineSave(const std::filesystem::path& path, SoC& soc, Machin
         contents.media.push_back(std::move(media));
     }
     // The second SD slot's card, from its own store, the same three steps.
-    const bool spitz = pxa && soc.GetDeviceType() == deviceTypeSpitz;
+    const bool spitz = pxa && deviceTypeIsZaurus5(soc.GetDeviceType());
     if (sdCardStore(1).initialized() && (soc.HasSecondSdSlot() || spitz)) {
         frondMachine::Media media;
         const auto kind = spitz ? frondMachine::kindCf : frondMachine::kindSd2;

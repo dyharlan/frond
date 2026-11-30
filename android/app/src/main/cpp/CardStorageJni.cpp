@@ -15,8 +15,11 @@
 #include <string>
 #include <vector>
 
+#include "device_profile5.h"
+#include "spitz_nand.h"
 #include "storage/CardFile.h"
 #include "storage/FatImage.h"
+#include "storage/Io.h"
 
 namespace {
 
@@ -524,4 +527,22 @@ extern "C" JNIEXPORT void JNICALL STORAGE(sync)(JNIEnv* env, jclass, jlong h) {
 // checkName(name): throws FatException when FAT can't hold the name.
 extern "C" JNIEXPORT void JNICALL STORAGE(checkName)(JNIEnv* env, jclass, jstring name) {
     guardedVoid(env, [&] { frondStorage::fat::checkName(utf8(env, name)); });
+}
+
+// The staged raw NAND or DBK must identify the selected model before the session is created.
+extern "C" JNIEXPORT jstring JNICALL Java_com_rm_frond_ZaurusImages_nativeNandModel(JNIEnv* env, jclass, jstring path) {
+    return guarded(env, jstring(nullptr), [&]() -> jstring {
+        const frondStorage::Fd file(::open(utf8(env, path).c_str(), O_RDONLY | O_CLOEXEC));
+        if (file.fd < 0) return nullptr;
+        const auto size = frondStorage::sizeOf(file.fd);
+        if (size <= 0 || uint64_t(size) > spitzLargeNandDbkSize) return nullptr;
+        const size_t prefixSize = spitzNandBootPrefixSize(size_t(size));
+        if (!prefixSize) return nullptr;
+        std::vector<uint8_t> prefix(prefixSize);
+        SpitzNandInfo info;
+        if (!frondStorage::readAllAt(file.fd, prefix.data(), prefix.size(), 0) ||
+            !spitzReadNandInfoFromPrefix(prefix.data(), prefix.size(), size_t(size), info)) return nullptr;
+        const char* name = deviceName5(spitzNandDevice(info.model));
+        return name ? env->NewStringUTF(name) : nullptr;
+    });
 }

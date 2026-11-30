@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,10 +25,15 @@ struct Entry {
     bool directory;
 };
 
-// A guest session on the stock Zaurus Samba share. Paths are relative to Internal Disk.
+struct RemovableVolumes {
+    bool sd;
+    bool cf;
+};
+
+// A guest session on the stock Samba share, rooted on Internal Disk or the inserted cards.
 class Client {
    public:
-    explicit Client(Stream& stream);
+    explicit Client(Stream& stream, std::optional<RemovableVolumes> cards = std::nullopt);
     ~Client();
 
     std::vector<Entry> List(const std::string& remote);

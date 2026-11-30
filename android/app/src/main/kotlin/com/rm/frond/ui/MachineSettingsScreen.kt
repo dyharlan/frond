@@ -46,7 +46,7 @@ fun MachineSettingsScreen(model: HomeModel) {
     if (syncOpen && syncId != null) SyncDeviceDialog(syncId, onClose = { syncOpen = false },
         protocol = SyncProtocol.forDevice(draft.device), networkHotSync = draft.device.supportsNetworkHotSync())
     val zSetup = !editing && draft.device.zaurus
-    val ready = if (zSetup) draft.zaurus.ready else model.firmwareReady[draft.device] == true
+    val ready = if (zSetup) draft.zaurus.ready(draft.device) else model.firmwareReady[draft.device] == true
     val pickNand = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.chooseZaurusImages { it.copy(nand = uri.toString()) }
     }
@@ -86,29 +86,41 @@ fun MachineSettingsScreen(model: HomeModel) {
                 val picks = draft.zaurus
                 Header("Zaurus images")
                 ZaurusImagePicker("NAND backup", picks.nand) { pickNand.launch(arrayOf("*/*")) }
-                Choice("Internal CF", picks.create, listOf(false, true),
-                    { if (it) "Create from HDD1 archive" else "Import a CF image" }) { create ->
-                    model.chooseZaurusImages { it.copy(create = create) }
-                }
-                if (picks.create) {
-                    ZaurusImagePicker("HDD1 archive", picks.hdd1) { pickHdd1.launch(arrayOf("*/*")) }
-                    Choice("Size", picks.sizeGb, ZaurusCf.sizes, ZaurusCf::sizeName) { size ->
-                        model.chooseZaurusImages { it.copy(sizeGb = size) }
+                val device = draft.device
+                val c3000 = device.id == Device.ZAURUS_ID
+                val archive = if (c3000) "HDD1 archive" else "HDD1 or SYSPART archive"
+                if (device.zaurusHasInternalCf) {
+                    Choice("Internal CF", picks.create, listOf(false, true),
+                        { if (it) "Create from $archive" else "Import a CF image" }) { create ->
+                        model.chooseZaurusImages { it.copy(create = create) }
                     }
-                    val free = remember(picks.sizeGb) { com.rm.frond.Sessions.folder(context).usableSpace }
-                    ZaurusCf.fillWarning(free, picks.sizeGb)?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 16.dp))
+                    if (picks.create) {
+                        ZaurusImagePicker(archive, picks.hdd1) { pickHdd1.launch(arrayOf("*/*")) }
+                        Choice("Size", picks.sizeGb, ZaurusCf.sizes(device.id).toList(), ZaurusCf::sizeName) { size ->
+                            model.chooseZaurusImages { it.copy(sizeGb = size) }
+                        }
+                        val free = remember(picks.sizeGb) { com.rm.frond.Sessions.folder(context).usableSpace }
+                        ZaurusCf.fillWarning(free, picks.sizeGb, device.id)?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 16.dp))
+                        }
+                    } else {
+                        ZaurusImagePicker("Existing CF image", picks.cf) { pickCf.launch(arrayOf("*/*")) }
                     }
-                    ZaurusImagePicker("CS0 font source (optional)", picks.prom) { pickProm.launch(arrayOf("*/*")) }
-                    if (picks.prom != null)
-                        TextButton(onClick = { model.chooseZaurusImages { it.copy(prom = null) } }) { Text("Remove font source") }
                 } else {
-                    ZaurusImagePicker("Existing CF image", picks.cf) { pickCf.launch(arrayOf("*/*")) }
-                    ZaurusImagePicker("CS0 boot PROM (optional)", picks.prom) { pickProm.launch(arrayOf("*/*")) }
-                    if (picks.prom != null)
-                        TextButton(onClick = { model.chooseZaurusImages { it.copy(prom = null) } }) { Text("Remove boot PROM") }
+                    TextButton(onClick = {}, enabled = false) { Text("Internal CF") }
                 }
+                val fontOnly = c3000 && picks.create
+                val promLabel = when {
+                    fontOnly -> "CS0 font source"
+                    c3000 -> "CS0 boot PROM"
+                    else -> "CS0 dump"
+                }
+                ZaurusImagePicker("$promLabel (optional)", picks.prom) { pickProm.launch(arrayOf("*/*")) }
+                if (picks.prom != null)
+                    TextButton(onClick = { model.chooseZaurusImages { it.copy(prom = null) } }) {
+                        Text(if (fontOnly) "Remove font source" else if (c3000) "Remove boot PROM" else "Remove CS0 dump")
+                    }
             }
             // A card for each slot of a two-slot machine.
             if (!editing && com.rm.frond.Cards.hasSlot(draft.device, 1)) {

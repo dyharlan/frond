@@ -1027,6 +1027,25 @@ test-network-reliability: prepare
 		-Wl,--wrap=getaddrinfo -Wl,--wrap=freeaddrinfo -pthread -o $(OBJ_ROOT)/test-network-dns
 	$(OBJ_ROOT)/test-network-dns
 
+.PHONY: test-zaurus-nand
+test: test-zaurus-nand
+test-zaurus-nand: out/frond
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' > $(OBJ_ROOT)/zaurus-nand-core.rsp
+	$(CXX) -std=c++17 -O1 -g -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tests/zaurus-nand.cpp @$(OBJ_ROOT)/zaurus-nand-core.rsp $(COMMON_LIB) \
+		$(CPU_TEST_LDLIBS) -o $(OBJ_ROOT)/test-zaurus-nand
+	$(OBJ_ROOT)/test-zaurus-nand
+
+ifneq ($(HOST_OS),windows)
+.PHONY: test-zaurus-pc-link
+test: test-zaurus-pc-link
+test-zaurus-pc-link: prepare
+	$(CXX) -std=c++17 -O1 -g -Icore/src/uarm/native \
+		tests/zaurus-pc-link.cpp core/src/uarm/native/ZaurusPcLinkFiles.cpp \
+		$(if $(filter macos,$(HOST_OS)),-liconv) -o $(OBJ_ROOT)/test-zaurus-pc-link
+	$(OBJ_ROOT)/test-zaurus-pc-link
+endif
+
 .PHONY: test-zaurus-package
 test-zaurus-package: out/frond
 	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' > $(OBJ_ROOT)/zaurus-package-core.rsp

@@ -277,9 +277,11 @@ class HomeModel(private val activity: HomeActivity) {
             return
         }
         if (device.zaurus) {
-            if (!File(session.folder, ZaurusImages.CF).isFile ||
+            if (device.zaurusHasInternalCf && !File(session.folder, ZaurusImages.CF).isFile ||
                 !session.saved && !File(session.folder, ZaurusImages.NAND).isFile) {
-                alert = "Missing Zaurus image" to "The machine's NAND backup or CF image is missing."
+                val message = if (device.zaurusHasInternalCf) "The machine's NAND backup or CF image is missing."
+                    else "The machine's NAND backup is missing."
+                alert = "Missing Zaurus image" to message
                 return
             }
         } else if (!session.saved && firmwareReady[device] != true) {
@@ -324,7 +326,9 @@ class HomeModel(private val activity: HomeActivity) {
 
     fun chooseMachine(device: Device) {
         machineDraft?.takeIf { it.sessionId == null }?.let {
-            machineDraft = it.copy(device = device, settings = it.settings.forDevice(it.device, device))
+            val picks = if (it.device == device) it.zaurus
+                else ZaurusImages.Picks(sizeGb = ZaurusCf.defaultSizeGb(device.id))
+            machineDraft = it.copy(device = device, settings = it.settings.forDevice(it.device, device), zaurus = picks)
         }
     }
 
@@ -335,10 +339,11 @@ class HomeModel(private val activity: HomeActivity) {
     }
 
     private fun addZaurus(draft: MachineDraft) {
-        if (!draft.zaurus.ready) return
+        if (!draft.zaurus.ready(draft.device)) return
         val app = activity.applicationContext
         lateinit var session: Session
-        val label = if (draft.zaurus.create) "Creating the CF image" else "Copying Zaurus images"
+        val label = if (draft.device.zaurusHasInternalCf && draft.zaurus.create) "Creating the CF image"
+            else "Copying Zaurus images"
         runJob(label, "Couldn't add the Zaurus", null, cancellable = true, onSuccess = { current ->
             current.machineDraft = null
             current.start(session)
@@ -443,7 +448,7 @@ class HomeModel(private val activity: HomeActivity) {
             val json = org.json.JSONObject(it)
             val device = Device.byId(json.optString("device")) ?: return@let
             machineDraft = MachineDraft(device, MachineSettings.from(json.optJSONObject("settings")),
-                json.optString("sessionId").takeIf(String::isNotEmpty), zaurus = ZaurusImages.Picks.from(json))
+                json.optString("sessionId").takeIf(String::isNotEmpty), zaurus = ZaurusImages.Picks.from(json, device.id))
         }
         firmwareOpen = state.getBoolean("firmwareOpen")
         startAfterImport = Device.byId(state.getString("startAfterImport"))

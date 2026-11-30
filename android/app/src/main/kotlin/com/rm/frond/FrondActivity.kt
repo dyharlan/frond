@@ -428,7 +428,7 @@ open class FrondActivity : SDLActivity() {
             // frond-68k links its cards by path from the machine's folder, which Add device's cards go into.
             if (device.linkedCards) session?.let { File(it).parentFile }?.takeIf { it.canonicalFile != Sessions.folder(this).canonicalFile }?.mkdirs()
         }
-        if (device.zaurus && machineFolder != null) {
+        if (device.zaurusHasInternalCf && machineFolder != null) {
             arguments += listOf("--microdrive", File(machineFolder, ZaurusImages.CF).path, "--microdrive-writable")
         }
         if (device.coreDefaultsFast && machineSettings.engine == Engine.EXACT) arguments += listOf("--engine", "exact")

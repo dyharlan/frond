@@ -40,6 +40,7 @@
 #include "host-profile.h"
 #include "pxa_RTC.h"
 #include "spitz_nand.h"
+#include "spitz_font_rom.h"
 
 namespace {
 SoC* clockSoc = nullptr;
@@ -806,18 +807,26 @@ int main(int argc, char** argv) {
         }
         if (!sdPath.empty()) throw std::runtime_error("--sd is for a Zodiac cold boot only");
         const auto* named=deviceName.empty()?nullptr:deviceProfileNamed5(deviceName.c_str());
-        // A Zaurus cold boot: SESSION is its SYSTC300.DBK or raw NAND, started from the stock zImage with no CS0 PROM.
+        // A Zaurus cold boot takes the Sharp NAND backup as the main input.
         if (coldBoot && named && named->board==DeviceBoard5::pxa270Spitz) {
             if (!nandPath.empty()) throw std::runtime_error("give the Zaurus NAND backup as the main input");
             m.device=DeviceType5(named->deviceType);
-            if (data.size()==spitzNandRawSize) m.nand=std::move(data);
-            else if (!spitzImportDbk(data.data(),data.size(),m.nand)) throw std::runtime_error("expected an SL-C3000 SYSTC300.DBK or raw NAND");
-            // BENCH_SPITZ_PROM=CS0: power on through the 8 MiB CS0 dump instead.
+            if (m.device!=deviceTypeSpitz) {
+                SpitzNandInfo info;
+                if (!spitzReadNandInfo(data.data(),data.size(),info) || spitzNandDevice(info.model)!=m.device)
+                    throw std::runtime_error("Zaurus NAND does not match the selected device");
+            }
+            if (data.size()==named->nandSize) m.nand=std::move(data);
+            else if (!spitzImportDbk(data.data(),data.size(),m.nand) || m.nand.size()!=named->nandSize)
+                throw std::runtime_error("expected a matching Sharp DBK or raw NAND with spare bytes");
+            // BENCH_SPITZ_PROM=CS0 uses the SL-C3000 PROM or supplies the sibling's font resources.
             if (const char* prom=std::getenv("BENCH_SPITZ_PROM"); prom && *prom) {
                 m.nor=readFile(prom);
-                if (m.nor.size()!=named->norSize) throw std::runtime_error("expected an 8 MiB SL-C3000 CS0 dump");
+                if (m.nor.size()!=named->norSize) throw std::runtime_error("expected an 8 MiB Zaurus CS0 dump");
             } else {
                 m.nor.assign(named->norSize,0xff);
+                if (m.device!=deviceTypeSpitz && !frondZaurusFontRom::fillFallback(m.nor.data(),m.nor.size()))
+                    throw std::runtime_error("could not prepare the Zaurus CS0 font resources");
             }
             m.ramSize=named->minRam;
             data={};
@@ -849,9 +858,10 @@ int main(int argc, char** argv) {
         // BENCH_MICRODRIVE_WRITABLE=1 lets the guest write to the --microdrive image: give it a fresh copy each run.
         const char* writableEnv=std::getenv("BENCH_MICRODRIVE_WRITABLE");
         const bool microdriveWritable=writableEnv && std::string(writableEnv)=="1";
-        if (!microdrivePath.empty() && (!spitz || !soc->MountMicrodrive(microdrivePath.c_str(),microdriveWritable)))
+        const bool hasMicrodrive=deviceTypeHasZaurusMicrodrive5(device);
+        if (!microdrivePath.empty() && (!hasMicrodrive || !soc->MountMicrodrive(microdrivePath.c_str(),microdriveWritable)))
             throw std::runtime_error("the Microdrive image did not open");
-        if (spitz && !coldBoot && microdrivePath.empty()) {
+        if (hasMicrodrive && !coldBoot && microdrivePath.empty()) {
             const auto own=m.folder/frondMachine::microdriveSibling;
             if (!soc->MountMicrodrive(own.c_str(),false)) throw std::runtime_error("the session's Microdrive did not open");
         }

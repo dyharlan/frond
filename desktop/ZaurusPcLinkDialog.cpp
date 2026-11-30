@@ -49,7 +49,7 @@ ZaurusPcLinkDialog::ZaurusPcLinkDialog(DesktopClient& client, QWidget* parent)
     layout->addLayout(navigation);
 
     entries = new QListWidget(this);
-    entries->setAccessibleName(tr("Internal Disk files"));
+    entries->setAccessibleName(tr("Zaurus files"));
     entries->setObjectName("pcLinkFiles");
     layout->addWidget(entries, 1);
     status = new QLabel(this);
@@ -77,7 +77,7 @@ ZaurusPcLinkDialog::ZaurusPcLinkDialog(DesktopClient& client, QWidget* parent)
         else list(folder);
     });
     connect(entries, &QListWidget::itemActivated, this, [this](QListWidgetItem* row) {
-        if (row->data(Qt::UserRole).toBool()) list(pathFor(row->text()));
+        if (row->data(Qt::UserRole).toBool()) list(pathFor(row->data(Qt::UserRole + 1).toString()));
     });
     connect(entries, &QListWidget::currentItemChanged, this, &ZaurusPcLinkDialog::updateButtons);
     timer.setInterval(200);
@@ -89,7 +89,7 @@ void ZaurusPcLinkDialog::browse() {
     if (connection != Connection::disconnected) return;
     status->clear();
     folder.clear();
-    haveListing = false;
+    haveListing = removable = false;
     entries->clear();
     open();
     connectCable();
@@ -151,7 +151,14 @@ QString ZaurusPcLinkDialog::pathFor(const QString& name) const {
     return folder.isEmpty() ? name : folder + '/' + name;
 }
 
+QString ZaurusPcLinkDialog::cardName(const QString& name) const {
+    if (name == "SD_Card") return tr("SD card");
+    if (name == "CF_Card") return tr("CF card");
+    return name;
+}
+
 void ZaurusPcLinkDialog::sendFile() {
+    if (removable && folder.isEmpty()) return;
     const auto file = QFileDialog::getOpenFileName(this, tr("Send a file to the Zaurus"));
     if (file.isEmpty()) return;
     const QFileInfo info(file);
@@ -162,7 +169,7 @@ void ZaurusPcLinkDialog::sendFile() {
 void ZaurusPcLinkDialog::receiveFile() {
     const auto* row = entries->currentItem();
     if (!row || row->data(Qt::UserRole).toBool()) return;
-    const auto name = row->text();
+    const auto name = row->data(Qt::UserRole + 1).toString();
     const auto remote = pathFor(name);
     const auto defaultPath = QDir::homePath() + '/' + name;
     const auto file = QFileDialog::getSaveFileName(this, tr("Save a file from the Zaurus"), defaultPath);
@@ -189,14 +196,17 @@ void ZaurusPcLinkDialog::showListing(const QString& listing) {
         return a.directory != b.directory ? a.directory : a.name.localeAwareCompare(b.name) < 0;
     });
     entries->clear();
+    const bool choosingCard = removable && requestedFolder.isEmpty();
     for (const auto& file : files) {
         auto* row = new QListWidgetItem(style()->standardIcon(file.directory ? QStyle::SP_DirIcon : QStyle::SP_FileIcon),
-                                        file.name, entries);
+                                        choosingCard ? cardName(file.name) : file.name, entries);
         row->setData(Qt::UserRole, file.directory);
+        row->setData(Qt::UserRole + 1, file.name);
     }
     folder = requestedFolder;
     haveListing = true;
-    status->setText(files.isEmpty() ? tr("This folder is empty.") : QString());
+    status->setText(files.isEmpty() ? (choosingCard ? tr("No cards are available.") : tr("This folder is empty."))
+                                    : QString());
 }
 
 void ZaurusPcLinkDialog::reply(const QString& command, bool ok, const QString& code, const QString& message) {
@@ -214,8 +224,10 @@ void ZaurusPcLinkDialog::reply(const QString& command, bool ok, const QString& c
     }
     if (command == "zaurus-pc-link-open") {
         connection = ok ? Connection::ready : Connection::disconnected;
-        if (ok) list({});
-        else status->setText(message);
+        if (ok) {
+            removable = message == "removable";
+            list({});
+        } else status->setText(message);
         updateButtons();
         return;
     }
@@ -236,13 +248,19 @@ void ZaurusPcLinkDialog::reply(const QString& command, bool ok, const QString& c
 }
 
 void ZaurusPcLinkDialog::updateButtons() {
-    path->setText(folder.isEmpty() ? tr("Internal Disk") : tr("Internal Disk / %1").arg(folder));
+    if (!removable) path->setText(folder.isEmpty() ? tr("Internal Disk") : tr("Internal Disk / %1").arg(folder));
+    else if (folder.isEmpty()) path->setText(tr("Cards"));
+    else {
+        const auto slash = folder.indexOf('/');
+        path->setText(slash < 0 ? cardName(folder)
+                               : tr("%1 / %2").arg(cardName(folder.left(slash)), folder.mid(slash + 1)));
+    }
     const bool idle = connection == Connection::ready && job == Job::none;
     refresh->setText(connection == Connection::disconnected ? tr("Connect") : tr("Refresh"));
     refresh->setEnabled(idle || connection == Connection::disconnected);
     up->setEnabled(idle && !folder.isEmpty());
     entries->setEnabled(idle && haveListing);
-    send->setEnabled(idle && haveListing);
+    send->setEnabled(idle && haveListing && (!removable || !folder.isEmpty()));
     const auto* row = entries->currentItem();
     receive->setEnabled(idle && row && !row->data(Qt::UserRole).toBool());
 }

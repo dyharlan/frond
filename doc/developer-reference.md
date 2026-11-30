@@ -16,7 +16,7 @@ The 68k Palms (the Palm IIIx and the rest of the 68k group in the README's Devic
 | `-v`, `--version` | Print the version and exit. |
 | `-n`, `--nand FILE` | NAND image, for devices that have one. |
 | `--device NAME` | Device for raw firmware, such as `palm-tx`, `palm-e2`, `palm-zire-72`, `sony-clie-tg50`, `sharp-zaurus-sl-c3000`, `psion-revo`, `psion-revo-plus` or `psion-revo-618c`. The E2 is also found from its NOR header. |
-| `--engine exact\|fast` | CPU engine: `exact` is the interpreter, `fast` is the JIT where it's built in. Default `exact`, or `fast` on the SL-C3000 and the Psion Revos. `FROND_JIT` overrides it. |
+| `--engine exact\|fast` | CPU engine: `exact` is the interpreter, `fast` is the JIT where it's built in. Default `exact`, or `fast` on the Zaurus and the Psion Revos. `FROND_JIT` overrides it. |
 | `--psion-model revo-plus\|mako` | For the Psion Revo Plus, the model: the UK Revo Plus or the Diamond Mako (US locale). A saved machine takes it at its next reset. |
 | `--battery SETTING` | Start with `max` (default), `level N` or `host N`, with N from 0 to 100. Quote settings with spaces. Add `charging` or `battery` for the charging state. |
 | `--headphones-in` | Start with headphones plugged in on the T\|X, Tungsten E2/E3, Zire 72 or Zaurus SL-C3000. |
@@ -24,11 +24,12 @@ The 68k Palms (the Palm IIIx and the rest of the 68k group in the README's Devic
 | `--framebuffer-output FILE` | Save the unrotated LCD as a PNG at the end of `--run-for`. Needs `--run-for`. |
 | `--input-replay FILE` | Replay timed pen and key events and snapshots, see [Input replay](#input-replay). |
 | `-s`, `--sd FILE` | SD card file. |
-| `--mmc` | Present the SL-C3000's `--sd` image as a legacy MMC at cold boot. |
-| `--microdrive FILE` | The SL-C3000's raw 512-byte-sector internal disk. |
-| `--microdrive-writable` | Keep the SL-C3000's writes to the internal disk. Use a working copy. |
-| `--spitz-prom FILE` | Boot the SL-C3000 through its 8 MiB CS0 dump. With no CS0 image, start the kernel from the NAND backup. |
-| `--cf FILE` | A raw card image for the SL-C3000's external CF slot. |
+| `--mmc` | Present the Zaurus's `--sd` image as a legacy MMC at cold boot. |
+| `--microdrive FILE` | The SL-C3000, SL-C3100 or SL-C3200 raw 512-byte-sector internal disk. |
+| `--microdrive-writable` | Keep the Zaurus's writes to the internal disk. Use a working copy. |
+| `--spitz-prom FILE` | Use an 8 MiB CS0 dump for SL-C3000 PROM boot or sibling font resources. Direct boot reads the kernel from NAND. |
+| `--zaurus-factory-reset` | Initialise the guest home partition and factory disk folders on a cold boot of the SL-C1000, SL-C3100 or SL-C3200. Use working copies. |
+| `--cf FILE` | A raw card image for the Zaurus's external CF slot. |
 | `--cf-protected` | Write-protect the external CF card. |
 | `--zaurus-usb-probe` | Attach a virtual USB host and log enumeration. |
 | `--zaurus-usb-storage-probe` | In stock Zaurus Drive mode, read capacity and the first sector of the selected device. |
@@ -100,13 +101,13 @@ SIZE is in MiB for an SD card or a Memory Stick Pro and in MB for a classic stic
 
 The card files, journals, settle rules and session media are in [Storage formats](#storage-formats).
 
-`frond --zaurus-cf` builds a sparse SL-C3000 internal CF from a Sharp HDD1 archive (`.tar`, `.tar.gz` or `.tgz`) and its factory seed, with no host tools. The desktop's **Create a CF image** runs it:
+`frond --zaurus-cf` builds a sparse Zaurus internal CF from a Sharp HDD1 archive (`.tar`, `.tar.gz` or `.tgz`) and its factory seed, with no host tools. The desktop's **Create a CF image** runs it:
 
 ```sh
 frond --zaurus-cf --hdd1 ARCHIVE [--size-gb 4-32] [--font-rom CS0] [--require-fonts] [--progress] --output IMAGE
 ```
 
-The layout matches `tools/create-zaurus-cf.py`. `--font-rom` fills the empty LC Fonts from an 8 MiB CS0 dump and `--require-fonts` refuses an archive left without them. With `--progress`, standard output has `progress PERCENT` lines. Errors go to standard error and the exit status is 1. An existing output is refused, and a failed run leaves nothing.
+The layout matches `tools/create-zaurus-cf.py`. Pass `--device sharp-zaurus-sl-c3100` or `--device sharp-zaurus-sl-c3200` to build the later layout from an HDD1 archive or TRIsoft SYSPART ZIP. Omitting `--size-gb` uses the model's stock capacity, 4 GB or 6 GB. For SL-C3000, `--font-rom` fills the empty LC Fonts from an 8 MiB CS0 dump and `--require-fonts` refuses an archive left without them. With `--progress`, standard output has `progress PERCENT` lines. Errors go to standard error and the exit status is 1. An existing output is refused, and a failed run leaves nothing.
 
 The desktop launcher `frond-desktop [session]` takes `--core PATH` (the emulator to run, found beside it or in `/usr/lib/frond` by default), `--core-68k PATH` (the same for 68k devices like the Palm IIIx or m515, default `frond-68k` beside the ARM core), `-h` and `-v`.
 
@@ -416,9 +417,9 @@ Commands for the Psion Revos (`psion-revo`, `psion-revo-plus`, `psion-revo-618c`
 
 Contacts map title, names, company, job title, web page, notes, both addresses and the phone and e-mail fields. Birthday, the display name and fields Frond doesn't know stay on the Psion. The Agenda maps timed and untimed entries, events, anniversaries, repeats Palm can express (with exceptions), alarms on timed entries, titles and notes, private as secret, and to-dos as tasks with the list as the category. Formatted titles and notes are read as plain text: they stay as they are while the text doesn't change, and are written plain when it does. Entries over several days, repeating to-dos and the like stay on the Psion only. Calendar, Tasks and Contacts each have their own conduit action in the profile.
 
-### SL-C3000
+### Sharp Zaurus
 
-The positional firmware argument accepts an SL-C3000 NAND backup with `--device sharp-zaurus-sl-c3000`. For setup and media see [Using Frond](using-frond.md#sharp-zaurus-sl-c3000). These commands use the same replies on desktop and Android.
+The positional firmware argument accepts a Sharp NAND backup. Use the matching device ID, such as `--device sharp-zaurus-sl-c3100`. For setup and media see [Using Frond](using-frond.md#sharp-zaurus-sl-c3000). These commands use the same replies on desktop and Android.
 
 | Command | Argument | Reply or effect |
 | --- | --- | --- |
@@ -1186,6 +1187,7 @@ All in `tools/`. Most take `--help`.
 | `check-usb-printer-capture.py` | Compares a private USB packet trace with one finished raw print job (`doc/usb-printer-runtime.md`). |
 | `generate-device-data.py` | Writes the device profile data for Python and Android. `--check` fails if it's stale. |
 | `zodiac-rom.py` | Makes the Zodiac ROM from Tapwave's Zodiac 1.1 update zip or the PRC inside it, with the same checks as the app's import. |
+| `create-zaurus-nand.py` | Builds a raw SL-C3100 NAND image with spare bytes from the extracted Sharp 1.02 card updater. |
 | `create-zaurus-cf.py` | Builds a sparse stock SL-C3000 internal CF from a complete `--hdd1 ARCHIVE` and its factory seed. Supply `--size-gb` from 4 to 32 and `--output IMAGE`. Use `--require-fonts` for direct boot and `--font-rom ROM` if the archive needs the LC Fonts from CS0. Requires e2fsprogs and mtools. Kept as the reference `make test-zaurus-cf-builder` checks `frond --zaurus-cf` against. |
 | `zaurus-glyphs.py` | Generates the Zaurus keyboard's Japanese legend bitmaps from Noto Sans CJK JP for `ZaurusGlyphs.h`. |
 | `firmware_variants.py` | Helper module: finds the firmware variant (such as the E2 de-NVFS image) of a NOR file for `frond-run.py`. |

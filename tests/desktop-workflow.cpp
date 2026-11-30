@@ -2818,7 +2818,7 @@ for line in s.makefile('rb'):
         const auto directory = QFileInfo(frondSessions::machineDirOf(path)).canonicalFilePath();
         const auto cf = directory + '/' + frondSessions::zaurusCf;
         QCOMPARE(QFileInfo(cf).size(), qint64(4 << 20));
-        QCOMPARE(args().value(args().indexOf("--engine") + 1), QString("fast"));
+        QCOMPARE(args().value(args().indexOf("--engine") + 1), QString("exact"));
         QCOMPARE(frondAudio::lowLatencyOption(zaurus, {}, {}), QString("--low-latency-queue"));
         QVERIFY(args().contains("--microdrive-writable"));
         QCOMPARE(args().value(args().indexOf("--microdrive") + 1), cf);
@@ -2928,6 +2928,39 @@ with output.open('wb') as image:
         QCOMPARE(QFileInfo(createdDir + '/' + frondSessions::zaurusCf).size(), qint64(32'000'000'000));
         QVERIFY(!QFileInfo::exists(createdDir + '/' + frondSessions::zaurusProm));
         QSettings().clear();
+    }
+
+    void zaurusSiblingSetup() {
+        using frondFirmware::Device;
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const frondSessions::Preferences fresh;
+        FirmwareDialog picker(root.path(), Device::automatic, nullptr, &fresh);
+        auto* menu = picker.findChild<QPushButton*>("deviceButton")->menu();
+        emit menu->aboutToShow();
+        QStringList names;
+        for (auto* group : menu->actions()) {
+            if (group->text() == "Sharp")
+                for (auto* model : group->menu()->actions()) names << model->data().toString();
+        }
+        QCOMPARE(names, QStringList({"sharp-zaurus-sl-c3000", "sharp-zaurus-sl-c1000",
+                                     "sharp-zaurus-sl-c3100", "sharp-zaurus-sl-c3200"}));
+
+        FirmwareDialog akita(root.path(), Device::zaurusC1000, nullptr, &fresh);
+        akita.show();
+        QVERIFY(!akita.findChild<QComboBox*>("zaurusCfMode")->isVisible());
+        QVERIFY(akita.findChild<QLineEdit*>("nand")->isVisible());
+
+        for (const auto device : {Device::zaurusC3100, Device::zaurusC3200}) {
+            FirmwareDialog dial(root.path(), device, nullptr, &fresh);
+            dial.show();
+            auto* mode = dial.findChild<QComboBox*>("zaurusCfMode");
+            QVERIFY(mode->isVisible());
+            mode->setCurrentIndex(1);
+            auto* size = dial.findChild<QSpinBox*>("zaurusCfSize");
+            QVERIFY(size->isVisible());
+            QCOMPARE(size->value(), device == Device::zaurusC3200 ? 6 : 4);
+        }
     }
 
     void zaurusStorageSessions() {

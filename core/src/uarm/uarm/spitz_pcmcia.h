@@ -9,7 +9,7 @@ struct ArmMem;
 struct PxaGpio;
 struct SpitzPcmcia;
 
-SpitzPcmcia* spitzPcmciaInit(ArmMem* mem, PxaGpio* gpio);
+SpitzPcmcia* spitzPcmciaInit(ArmMem* mem, PxaGpio* gpio, bool hasMicrodrive = true);
 void spitzPcmciaDeinit(SpitzPcmcia* pcmcia);
 void spitzPcmciaReset(SpitzPcmcia* pcmcia);
 uint16_t spitzPcmciaGpioOutputs(const SpitzPcmcia* pcmcia, unsigned slot);

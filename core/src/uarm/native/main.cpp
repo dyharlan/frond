@@ -90,6 +90,7 @@ void frondGuestAttentionChanged(int ledColour, bool vibrate, bool lamp);
 #include "soc_Revo.h"
 #include "rx1950_nand_image.h"
 #include "spitz_nand.h"
+#include "spitz_font_rom.h"
 #include "CPU.h"
 #include "MachineSession.h"
 #include "MsProCards.h"
@@ -163,6 +164,7 @@ struct Options {
     optional<string> compactFlash;
     bool compactFlashProtected;
     bool spitzMmc;
+    bool spitzFactoryReset;
     bool viewFollowsWindow;  // --view-turn window
     bool disableRumble;      // --no-rumble
     bool directStick;        // --direct-stick
@@ -313,6 +315,19 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         });
     }
 
+    DeviceType5 zaurusNandDevice(NAND* chip) {
+        const size_t size = nandRawBytes(chip);
+        const size_t pageBytes = nandPageBytes(chip);
+        const size_t prefix = spitzNandBootPrefixSize(size);
+        if (!prefix || !pageBytes) return deviceTypeInvalid;
+        vector<uint8_t> bytes((prefix + pageBytes - 1) / pageBytes * pageBytes);
+        for (size_t i = 0; i < bytes.size(); i += pageBytes)
+            if (!nandReadRawPage(chip, i / pageBytes, bytes.data() + i)) return deviceTypeInvalid;
+        SpitzNandInfo info;
+        return spitzReadNandInfoFromPrefix(bytes.data(), prefix, size, info)
+            ? spitzNandDevice(info.model) : deviceTypeInvalid;
+    }
+
     bool applySession(const frondSession::Contents& contents, const std::filesystem::path& folder,
                       Buffer& nor, Buffer& nand, Buffer& ram, Buffer& savestate, uint32_t& ramSize,
                       RomInfo5& romInfo, optional<DisplayMode>& displayMode, DeviceType5 requestedDevice,
@@ -339,7 +354,8 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         const auto records = frondNative::parseSessionMetadata(contents.metadata);
         sessionAnyFirmware = records.anyFirmware;
         sessionSavedAt = records.savedAt;
-        if (sessionDevice == deviceTypeSpitz && !records.microdrive.empty()) {
+        if (!records.microdrive.empty() && deviceTypeIsZaurus5(sessionDevice)) {
+            if (!deviceTypeHasZaurusMicrodrive5(sessionDevice)) return false;
             if (!frondNative::validMicrodriveToken(records.microdrive)) return false;
             frondNative::microdriveGeneration() = records.microdrive;
         }
@@ -422,7 +438,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         }
         for (const auto& media : contents.media) {
             if (media.kind != frondMachine::kindCf) continue;
-            if (profile->deviceType != deviceTypeSpitz || options.compactFlash ||
+            if (!deviceTypeIsZaurus5(profile->deviceType) || options.compactFlash ||
                 !frondNative::attachFolderMedia(contents, folder, frondMachine::kindCf)) {
                 cerr << "session CF card is unsupported, missing or unreadable" << endl;
                 return false;
@@ -460,7 +476,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             return true;
         }
         romInfo = RomInfo5(nor.data, nor.size);
-        if (sessionDevice != deviceTypeSpitz && profile->detect != DeviceDetect5::norSize &&
+        if (!deviceTypeIsZaurus5(sessionDevice) && profile->detect != DeviceDetect5::norSize &&
             !deviceProfileTakesArmRom5(sessionDevice, romInfo.GetDeviceType())) {
             cerr << "session device profile does not match ROM" << endl;
             return false;
@@ -528,6 +544,9 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             cerr << "invalid session image" << endl;
             return false;
         }
+        SpitzNandInfo zaurusInfo;
+        const auto zaurusDevice = spitzReadNandInfo(norOrSessionData.get(), norOrSessionLen, zaurusInfo)
+            ? spitzNandDevice(zaurusInfo.model) : deviceTypeInvalid;
         const bool z22 = z22Image(norOrSessionData.get(), norOrSessionLen);
         if (z22 || requestedDevice == deviceTypePalmZ22) {
             if (z22 && requestedDevice != deviceTypeInvalid && requestedDevice != deviceTypePalmZ22) {
@@ -545,40 +564,57 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             requestedDevice = deviceTypePalmZ22;
             nand = {norOrSessionLen, norOrSessionData.release()};
             return true;
-        } else if (requestedDevice == deviceTypeSpitz) {
+        } else if (deviceTypeIsZaurus5(requestedDevice) || deviceTypeIsZaurus5(zaurusDevice)) {
+            if (requestedDevice == deviceTypeInvalid) requestedDevice = zaurusDevice;
+            if ((zaurusDevice != deviceTypeInvalid && requestedDevice != zaurusDevice) ||
+                (requestedDevice != deviceTypeSpitz && zaurusDevice == deviceTypeInvalid)) {
+                cerr << "Zaurus NAND does not match the selected device" << endl;
+                return false;
+            }
             if (options.nand) {
                 cerr << "Give the Zaurus NAND backup as the main input file" << endl;
                 return false;
             }
+            const auto& profile = *deviceProfile5(requestedDevice);
             vector<uint8_t> flash;
-            if (norOrSessionLen == spitzNandRawSize) {
-                flash.assign(norOrSessionData.get(), norOrSessionData.get() + norOrSessionLen);
-            } else if (!spitzImportDbk(norOrSessionData.get(), norOrSessionLen, flash)) {
-                cerr << "Expected an SL-C3000 SYSTC300.DBK or raw NAND image with spare bytes" << endl;
+            const bool rawNand = norOrSessionLen == profile.nandSize;
+            if (!rawNand && (!spitzImportDbk(norOrSessionData.get(), norOrSessionLen, flash) ||
+                             flash.size() != profile.nandSize)) {
+                cerr << profile.displayName << " needs a Sharp DBK backup or raw NAND image with spare bytes" << endl;
                 return false;
             }
 
             unique_ptr<uint8_t[]> prom;
-            size_t promSize = deviceProfile5(deviceTypeSpitz)->norSize;
+            size_t promSize = profile.norSize;
             if (options.spitzProm) {
                 if (!util::ReadFile(*options.spitzProm, prom, promSize)) return false;
-                if (promSize != deviceProfile5(deviceTypeSpitz)->norSize ||
-                    memcmp(prom.get(), "\xff\xff\xff\xff", 4) == 0) {
-                    cerr << "Expected an 8 MiB SL-C3000 CS0 boot PROM" << endl;
+                if (promSize != profile.norSize || memcmp(prom.get(), "\xff\xff\xff\xff", 4) == 0) {
+                    cerr << "Expected an 8 MiB Zaurus CS0 boot PROM" << endl;
                     return false;
                 }
             } else {
+                prom = make_unique<uint8_t[]>(promSize);
+                memset(prom.get(), 0xff, promSize);
+                if (requestedDevice != deviceTypeSpitz &&
+                    !frondZaurusFontRom::fillFallback(prom.get(), promSize)) {
+                    cerr << "Could not prepare the Zaurus CS0 font resources" << endl;
+                    return false;
+                }
+            }
+            if (requestedDevice != deviceTypeSpitz || !options.spitzProm) {
                 vector<uint8_t> kernel;
-                if (!spitzExtractKernel(flash.data(), flash.size(), kernel)) {
+                const auto* data = rawNand ? norOrSessionData.get() : flash.data();
+                if (!spitzExtractKernel(data, profile.nandSize, kernel)) {
                     cerr << "The NAND image does not contain a stock Sharp zImage" << endl;
                     return false;
                 }
-                prom = make_unique<uint8_t[]>(promSize);
-                memset(prom.get(), 0xff, promSize);
             }
             nor = {promSize, prom.release()};
-            nand = {flash.size(), new uint8_t[flash.size()]};
-            memcpy(nand.data, flash.data(), flash.size());
+            if (rawNand) nand = {norOrSessionLen, norOrSessionData.release()};
+            else {
+                nand = {flash.size(), new uint8_t[flash.size()]};
+                memcpy(nand.data, flash.data(), flash.size());
+            }
             return true;
         } else if (const auto epoc = deviceProfileEpocRom5(norOrSessionData.get(), norOrSessionLen);
                    deviceTypeIsPsionRevo5(requestedDevice) ||
@@ -804,7 +840,8 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         const DeviceType5 deviceType = sessionDevice != DeviceType5::deviceTypeInvalid
             ? sessionDevice : requestedDevice != deviceTypeInvalid ? requestedDevice
                                                                    : romInfo.GetDeviceType();
-        const bool spitz = deviceType == deviceTypeSpitz;
+        const bool spitz = deviceTypeIsZaurus5(deviceType);
+        const bool hasMicrodrive = deviceTypeHasZaurusMicrodrive5(deviceType);
         const bool z22 = deviceType == deviceTypePalmZ22;
         const bool revo = deviceTypeIsPsionRevo5(deviceType);
         const bool fastByDefault = spitz || revo || deviceType == deviceTypeZire31 || z22;
@@ -813,6 +850,8 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             (options.compactFlashProtected && !options.compactFlash) ||
             (options.compactFlash && cfSwapped) ||
             (options.spitzMmc && (!spitz || !options.sd || sessionDevice != deviceTypeInvalid)) ||
+            (options.spitzFactoryReset && (!spitz || deviceType == deviceTypeSpitz || sessionDevice != deviceTypeInvalid)) ||
+            (options.microdrive && !hasMicrodrive) ||
             (options.microdriveWritable && !options.microdrive) ||
             (options.spitzProm && sessionDevice != deviceTypeInvalid)) {
             cerr << "Zaurus boot and storage options require the matching device and input files" << endl;
@@ -1126,7 +1165,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
                 : static_cast<SoC*>(new SocPXA(deviceType, ramSize, nor.data, nor.size,
                                                reinterpret_cast<uint8_t*>(nand.data), nand.size,
                                                gdbPort, pxa270 ? 2 : deviceGetSocRev(),
-                                               sessionDevice != deviceTypeInvalid));
+                                               sessionDevice != deviceTypeInvalid, options.spitzFactoryReset));
         }
 
         if (board != DeviceBoard5::imx1Zodiac && (options.musicHooks || options.musicSoundFont || options.musicMidiOut))
@@ -1153,6 +1192,13 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
                 cerr << "session NAND does not match its device profile" << endl;
                 return false;
             }
+            if (sessionDevice != deviceTypeInvalid && spitz && deviceType != deviceTypeSpitz) {
+                const auto nandDevice = zaurusNandDevice(chip);
+                if (nandDevice != deviceTypeInvalid && nandDevice != deviceType) {
+                    cerr << "session NAND does not match its Zaurus device profile" << endl;
+                    return false;
+                }
+            }
         } else if (nandMedia) {
             cerr << "session NAND is not supported by device profile" << endl;
             return false;
@@ -1162,7 +1208,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             cerr << "RAM size mismatch" << endl;
             return false;
         }
-        if ((sessionDevice == deviceTypeTX || sessionDevice == deviceTypeSpitz) &&
+        if ((sessionDevice == deviceTypeTX || deviceTypeIsZaurus5(sessionDevice)) &&
             (memory.size != soc->GetMemoryData().size || !savestate.size)) {
             cerr << (sessionDevice == deviceTypeTX ? "TX" : "Spitz")
                  << " session requires complete RAM and CPU/peripheral state" << endl;
@@ -1181,7 +1227,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         }
 
         auto* socPxa = dynamic_cast<SocPXA*>(soc);
-        if (spitz) {
+        if (hasMicrodrive) {
             const std::filesystem::path folder(sessionFolder);
             const auto ownDisk = folder / frondMachine::microdriveSibling;
             std::filesystem::path disk;
@@ -1209,8 +1255,8 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
                 return false;
             }
             if (managed) frondNative::managedMicrodriveFolder() = folder;
-            if (options.spitzMmc && !socPxa->SetSpitzMmcCard(true)) return false;
         }
+        if (options.spitzMmc && !socPxa->SetSpitzMmcCard(true)) return false;
         auto* memoryStick = socPxa ? socPxa->GetMemoryStick() : nullptr;
         if (msProCard) {
             if (!frondNative::attachMsPro(memoryStick, false) ||
@@ -2575,11 +2621,14 @@ int main(int argc, char** argv) {
     program.add_argument("nor_or_session").help("Firmware image or saved session").required();
 
     program.add_argument("--nand", "-n").help("NAND rom file").metavar("<nand file>");
-    program.add_argument("--spitz-prom").help("Boot the Zaurus from an SL-C3000 CS0 PROM dump").metavar("<prom file>");
-    program.add_argument("--microdrive").help("SL-C3000 Microdrive disk image").metavar("<disk image>");
+    program.add_argument("--spitz-prom").help("8 MiB CS0 dump for SL-C3000 PROM boot or sibling font resources").metavar("<prom file>");
+    program.add_argument("--zaurus-factory-reset")
+        .help("Initialise home and factory disk folders on a cold boot of the SL-C1000, SL-C3100 or SL-C3200")
+        .default_value(false).implicit_value(true);
+    program.add_argument("--microdrive").help("Zaurus internal Microdrive disk image").metavar("<disk image>");
     program.add_argument("--microdrive-writable").help("Let the Zaurus write to the Microdrive image").default_value(false).implicit_value(true);
 
-    program.add_argument("--cf").help("Raw image for the SL-C3000 external CF slot").metavar("<disk image>");
+    program.add_argument("--cf").help("Raw image for the external Zaurus CF slot").metavar("<disk image>");
     program.add_argument("--cf-protected").help("Write-protect the CF card").default_value(false).implicit_value(true);
     program.add_argument("--mmc").help("Use a legacy MMC for the Zaurus --sd image on cold boot")
         .default_value(false).implicit_value(true);
@@ -2867,11 +2916,11 @@ int main(int argc, char** argv) {
         .metavar("<off|on|pty|tcp:PORT|unix:PATH|sync>");
 
     program.add_argument("--zaurus-usb-probe")
-        .help("attach a virtual USB host and log standard enumeration on the SL-C3000")
+        .help("attach a virtual USB host and log standard enumeration on the Zaurus")
         .default_value(false).implicit_value(true);
 
     program.add_argument("--zaurus-usb-storage-probe")
-        .help("read Zaurus Drive capacity and its first sector through the SL-C3000 USB connection")
+        .help("read Zaurus Drive capacity and its first sector through the Zaurus USB connection")
         .default_value(false).implicit_value(true);
 
     program.add_argument("--zaurus-usb-storage-write-check")
@@ -2883,7 +2932,7 @@ int main(int argc, char** argv) {
         .metavar("<port>").scan<'u', unsigned>();
 
     program.add_argument("--zaurus-usb-network-probe")
-        .help("attach a virtual desktop to the SL-C3000 stock PC Link USB TCP/IP mode")
+        .help("attach a virtual desktop to the Zaurus stock PC Link USB TCP/IP mode")
         .default_value(false).implicit_value(true);
 
     program.add_argument("--sync-network").help("route Network HotSync to the built-in sync manager").default_value(false).implicit_value(true);
@@ -2992,6 +3041,7 @@ int main(int argc, char** argv) {
                        .compactFlash = program.present("--cf"),
                        .compactFlashProtected = program.get<bool>("--cf-protected"),
                        .spitzMmc = program.get<bool>("--mmc"),
+                       .spitzFactoryReset = program.get<bool>("--zaurus-factory-reset"),
                        .viewFollowsWindow = program.get("--view-turn") == "window",
                        .disableRumble = program.get<bool>("--no-rumble"),
                        .directStick = program.get<bool>("--direct-stick"),

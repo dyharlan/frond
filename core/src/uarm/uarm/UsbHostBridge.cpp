@@ -35,8 +35,8 @@ bool UsbHostBridge::Start(SocPXA* soc, const Config& config, std::string& error)
 }
 
 bool UsbHostBridge::StartZaurusProbe(SocPXA* soc, bool readStorage, std::string& error) {
-    if (!soc || soc->GetDeviceType() != deviceTypeSpitz) {
-        error = "USB enumeration probe needs an SL-C3000.";
+    if (!soc || !deviceTypeIsZaurus5(soc->GetDeviceType())) {
+        error = "USB enumeration probe needs a Zaurus.";
         return false;
     }
     if (soc->SpitzUsbDriveAttached()) {
@@ -49,8 +49,8 @@ bool UsbHostBridge::StartZaurusProbe(SocPXA* soc, bool readStorage, std::string&
 
 bool UsbHostBridge::StartZaurusNetworkProbe(SocPXA* soc, std::string& error, uint16_t filesPort,
                                            std::shared_ptr<ZaurusFilesEndpoint> files) {
-    if (!soc || soc->GetDeviceType() != deviceTypeSpitz) {
-        error = "USB network probe needs an SL-C3000.";
+    if (!soc || !deviceTypeIsZaurus5(soc->GetDeviceType())) {
+        error = "USB network probe needs a Zaurus.";
         return false;
     }
     if (soc->SpitzUsbDriveAttached()) {

@@ -491,6 +491,33 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
       "app1|app2|app3|app4|up|down|left|right|centre|home|back|jog-up|jog-down|jog-press|power",
       -1, -1, -1, -1, false, true},
      0, 0, 416000000},
+    {deviceTypeAkita, "sharp-zaurus-sl-c1000", "Sharp Zaurus SL-C1000", DeviceGroup5::sharp, 200503,
+     DeviceCohort5::spitzNand, DeviceSupport5::staged, DeviceDetect5::none, 0, 0,
+     DeviceBoard5::pxa270Spitz, DeviceArt::none, {false, false, false, false, false, true, false, true, true, false, false, true},
+     8u << 20, 2112u * 64 * 1024, 64u << 20, 64u << 20, DisplayMode::mode_480x640, 1u << 11, true,
+     DeviceNorLayout5::any, 0, 0, false, 32u << 20, 2048ull << 20,
+     {false, "", 480, 640, 0, 0, "Calendar|Address|Mail|Menu",
+      "app1|app2|app3|app4|up|down|left|right|centre|home|back|jog-up|jog-down|jog-press|power",
+      -1, -1, -1, -1, false, true},
+     0, 0, 416000000},
+    {deviceTypeBorzoi, "sharp-zaurus-sl-c3100", "Sharp Zaurus SL-C3100", DeviceGroup5::sharp, 200506,
+     DeviceCohort5::spitzNand, DeviceSupport5::staged, DeviceDetect5::none, 0, 0,
+     DeviceBoard5::pxa270Spitz, DeviceArt::none, {false, false, false, false, false, true, false, true, true, false, false, true},
+     8u << 20, 2112u * 64 * 1024, 64u << 20, 64u << 20, DisplayMode::mode_480x640, 1u << 11, true,
+     DeviceNorLayout5::any, 0, 0, false, 32u << 20, 2048ull << 20,
+     {false, "", 480, 640, 0, 0, "Calendar|Address|Mail|Menu",
+      "app1|app2|app3|app4|up|down|left|right|centre|home|back|jog-up|jog-down|jog-press|power",
+      -1, -1, -1, -1, false, true},
+     0, 0, 416000000},
+    {deviceTypeTerrier, "sharp-zaurus-sl-c3200", "Sharp Zaurus SL-C3200", DeviceGroup5::sharp, 200603,
+     DeviceCohort5::spitzNand, DeviceSupport5::staged, DeviceDetect5::none, 0, 0,
+     DeviceBoard5::pxa270Spitz, DeviceArt::none, {false, false, false, false, false, true, false, true, true, false, false, true},
+     8u << 20, 2112u * 64 * 1024, 64u << 20, 64u << 20, DisplayMode::mode_480x640, 1u << 11, true,
+     DeviceNorLayout5::any, 0, 0, false, 32u << 20, 2048ull << 20,
+     {false, "", 480, 640, 0, 0, "Calendar|Address|Mail|Menu",
+      "app1|app2|app3|app4|up|down|left|right|centre|home|back|jog-up|jog-down|jog-press|power",
+      -1, -1, -1, -1, false, true},
+     0, 0, 416000000},
     // Psion Revo (EPOC Release 5): a Cirrus Logic Windermere (ARM710T) at 36.864 MHz, 8 MB of DRAM, 8 MB of ROM,
     // a 480x160 grey LCD with a touch panel that runs past it for the icon bar, and a keyboard. The core and
     // runner start it from the ROM image; infrared (beaming and the IR phone), the dock's serial port with an
@@ -647,7 +674,7 @@ inline bool deviceProfileHasPalmBoardInputs5(int32_t deviceType) {
 }
 
 inline bool deviceProfileSdWriteProtection5(int32_t deviceType) {
-    return deviceTypeIsZodiac5(deviceType) || deviceType == deviceTypeSpitz || deviceProfileHasPalmBoardInputs5(deviceType);
+    return deviceTypeIsZodiac5(deviceType) || deviceTypeIsZaurus5(deviceType) || deviceProfileHasPalmBoardInputs5(deviceType);
 }
 
 inline bool deviceTypeIsPilot5(int32_t deviceType) {
@@ -661,7 +688,7 @@ inline bool deviceTypeIsPilotUpgrade5(int32_t deviceType) {
 
 inline bool deviceProfileNetworkHotSync5(const DeviceProfile5& profile) {
     // The early Pilots offer Local and Modem HotSync. The Revo's IR phone is for EPOC's own internet.
-    if (deviceTypeIsPilot5(profile.deviceType) || profile.deviceType == deviceTypeSpitz ||
+    if (deviceTypeIsPilot5(profile.deviceType) || deviceTypeIsZaurus5(profile.deviceType) ||
         profile.cohort == DeviceCohort5::epoc) return false;
     const auto& caps = profile.capabilities;
     return profile.deviceType == deviceTypeTX || caps.modem || caps.irPhone || caps.usbWifi || caps.builtInWifi;

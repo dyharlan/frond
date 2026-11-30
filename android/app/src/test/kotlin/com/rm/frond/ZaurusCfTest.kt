@@ -18,28 +18,41 @@ import org.junit.Test
 
 class ZaurusCfTest {
     @Test fun sizesRunFromTheStockFourToThirtyTwoGb() {
-        assertEquals((4..32).toList(), ZaurusCf.sizes)
+        assertEquals((4..32).toList(), ZaurusCf.sizes().toList())
         assertEquals(4, ZaurusCf.DEFAULT_GB)
         assertEquals(4_095_737_856L, ZaurusCf.imageBytes(4))
         assertEquals(5_000_000_000L, ZaurusCf.imageBytes(5))
         assertEquals(32_000_000_000L, ZaurusCf.imageBytes(32))
         assertEquals(0L, ZaurusCf.imageBytes(3))
         assertEquals(0L, ZaurusCf.imageBytes(33))
-        assertTrue(ZaurusCf.sizes.all { ZaurusCf.imageBytes(it) % 512 == 0L })
+        assertTrue(ZaurusCf.sizes().all { ZaurusCf.imageBytes(it) % 512 == 0L })
         assertEquals("16 GB", ZaurusCf.sizeName(16))
     }
 
     @Test fun picksAreReadyForTheirMode() {
+        val device = requireNotNull(Device.byId(Device.ZAURUS_ID))
         val nand = "content://n"
-        assertFalse(ZaurusImages.Picks().ready)
-        assertFalse(ZaurusImages.Picks(nand = nand).ready)
-        assertTrue(ZaurusImages.Picks(nand = nand, cf = "content://c").ready)
-        assertFalse(ZaurusImages.Picks(cf = "content://c").ready)
+        assertFalse(ZaurusImages.Picks().ready(device))
+        assertFalse(ZaurusImages.Picks(nand = nand).ready(device))
+        assertTrue(ZaurusImages.Picks(nand = nand, cf = "content://c").ready(device))
+        assertFalse(ZaurusImages.Picks(cf = "content://c").ready(device))
         // Creating needs the archive, not a CF image; the font source stays optional.
-        assertFalse(ZaurusImages.Picks(nand = nand, cf = "content://c", create = true).ready)
-        assertTrue(ZaurusImages.Picks(nand = nand, create = true, hdd1 = "content://h").ready)
-        assertFalse(ZaurusImages.Picks(nand = nand, create = false, hdd1 = "content://h").ready)
-        assertFalse(ZaurusImages.Picks(create = true, hdd1 = "content://h").ready)
+        assertFalse(ZaurusImages.Picks(nand = nand, cf = "content://c", create = true).ready(device))
+        assertTrue(ZaurusImages.Picks(nand = nand, create = true, hdd1 = "content://h").ready(device))
+        assertFalse(ZaurusImages.Picks(nand = nand, create = false, hdd1 = "content://h").ready(device))
+        assertFalse(ZaurusImages.Picks(create = true, hdd1 = "content://h").ready(device))
+    }
+
+    @Test fun siblingsUseTheirOwnStorageRequirements() {
+        val c1000 = requireNotNull(Device.byId(Device.ZAURUS_C1000_ID))
+        val c3200 = requireNotNull(Device.byId(Device.ZAURUS_C3200_ID))
+        val nandOnly = ZaurusImages.Picks(nand = "content://n")
+        assertTrue(nandOnly.ready(c1000))
+        assertFalse(nandOnly.ready(c3200))
+        assertEquals(6..32, ZaurusCf.sizes(c3200.id))
+        assertEquals(6_144_122_880L, ZaurusCf.imageBytes(6, c3200.id))
+        assertEquals(0L, ZaurusCf.imageBytes(5, c3200.id))
+        assertEquals(6, ZaurusImages.Picks.from(JSONObject(), c3200.id).sizeGb)
     }
 
     @Test fun picksSurviveTheSavedDraft() {
@@ -80,6 +93,19 @@ class ZaurusCfTest {
         assertEquals(archive.length() to archive.length(), seen.last())
     }
 
+    @Test fun buildsTheC3200ImageThroughJni() = withDir { dir ->
+        val archive = File(dir, "hdd1.tar.gz").apply { writeBytes(hdd1Archive(fonts = false)) }
+        val image = File(dir, "cf.img")
+        build(archive, image, requireFonts = false, deviceId = Device.ZAURUS_C3200_ID)
+        assertEquals(6_144_122_880L, image.length())
+        RandomAccessFile(image, "r").use { cf ->
+            cf.seek(462 + 8L)
+            assertEquals(20_160, Integer.reverseBytes(cf.readInt()))
+            cf.seek(478 + 8L)
+            assertEquals(40_320, Integer.reverseBytes(cf.readInt()))
+        }
+    }
+
     @Test fun showsTheCoresMessage() = withDir { dir ->
         val archive = File(dir, "hdd1.tar.gz").apply { writeBytes(hdd1Archive(fonts = false)) }
         val error = assertThrows(IOException::class.java) { build(archive, File(dir, "cf.img")) }
@@ -99,10 +125,11 @@ class ZaurusCfTest {
     }
 
     private fun build(archive: File, image: File, requireFonts: Boolean = true, cancelled: () -> Boolean = { false },
-                      progress: (Long, Long) -> Unit = { _, _ -> }) {
+                      progress: (Long, Long) -> Unit = { _, _ -> }, deviceId: String = Device.ZAURUS_ID) {
         archive.inputStream().use { input ->
             RandomAccessFile(image, "rw").use { output ->
-                ZaurusCf.buildFds(fd(input.fd), archive.length(), -1, 4, fd(output.fd), cancelled, progress, requireFonts)
+                ZaurusCf.buildFds(fd(input.fd), archive.length(), -1, ZaurusCf.defaultSizeGb(deviceId),
+                    fd(output.fd), cancelled, progress, requireFonts, deviceId)
             }
         }
     }

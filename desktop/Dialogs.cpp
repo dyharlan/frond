@@ -124,7 +124,7 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
         form->addRow(tr("Internal CF"), cfMode);
         cfImage = field(tr("CF image"), "zaurusCfImage", &cfImageLabel, tr("CF images (*.img *.raw *.bin);;All files (*)"));
         cfArchive = field(tr("Sharp HDD1 archive"), "zaurusCfArchive", &cfArchiveLabel,
-                          tr("HDD1 archives (*.tar *.tar.gz *.tgz);;All files (*)"));
+                          tr("HDD1 and SYSPART archives (*.tar *.tar.gz *.tgz *.zip);;All files (*)"));
         cfSize = new QSpinBox(this);
         cfSize->setObjectName("zaurusCfSize");
         cfSize->setRange(4, 32);
@@ -147,23 +147,29 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
         form->setRowVisible(nandLabel, !bootNand);
         nand->setEnabled(!none);
         if (auto* choose = findChild<QPushButton*>("nandChoose")) choose->setEnabled(!none);
-        const bool create = zaurus && cfMode && cfMode->currentIndex() == 1;
+        const bool microdrive = frondFirmware::hasZaurusMicrodrive(selected);
+        const bool create = microdrive && cfMode && cfMode->currentIndex() == 1;
         norLabel->setText(zaurus ? (create ? tr("CS0 font source (optional)") : tr("CS0 dump (optional)"))
                                  : bootNand ? tr("NAND image")
                                  : frondFirmware::runs68k(selected) || frondFirmware::isPsion(selected) ? tr("ROM image")
                                  : selected == Device::automatic ? tr("Firmware image") : tr("NOR image"));
         const bool rx1950 = frondFirmware::profile(selected).board == DeviceBoard5::s3c2442Rx1950;
         if (anyFirmware) anyFirmware->setVisible(rx1950);
-        nandLabel->setText(zaurus ? tr("NAND backup (SYSTC300.DBK)") :
+        nandLabel->setText(zaurus ? tr("NAND backup") :
                            rx1950 ? tr("OS image (CEOS.nbf)") : tr("NAND image (optional for the E2)"));
         if (cfMode) {
-            form->setRowVisible(cfMode, zaurus);
-            form->setRowVisible(cfImageLabel, zaurus && !create);
+            form->setRowVisible(cfMode, microdrive);
+            form->setRowVisible(cfImageLabel, microdrive && !create);
             form->setRowVisible(cfArchiveLabel, create);
             form->setRowVisible(cfSize, create);
+            cfSize->setMinimum(selected == Device::zaurusC3200 ? 6 : 4);
+            cfArchiveLabel->setText(selected == Device::zaurus ? tr("Sharp HDD1 archive") : tr("HDD1 or SYSPART archive"));
         }
     };
-    connect(device, &QComboBox::currentIndexChanged, this, nandShown);
+    connect(device, &QComboBox::currentIndexChanged, this, [this, nandShown] {
+        nandShown();
+        if (cfSize) cfSize->setValue(cfSize->minimum());
+    });
     connect(nor, &QLineEdit::textChanged, this, nandShown);
     if (cfMode) connect(cfMode, &QComboBox::currentIndexChanged, this, nandShown);
     nandShown();
@@ -255,24 +261,27 @@ QString FirmwareDialog::importImages() {
 QString FirmwareDialog::prepareZaurus() {
     const auto nandPath = nand->text();
     const auto promPath = nor->text();
-    const auto& profile = frondFirmware::profile(Device::zaurus);
+    const auto chosen = frondFirmware::deviceFromId(device->currentData().toString());
+    const auto& profile = frondFirmware::profile(chosen);
+    const bool c3000 = chosen == Device::zaurus;
+    const bool microdrive = frondFirmware::hasZaurusMicrodrive(chosen);
     {
         QFile backup(nandPath);
-        if (!QFileInfo(nandPath).isFile() || !frondSessions::validZaurusNand(backup))
-            return tr("Choose an SL-C3000 SYSTC300.DBK or raw NAND backup with spare bytes.");
+        if (!QFileInfo(nandPath).isFile() || !frondSessions::validZaurusNand(backup, chosen))
+            return tr("Choose a %1 NAND backup with spare bytes.").arg(frondFirmware::deviceName(chosen));
     }
     if (!promPath.isEmpty()) {
         QFile prom(promPath);
         if (!QFileInfo(promPath).isFile() || !prom.open(QIODevice::ReadOnly) || prom.size() != qint64(profile.norSize) ||
-            prom.read(4) == QByteArray(4, char(0xff))) return tr("Choose an 8 MiB SL-C3000 CS0 dump.");
+            prom.read(4) == QByteArray(4, char(0xff))) return tr("Choose an 8 MiB Zaurus CS0 dump.");
     }
 
-    const bool create = cfMode->currentIndex() == 1;
+    const bool create = microdrive && cfMode->currentIndex() == 1;
     const auto selected = create ? cfArchive->text() : cfImage->text();
     QFileInfo input(selected);
-    if (!input.isFile() || !input.isReadable())
+    if (microdrive && (!input.isFile() || !input.isReadable()))
         return create ? tr("Choose a readable Sharp HDD1 archive.") : tr("Choose a readable CF image.");
-    if (!create && (input.size() <= 0 || input.size() % 512 || input.size() > (qint64(512) << 28)))
+    if (microdrive && !create && (input.size() <= 0 || input.size() % 512 || input.size() > (qint64(512) << 28)))
         return tr("Choose a raw CF image with 512-byte sectors.");
     if (!QDir().mkpath(sessions)) return tr("Could not create the session storage directory.");
     auto stage = std::make_unique<QTemporaryDir>(sessions + "/.dup-zaurus-XXXXXX");
@@ -292,8 +301,11 @@ QString FirmwareDialog::prepareZaurus() {
         const auto core = frondCards::defaultCore();
         if (core.isEmpty()) return tr("The Zaurus CF builder is missing.");
         QStringList arguments{"--zaurus-cf", "--hdd1", input.absoluteFilePath(), "--size-gb",
-                              QString::number(cfSize->value()), "--require-fonts", "--progress", "--output", cf};
-        if (!promPath.isEmpty()) arguments << "--font-rom" << QFileInfo(promPath).absoluteFilePath();
+                              QString::number(cfSize->value()), "--progress", "--output", cf};
+        if (c3000) {
+            arguments << "--require-fonts";
+            if (!promPath.isEmpty()) arguments << "--font-rom" << QFileInfo(promPath).absoluteFilePath();
+        } else arguments << "--device" << frondFirmware::deviceId(chosen);
 
         QProcess builder;
         builder.start(core, arguments);
@@ -325,7 +337,7 @@ QString FirmwareDialog::prepareZaurus() {
             const auto error = QString::fromUtf8(builder.readAllStandardError()).trimmed();
             return error.isEmpty() ? tr("Could not create the CF image.") : error;
         }
-    } else {
+    } else if (microdrive) {
         progress.setValue(0);
         progress.show();
         qint64 copied = 0;
@@ -339,10 +351,10 @@ QString FirmwareDialog::prepareZaurus() {
         if (!complete || copied != input.size()) return tr("Could not copy the CF image. Check the storage space and close any machine using the image.");
     }
     if (!QFile::copy(QFileInfo(nandPath).absoluteFilePath(), stage->filePath(frondSessions::zaurusNand)) ||
-        (!create && !promPath.isEmpty() &&
+        ((!create || !c3000) && !promPath.isEmpty() &&
          !QFile::copy(QFileInfo(promPath).absoluteFilePath(), stage->filePath(frondSessions::zaurusProm))))
         return tr("Could not copy the Zaurus firmware.");
-    if (!QFile::setPermissions(cf, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+    if (microdrive && !QFile::setPermissions(cf, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
         return tr("Could not make the machine's CF image writable.");
     zaurusStage = std::move(stage);
     return {};

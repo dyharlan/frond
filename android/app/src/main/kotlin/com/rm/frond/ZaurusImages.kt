@@ -23,15 +23,17 @@ object ZaurusImages {
 
     private const val RAW_NAND_BYTES = 1024L * 32 * 528
     private const val DBK_BYTES = RAW_NAND_BYTES + 1025 * 16
+    private const val LARGE_RAW_NAND_BYTES = 1024L * 64 * 2112
+    private const val LARGE_DBK_BYTES = LARGE_RAW_NAND_BYTES + 1025 * 16
     private const val PROM_BYTES = 8L shl 20
     private const val MAX_CF_BYTES = (1L shl 28) * 512
-    private const val NAND_ERROR = "Choose an SL-C3000 SYSTC300.DBK or a raw NAND image with spare bytes."
+    private const val C3000_NAND_ERROR = "Choose an SL-C3000 SYSTC300.DBK or a raw NAND image with spare bytes."
     private const val PROM_ERROR = "Choose an 8 MiB SL-C3000 CS0 boot PROM."
     private const val CF_ERROR = "Choose a raw CF image with 512-byte sectors."
     private const val FONT_ERROR = "Choose an 8 MiB SL-C3000 CS0 dump."
 
     fun limit(name: String): Long = when (name) {
-        NAND -> DBK_BYTES
+        NAND -> LARGE_DBK_BYTES
         PROM -> PROM_BYTES
         CF -> MAX_CF_BYTES
         CF_ID, CF_COMMIT -> 32
@@ -45,18 +47,22 @@ object ZaurusImages {
     fun ignoresJournal(name: String) =
         name.startsWith(CF_JOURNAL_PREFIX) || name.startsWith(".$CF_JOURNAL_PREFIX")
 
-    fun portableError(dir: File, saved: Boolean): String? {
+    fun portableError(dir: File, saved: Boolean, device: Device): String? {
         val cf = File(dir, CF)
-        if (!cf.isFile || cf.length() !in 512..MAX_CF_BYTES || cf.length() % 512 != 0L) return CF_ERROR
         val check = File(dir, CF_ID)
-        if (saved && !check.isFile) return "Open and save the Zaurus once to link its internal CF image."
         val commit = File(dir, CF_COMMIT)
-        if ((check.exists() && !validToken(check)) || (commit.exists() && !validToken(commit)))
-            return "The Zaurus internal CF identity or checkpoint is invalid."
+        if (device.zaurusHasInternalCf) {
+            if (!cf.isFile || cf.length() !in 512..MAX_CF_BYTES || cf.length() % 512 != 0L) return CF_ERROR
+            if (saved && !check.isFile) return "Open and save the Zaurus once to link its internal CF image."
+            if ((check.exists() && !validToken(check)) || (commit.exists() && !validToken(commit)))
+                return "The Zaurus internal CF identity or checkpoint is invalid."
+        } else if (cf.exists() || check.exists() || commit.exists()) {
+            return "This Zaurus has no internal CF slot."
+        }
         if (dir.list()?.any(::journalName) == true)
             return "Open the Zaurus and save it to finish the internal CF write."
         val nand = File(dir, NAND)
-        if ((!saved || nand.exists()) && (!nand.isFile || !validNand(nand))) return NAND_ERROR
+        if ((!saved || nand.exists()) && !validNand(nand, device)) return nandError(device)
         val prom = File(dir, PROM)
         if (prom.exists() && !validProm(prom)) return PROM_ERROR
         if (File(dir, CF_SLOT).exists() && ZaurusCfSlot.read(dir) == null)
@@ -70,73 +76,101 @@ object ZaurusImages {
         file.isFile && file.length() == PROM_BYTES &&
             java.io.DataInputStream(file.inputStream()).use { it.readInt() != -1 }
 
-    // Add device's Zaurus picks as document URIs. With `create` the CF is built from the `hdd1` archive at
-    // `sizeGb`, and `prom` is only its LC Font source, as on the desktop; otherwise `cf` is imported.
+    // Add device's Zaurus picks as document URIs. A new CF uses an HDD1 or SYSPART archive.
     data class Picks(val nand: String? = null, val cf: String? = null, val prom: String? = null,
                      val create: Boolean = false, val hdd1: String? = null, val sizeGb: Int = ZaurusCf.DEFAULT_GB) {
-        val ready get() = nand != null && (if (create) hdd1 != null else cf != null)
+        fun ready(device: Device): Boolean = nand != null &&
+            (!device.zaurusHasInternalCf || if (create) hdd1 != null else cf != null)
 
         fun putInto(json: org.json.JSONObject): org.json.JSONObject = json.put("zaurusNand", nand).put("zaurusCf", cf)
             .put("zaurusProm", prom).put("zaurusCreate", create).put("zaurusHdd1", hdd1).put("zaurusSizeGb", sizeGb)
 
         companion object {
-            fun from(json: org.json.JSONObject): Picks {
+            fun from(json: org.json.JSONObject, deviceId: String = Device.ZAURUS_ID): Picks {
                 fun uri(name: String) = json.optString(name).takeIf(String::isNotEmpty)
-                val size = json.optInt("zaurusSizeGb", ZaurusCf.DEFAULT_GB).takeIf { it in ZaurusCf.sizes } ?: ZaurusCf.DEFAULT_GB
+                val stock = ZaurusCf.defaultSizeGb(deviceId)
+                val size = json.optInt("zaurusSizeGb", stock).takeIf { it in ZaurusCf.sizes(deviceId) } ?: stock
                 return Picks(uri("zaurusNand"), uri("zaurusCf"), uri("zaurusProm"), json.optBoolean("zaurusCreate"),
                     uri("zaurusHdd1"), size)
             }
         }
     }
 
-    fun stage(resolver: ContentResolver, picks: Picks, dir: File, cancelled: () -> Boolean,
+    fun stage(resolver: ContentResolver, device: Device, picks: Picks, dir: File, cancelled: () -> Boolean,
               progress: (Long, Long) -> Unit) {
         val nand = File(dir, NAND)
-        copy(resolver, Uri.parse(requireNotNull(picks.nand)), nand, DBK_BYTES, NAND_ERROR, cancelled)
-        if (!validNand(nand)) throw IOException(NAND_ERROR)
+        val nandError = nandError(device)
+        val maxNand = if (device.id == Device.ZAURUS_ID) DBK_BYTES else LARGE_DBK_BYTES
+        copy(resolver, Uri.parse(requireNotNull(picks.nand)), nand, maxNand, nandError, cancelled)
+        if (!validNand(nand, device)) throw IOException(nandError)
+
+        val fontOnly = device.id == Device.ZAURUS_ID && picks.create
+        val prom = picks.prom?.let { uri ->
+            val error = if (fontOnly) FONT_ERROR else PROM_ERROR
+            File(dir, if (fontOnly) ".font-rom" else PROM).also { file ->
+                copy(resolver, Uri.parse(uri), file, PROM_BYTES, error, cancelled)
+                if (!validProm(file)) throw IOException(error)
+            }
+        }
+
+        if (!device.zaurusHasInternalCf) return
         val cf = File(dir, CF)
         if (picks.create) {
-            // The CS0 dump only fills the LC Fonts here; the machine keeps no boot PROM.
-            val font = picks.prom?.let { uri ->
-                File(dir, ".font-rom").also { file ->
-                    copy(resolver, Uri.parse(uri), file, PROM_BYTES, FONT_ERROR, cancelled)
-                    if (!validProm(file)) throw IOException(FONT_ERROR)
-                }
-            }
             try {
-                ZaurusCf.create(resolver, Uri.parse(requireNotNull(picks.hdd1)), font, picks.sizeGb, cf, cancelled, progress)
+                ZaurusCf.create(resolver, Uri.parse(requireNotNull(picks.hdd1)), prom.takeIf { fontOnly },
+                    picks.sizeGb, cf, cancelled, progress, device.id)
             } catch (e: Throwable) {
                 cf.delete()
                 throw e
             } finally {
-                font?.delete()
+                if (fontOnly) prom?.delete()
             }
-            return
+        } else {
+            copy(resolver, Uri.parse(requireNotNull(picks.cf)), cf, MAX_CF_BYTES, CF_ERROR, cancelled, sparse = true,
+                progress = progress)
+            if (cf.length() == 0L || cf.length() % 512 != 0L) throw IOException(CF_ERROR)
         }
-        picks.prom?.let { uri ->
-            val prom = File(dir, PROM)
-            copy(resolver, Uri.parse(uri), prom, PROM_BYTES, PROM_ERROR, cancelled)
-            if (!validProm(prom)) throw IOException(PROM_ERROR)
-        }
-        copy(resolver, Uri.parse(requireNotNull(picks.cf)), cf, MAX_CF_BYTES, CF_ERROR, cancelled, sparse = true, progress = progress)
-        if (cf.length() == 0L || cf.length() % 512 != 0L) throw IOException(CF_ERROR)
     }
 
-    private fun validNand(file: File): Boolean {
-        if (file.length() == RAW_NAND_BYTES) return true
-        if (file.length() != DBK_BYTES) return false
+    private fun nandError(device: Device): String =
+        if (device.id == Device.ZAURUS_ID) C3000_NAND_ERROR
+        else "Choose a NAND backup or a raw NAND image with spare bytes for the ${device.label.removePrefix("Sharp Zaurus ")}."
+
+    @JvmStatic private external fun nativeNandModel(path: String): String?
+
+    private fun validNand(file: File, device: Device): Boolean {
+        if (!file.isFile) return false
+        val c3000 = device.id == Device.ZAURUS_ID
+        val physicalBytes = if (c3000) RAW_NAND_BYTES else LARGE_RAW_NAND_BYTES
+        val backupBytes = if (c3000) DBK_BYTES else LARGE_DBK_BYTES
+        val dataBlockBytes = if (c3000) 32 * 512 else 64 * 2048
+        val logicalTop = if (c3000) 0x6a0000 else 0x680000
+        when (file.length()) {
+            physicalBytes -> Unit
+            backupBytes -> if (!validDbkRecords(file, dataBlockBytes, logicalTop)) return false
+            else -> return false
+        }
+        if (c3000) return true
+        System.loadLibrary("frondcard")
+        return nativeNandModel(file.path) == device.id
+    }
+
+    private fun validDbkRecords(file: File, blockDataBytes: Int, logicalTop: Int): Boolean {
         val record = ByteArray(16)
+        val blockBytes = blockDataBytes + blockDataBytes / 32
         return RandomAccessFile(file, "r").use { nand ->
             fun read32() = Integer.reverseBytes(nand.readInt())
             nand.readFully(record, 0, 12)
             if (!record.copyOf(12).contentEquals("[I]JFFS2TOP:".toByteArray(Charsets.US_ASCII)) ||
-                read32() != 0x6a0000) return@use false
-            val blockBytes = 32 * 528
+                read32() != logicalTop) return@use false
             for (block in 0 until 1024) {
                 nand.seek(16L + block * (16L + blockBytes))
-                if (read32() != block * 32 * 512) return@use false
+                if (read32() != block * blockDataBytes) return@use false
                 nand.readFully(record, 0, 4)
-                if (String(record, 0, 4, Charsets.US_ASCII) !in listOf("[GL]", "[GP]", "[E] ")) return@use false
+                when (String(record, 0, 4, Charsets.US_ASCII)) {
+                    "[GL]", "[GP]", "[E] " -> Unit
+                    else -> return@use false
+                }
             }
             true
         }
