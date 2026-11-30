@@ -237,7 +237,7 @@ Machine makeMachine(bool fast) {
     m.timer = new TestTimer;
     m.timer->cpu = m.cpu;
     if (!memRegionAdd(mem, kTimer, 0x1000, timerAccess, m.timer)) abort();
-    cpuSetDelayTimer(m.cpu, kTimer + 0x10, timerPeek, m.timer);
+    cpuSetDelayTimer(m.cpu, kTimer + 0x10, timerPeek, m.timer, true);
     m.levels = new TestLevels;
     if (!memRegionAdd(mem, kLevels, 0x1000, levelsAccess, m.levels)) abort();
     cpuSetPollPeek(m.cpu, levelsPeek, m.levels);
@@ -2865,7 +2865,13 @@ struct DelaySetup {
 };
 
 const char* delayName(DelayLoopKind kind) {
-    return kind == DelayLoopKind::e2 ? "e2" : kind == DelayLoopKind::tg50 ? "tg50" : "zire 72";
+    switch (kind) {
+        case DelayLoopKind::e2: return "e2";
+        case DelayLoopKind::tg50: return "tg50";
+        case DelayLoopKind::zire72: return "zire 72";
+        case DelayLoopKind::zire31: return "zire 31";
+    }
+    return "";
 }
 
 DelaySetup delaySetup(const char* name, DelayLoopKind kind, uint32_t target, uint32_t low) {

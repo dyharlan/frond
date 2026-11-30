@@ -92,6 +92,7 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
     struct GetEmuTime getEmuTime = {.getTimeF = GetTimeCB, .userdata = this};
 
     const bool spitz = deviceType == deviceTypeSpitz;
+    const bool zire31 = deviceType == deviceTypeZire31;
     if (spitz) socRev = 2;
     this->socRev = socRev;
 
@@ -132,8 +133,8 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
     // TX boots through IPL/NAND. E2 ROM patches are not validated for this layout.
     // Retail E2 keeps SysSleep and auto-off. Firmware with Power disabled uses
     // the inherited no-sleep patch, as does the patched FrankenE2 ROM.
-    // The Zire 72's 5.2.8 ROM runs unpatched, like the TX.
-    if (!spitz && deviceType != deviceTypeTG50 && deviceType != deviceTypeTX && deviceType != deviceTypeZire72)
+    // Both Zire ROMs boot directly from NOR.
+    if (!spitz && !zire31 && deviceType != deviceTypeTG50 && deviceType != deviceTypeTX && deviceType != deviceTypeZire72)
         patchContext = registerPatches(patchDispatch, syscallDispatch, cpu, systemState,
             deviceType == DeviceType5::deviceTypeE2 && !disableSleep ? PATCH_FEATURE_ALL & ~PATCH_FEATURE_NO_SLEEP
                                                      : PATCH_FEATURE_ALL);
@@ -164,18 +165,35 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
                 }, mem)) {
             ERR("cannot map the Spitz CS0 alias");
         }
+    } else if (zire31) {
+        // The 4 MiB flash repeats in the 32 MiB NOR window. Sleep checks its contents at 6 MiB.
+        constexpr uint32_t chipSize = 4u << 20;
+        constexpr uint32_t norWindow = 32u << 20;
+        if (!memRegionAdd(mem, romSize, norWindow - romSize,
+                [](void* context, uint32_t address, uint_fast8_t size, bool write, void* data) {
+                    auto* flash = static_cast<ArmRom*>(context);
+                    const auto offset = address & (chipSize - 1);
+                    const auto sizeInDump = romGetSize(flash);
+                    if (offset < sizeInDump)
+                        return size <= sizeInDump - offset && romAccessF(flash, offset, size, write, data);
+                    if (write) return false;
+                    // The dump ends at the last Palm card. The rest of the chip reads erased.
+                    std::memset(data, 0xff, size);
+                    return true;
+                }, rom)) {
+            ERR("cannot map the Zire 31 CS0 alias");
+        }
     }
 
 
     void *peepholeBuffer = romGetPeepholeBuffer(rom);
 
-    if (!spitz && deviceType != deviceTypeTG50 && deviceType != deviceTypeTX && deviceType != deviceTypeZire72) {
+    if (!spitz && !zire31 && deviceType != deviceTypeTG50 && deviceType != deviceTypeTX && deviceType != deviceTypeZire72) {
         pacePatchInit(pacePatch, ROM_BASE, peepholeBuffer, romSize);
         peepholeOptimize((uint32_t *)peepholeBuffer, romSize);
     }
-    // The Zire's 5.2.8 PACE has the E2's layout. Patched from boot, 68k code runs natively and
-    // host tools (install, launch, export) can call into Palm OS from the first app event.
-    if (deviceType == DeviceType5::deviceTypeZire72) pacePatchInit(pacePatch, ROM_BASE, peepholeBuffer, romSize);
+    // The Zires' 5.2.8 PACE uses the standard entry. The NOR mirror carries the native bridge.
+    if (zire31 || deviceType == deviceTypeZire72) pacePatchInit(pacePatch, ROM_BASE, peepholeBuffer, romSize);
     if (deviceType == deviceTypeTG50)
         pacePatchInitTg50(pacePatch, ROM_BASE, romGetData(rom), peepholeBuffer, romSize);
     patch68kInit(!spitz && deviceType != deviceTypeTG50 && deviceType != DeviceType5::deviceTypeTX && romInfo.NeedsNandPatch()
@@ -222,7 +240,7 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
     // The OS timer runs in batches up to its next match, synchronised on register access,
     // so the CPU runs longer stretches between scheduler updates. Every PXA device does this.
     pxaTimrEnableBatching(tmr, TimerElapsedCB, TimerRescheduleCB, this);
-    cpuSetDelayTimer(cpu, kPxaTimrOscrPa, OscrPeekCB, this);
+    cpuSetDelayTimer(cpu, kPxaTimrOscrPa, OscrPeekCB, this, zire31);
     // GPIO levels change only at scheduler events, for the Fast poll skip.
     cpuSetPollPeek(cpu, GpioPeekCB, this);
     rtc = pxaRtcInit(mem, ic, spitz);
@@ -691,7 +709,7 @@ int SocPXA::HeadphoneDetectPin() const {
     // The T|X DAL at 0x200960c8 and the E2 DAL at 0x200a3df6 read these pins.
     if (type == deviceTypeSpitz) return 116;
     if (type == deviceTypeTX) return 107;
-    if (deviceProfileIsE2Board5(type)) return 12;
+    if (type == deviceTypeZire31 || deviceProfileIsE2Board5(type)) return 12;
     return -1;
 }
 
@@ -749,13 +767,21 @@ uint32_t SocPXA::DispatchTicks(uint32_t clientType, uint32_t batchedTicks) {
             if (pxaPwrClkWakePending(pwrClk)) ResumePowerSleep();
             return 1;
 
-        case SCHEDULER_TASK_LCD:
-            if (GetDeviceType() == deviceTypeSpitz)
+        case SCHEDULER_TASK_LCD: {
+            const auto type = GetDeviceType();
+            if (type == deviceTypeSpitz)
                 pxaLcdTickSpitz(lcd, GetTime(), pxaPwrClkLcdHz(pwrClk),
                                 deviceSpitzPanelBrightness(dev), deviceSpitzPanelQvga(dev));
-            else
+            else {
+                if (type == deviceTypeZire31) {
+                    // The display control sets PWM0 duty to 15 for dim or 44 for bright.
+                    const auto duty = pxaPwmRegisters(pwm[0]).duty;
+                    pxaLcdSetBrightness(lcd, duty == 15 ? 255 * 15 / 44 : 255);
+                }
                 pxaLcdTick(lcd);
+            }
             return 1;
+        }
 
         case SCHEDULER_TASK_I2S:
             if (pxaI2sHasCodec(i2s)) {
@@ -908,10 +934,12 @@ void SocPXA::ResumePowerSleep() {
             cpuSetReg(cpu, 15, resumeAddress);
         }
     }
-    // The TX's PACE patch is in RAM and found again later; the Zire's is in NOR and stays.
+    // The Zires keep their NOR PACE patch. The TX finds it again in RAM.
     if (GetDeviceType() == deviceTypeTG50) {
         pacePatchInitTg50(pacePatch, ROM_BASE, romGetData(rom), romGetPeepholeBuffer(rom), romGetSize(rom));
-    } else if (GetDeviceType() != DeviceType5::deviceTypeZire72) *pacePatch = {};
+    } else if (GetDeviceType() != deviceTypeZire31 && GetDeviceType() != deviceTypeZire72) {
+        *pacePatch = {};
+    }
     if (audioQueue) audioQueueClear(audioQueue);
     if (fastAudio) { fastAudio->Wake(GetTime()); RestoreFastAudioRoute(); }
     pxaLcdResetPaletteBuffer(lcd);
@@ -1066,9 +1094,10 @@ bool SocPXA::LoadPalmWifi(SavestateLoader<ChunkType>& loader) {
 
 void SocPXA::ApplySdWriteProtect(bool inserted) {
     const auto type = GetDeviceType();
-    if (type != deviceTypeSpitz && !deviceProfileHasPalmBoardInputs5(type)) return;
+    if (!deviceProfileSdWriteProtection5(type)) return;
     const bool locked = inserted && sdProtected;
     vsdSetWriteProtect(vSD, locked);
+    if (type == deviceTypeZire31) return;
     // Sharp's stock pxa_sd_write_protected reads an active-high switch on GPIO81.
     const unsigned pin = type == deviceTypeSpitz ? 81 : (deviceProfileIsE2Board5(type) ? 51 : 115);
     pxaGpioSetState(gpio, pin, locked);
@@ -1172,6 +1201,10 @@ bool SocPXA::SetUsbTestCable(bool connected) {
         deviceTg50SetUsbCable(dev, connected);
         return true;
     }
+    if (GetDeviceType() == deviceTypeZire31) {
+        deviceSetZire31UsbCable(dev, connected);
+        return true;
+    }
     const int pin=UsbDetectPin(GetDeviceType());
     if(pin<0)return false;
     pxaGpioSetState(gpio, pin, UsbDetectActiveHigh(GetDeviceType()) ? connected : !connected);
@@ -1181,6 +1214,7 @@ bool SocPXA::SetUsbTestCable(bool connected) {
 bool SocPXA::UsbTestCableAttached() {
     if (GetDeviceType() == deviceTypeSpitz) return spitzUsbCableAttached;
     if (GetDeviceType() == deviceTypeTG50) return deviceTg50UsbCableAttached(dev);
+    if (GetDeviceType() == deviceTypeZire31) return deviceZire31UsbCableAttached(dev);
     const int pin=UsbDetectPin(GetDeviceType());
     return pin>=0 && pxaGpioInputLevel(gpio,pin)==UsbDetectActiveHigh(GetDeviceType());
 }
@@ -1207,8 +1241,9 @@ bool SocPXA::SpitzSwivelled() const {
 }
 
 bool SocPXA::HoldKeyEvent(const KeyEvent& event) {
-    const bool zire = GetDeviceType() == DeviceType5::deviceTypeZire72;
-    if ((!zire && GetDeviceType() != DeviceType5::deviceTypeTX) || event.key != keyIdPower) return false;
+    const auto type = GetDeviceType();
+    const bool zire = type == deviceTypeZire31 || type == deviceTypeZire72;
+    if ((!zire && type != deviceTypeTX) || event.key != keyIdPower) return false;
     const uint64_t now = GetTime();
     // The Zire's and TX's DAL stay awake only if power is still held after the wake (about
     // 130 ms on the Zire, 80 ms isn't enough on the TX), so a short press is held for 250 ms.
@@ -1270,8 +1305,8 @@ void SocPXA::OnReset() {
     if (nand) nandResetPageBuffer(nand);
     // RAM-backed stores retain their reset-pin cause and running RTC. A power-on
     // cause lets the small ROM invalidate the store on boards that request it.
-    if (GetDeviceType() == deviceTypeZire72 || GetDeviceType() == deviceTypeTG50 ||
-        GetDeviceType() == deviceTypeSpitz) {
+    if (GetDeviceType() == deviceTypeZire31 || GetDeviceType() == deviceTypeZire72 ||
+        GetDeviceType() == deviceTypeTG50 || GetDeviceType() == deviceTypeSpitz) {
         pxaPwrClkSetResetCause(pwrClk, powerOnReset ? 1 : 8);
         pxaRtcRestoreRetained(rtc, resetRtc);
     }
@@ -1995,7 +2030,9 @@ bool SocPXA::IrPowerEnabled() {
         constexpr uint32_t stUartClock = 1u << 5;
         return !PowerSleeping() && (pxaPwrClkClockMask(pwrClk) & stUartClock) && deviceSpitzIrPowerEnabled(dev);
     }
-    return pxaGpioGetState(gpio,type==deviceTypeTX?40:type==deviceTypeZire72?49:48)==PxaGpioStateLow;
+    // The Zire 31 Serial driver enables sir0 by clearing GPIO57.
+    const unsigned shutdown = type == deviceTypeZire31 ? 57 : type == deviceTypeZire72 ? 49 : type == deviceTypeTX ? 40 : 48;
+    return pxaGpioGetState(gpio, shutdown) == PxaGpioStateLow;
 }
 
 bool SocPXA::SerialEnabled() {

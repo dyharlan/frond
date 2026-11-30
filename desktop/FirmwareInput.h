@@ -15,7 +15,7 @@
 namespace frondFirmware {
 // The devices the desktop starts. Settings and the core get the device's fixed name from
 // device_profile5.h, never this enum.
-enum class Device { automatic = -1, tx = deviceTypeTX, e2 = deviceTypeE2, zire72 = deviceTypeZire72, zaurus = deviceTypeSpitz };
+enum class Device { automatic = -1, tx = deviceTypeTX, e2 = deviceTypeE2, zire31 = deviceTypeZire31, zire72 = deviceTypeZire72, zaurus = deviceTypeSpitz };
 // The Dana and the Dana Wireless share one board, ROM, art and keyboard.
 inline bool isZaurus(Device device) { return device == Device::zaurus; }
 inline bool isDana(Device device) { return device != Device::automatic && deviceTypeIsDana5(int(device)); }
@@ -111,9 +111,12 @@ inline bool isPsion(Device device) {
 inline bool ceHardReset(Device device) { return installsToCard(device); }
 // The device's USB is a network link (RNDIS) with no host endpoint: on or off.
 inline bool usbNetwork(Device device) { return device != Device::automatic && !palmOs(device); }
+// These cores start on Fast and need an explicit Exact override.
+inline bool coreDefaultsFast(Device device) { return isZaurus(device) || device == Device::zire31; }
+
 // These devices start on the Fast engine, as they can fall behind Original speed on Exact.
 inline bool fastByDefault(Device device) {
-    return isZaurus(device) || device == Device::tx || device == Device::zire72 ||
+    return coreDefaultsFast(device) || device == Device::tx || device == Device::zire72 ||
            (device != Device::automatic && (profile(device).board == DeviceBoard5::imx1Zodiac ||
                                             profile(device).board == DeviceBoard5::s3c2442Rx1950 ||
                                             profile(device).board == DeviceBoard5::windermereRevo));

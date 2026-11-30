@@ -354,6 +354,7 @@ struct ArmCpu {
     // would give with that many cycles in progress, without changing anything. False when such a load
     // would reach a match. Host binding, never saved.
     uint32_t delayOscrPa;
+    bool delayZire31;
     bool (*delayPeek)(void *, uint32_t, uint32_t *);
     void *delayPeekContext;
     // The same for the GPIO level polls (poll_loops.h, cpuPrvPollSkip), and the level peek (cpuSetPollPeek).
@@ -6967,8 +6968,10 @@ void cpuJitDelaySkips(uint64_t *skips, uint64_t *cycles) {
     *cycles = cpuPrvDelaySkipCycles;
 }
 
-void cpuSetDelayTimer(ArmCpu *cpu, uint32_t oscrPa, bool (*peek)(void *, uint32_t, uint32_t *), void *context) {
+void cpuSetDelayTimer(ArmCpu *cpu, uint32_t oscrPa, bool (*peek)(void *, uint32_t, uint32_t *),
+                      void *context, bool zire31) {
     cpu->delayOscrPa = oscrPa;
+    cpu->delayZire31 = zire31;
     cpu->delayPeek = peek;
     cpu->delayPeekContext = context;
     cpuPrvIdleForget(cpu);
@@ -6986,9 +6989,10 @@ static bool cpuPrvDelayCodeAt(ArmCpu *cpu, uint32_t va, const DelayLoop &l) {
 }
 
 // Whether the instruction at pc (in word, as cpuJitPlain has it) is a delay loop's first.
-static FORCE_INLINE bool cpuPrvDelayFirst(uint32_t pc, uint32_t word, bool thumb) {
+static FORCE_INLINE bool cpuPrvDelayFirst(const ArmCpu *cpu, uint32_t pc, uint32_t word, bool thumb) {
     if (thumb) return ((pc & 2) ? word >> 16 : word & 0xffff) == kDelayLoopE2[0];
-    return word == kDelayLoopTg50[0] || word == kDelayLoopZire72[0];
+    return word == kDelayLoopTg50[0] || word == kDelayLoopZire72[0] ||
+           (word == kDelayLoopZire31[0] && cpu->delayZire31);
 }
 
 // The delay loop whose head is at pc, or null. PXA Fast with a timer hooked (cpuSetDelayTimer) only. Kept
@@ -7008,7 +7012,8 @@ static const DelayLoop *cpuPrvDelayLoopAt(ArmCpu *cpu, uint32_t pc, bool thumb, 
             return m.delay;
         }
     for (const DelayLoop &l : kDelayLoops) {
-        if (l.thumb != thumb || !cpuPrvDelayCodeAt(cpu, pc, l)) continue;
+        if (l.thumb != thumb || (l.kind == DelayLoopKind::zire31 && !cpu->delayZire31) ||
+            !cpuPrvDelayCodeAt(cpu, pc, l)) continue;
         // Kept in the slot already at pc, else an empty one, else one not at a current head.
         ArmCpu::IdleMatch *slot = &cpu->delayMatch[0];
         for (auto &m : cpu->delayMatch)
@@ -7221,7 +7226,7 @@ bool cpuJitPlain(ArmCpu *cpu, uint32_t pc, uint32_t word, bool thumb) {
     // A code hook's pc goes to the step.
     if (unlikely(cpu->codeHookCount) && cpuPrvCodeHookAt(cpu, pc)) return false;
     // A delay loop's head ends a run, for cpuPrvDelaySkip.
-    if (cpuPrvDelayFirst(pc, word, thumb) && cpuPrvDelayLoopAt(cpu, pc, thumb)) {
+    if (cpuPrvDelayFirst(cpu, pc, word, thumb) && cpuPrvDelayLoopAt(cpu, pc, thumb)) {
         if (pc != cpu->delayHeads[0] && pc != cpu->delayHeads[1]) {
             cpu->delayHeads[1] = cpu->delayHeads[0];
             cpu->delayHeads[0] = pc;
@@ -7627,7 +7632,7 @@ void cpuSetIdleSkip(bool) {}
 void cpuJitIdleSkips(uint64_t *skips, uint64_t *cycles) { *skips = *cycles = 0; }
 void cpuSetDelaySkip(bool) {}
 void cpuJitDelaySkips(uint64_t *skips, uint64_t *cycles) { *skips = *cycles = 0; }
-void cpuSetDelayTimer(ArmCpu *, uint32_t, bool (*)(void *, uint32_t, uint32_t *), void *) {}
+void cpuSetDelayTimer(ArmCpu *, uint32_t, bool (*)(void *, uint32_t, uint32_t *), void *, bool) {}
 void cpuSetPollSkip(bool) {}
 void cpuJitPollSkips(uint64_t *skips, uint64_t *cycles) { *skips = *cycles = 0; }
 void cpuSetPollPeek(ArmCpu *, bool (*)(void *, uint32_t, uint32_t *), void *) {}

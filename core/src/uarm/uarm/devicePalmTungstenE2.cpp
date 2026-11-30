@@ -5,6 +5,7 @@
 #include <cstring>
 #include <array>
 #include <random>
+#include <utility>
 
 #include "ac97dev_WM9712L.h"
 #include "cputil.h"
@@ -156,6 +157,7 @@ struct Device {
     // replace it.
     std::array<uint8_t, 6> bluetoothAddress;
     bool resetting;
+    bool zire31UsbAttached;
     BatteryPower battery;
 };
 
@@ -207,14 +209,23 @@ static void deviceApplyBattery(Device *dev) {
         return;
     }
     if (!dev->wm9712L) return;
-    const PxaBatteryBoard board = dev->type == DeviceType5::deviceTypeZire72 ? PxaBatteryBoard::zire72
+    const PxaBatteryBoard board = dev->type == deviceTypeZire31 ? PxaBatteryBoard::zire31
+                                  : dev->type == DeviceType5::deviceTypeZire72 ? PxaBatteryBoard::zire72
                                   : dev->type == DeviceType5::deviceTypeTX   ? PxaBatteryBoard::tx
                                                                               : PxaBatteryBoard::e2;
     wm9712LsetAuxCount(dev->wm9712L, WM9712LauxPinBmon, pxaBatteryCount(board, percent, charging));
     if (dev->type == DeviceType5::deviceTypeZire72) pxaGpioSetState(dev->gpio, 99, !charging);
     else if (dev->type == DeviceType5::deviceTypeTX) pxaGpioSetState(dev->gpio, 90, charging);
+    else if (dev->type == deviceTypeZire31) pxaGpioSetState(dev->gpio, 7, charging || dev->zire31UsbAttached);
     else if (deviceProfileIsE2Board5(dev->type)) pxaGpioSetState(dev->gpio, 9, charging);
 }
+
+void deviceSetZire31UsbCable(Device* dev, bool attached) {
+    dev->zire31UsbAttached = attached;
+    deviceApplyBattery(dev);
+}
+
+bool deviceZire31UsbCableAttached(const Device* dev) { return dev->zire31UsbAttached; }
 
 bool deviceBatterySupported(Device *dev) { return dev->spitzPcmcia || dev->tg50 || dev->wm9712L; }
 
@@ -572,6 +583,21 @@ struct Device *deviceSetup(enum DeviceType5 type, struct SocPeriphs *sp,
     dev->wm9712L = wm9712LInit(sp->ac97, sp->gpio, 50);
     if (!dev->wm9712L) ERR("Cannot init WM9712L");
 
+    if (type == deviceTypeZire31) {
+        constexpr std::pair<KeyId, unsigned> keys[] = {
+            {keyIdPower, 2}, {keyIdHard1, 13}, {keyIdHard2, 11}, {keyIdSelect, 14},
+            {keyIdLeft, 19}, {keyIdRight, 20}, {keyIdDown, 21}, {keyIdUp, 22},
+        };
+        for (const auto& [key, pin] : keys)
+            if (!keypadAddGpioKey(kp, key, pin, false)) ERR("cannot initialise Zire 31 key");
+        pxaGpioSetState(sp->gpio, 1, true);
+        pxaGpioSetNotif(sp->gpio, 55, [](void* context, uint32_t, bool oldState, bool newState) {
+            if (oldState && !newState) vsdPowerOff(static_cast<VSD*>(context));
+        }, vsd);
+        deviceSetSdCardInserted(dev, false);
+        return dev;
+    }
+
     dev->bcm2035 = bcm2035Init(getTime,sp->gpio);
 
     dev->nand =
@@ -683,6 +709,13 @@ void deviceTouch(struct Device *dev, int x, int y) {
         if (x < 0 || y < 0) wm9712LsetPen(dev->wm9712L, -1, -1, 0);
         else wm9712LsetPen(dev->wm9712L, 3837 - (3440 * x + 159) / 319,
                            3676 - (3256 * y + 219) / 439, 100);
+        return;
+    }
+    if (dev->type == deviceTypeZire31) {
+        // Palm OS halves the projected coordinates and adds 23 pixels during calibration.
+        // The ADC offsets account for both across the LCD and silkscreen.
+        if (x < 0 || y < 0) wm9712LsetPen(dev->wm9712L, -1, -1, 0);
+        else wm9712LsetPen(dev->wm9712L, 376 + 20 * x, 4095 - (347 + 16 * y), 100);
         return;
     }
     wm9712LsetPen(dev->wm9712L, (x >= 0 && y >= 0) ? 280 + 10 * x : -1,
@@ -981,8 +1014,8 @@ void deviceLoad(struct Device *dev, T &loader, bool preserveInput) {
         LoadChunkHelper helper(*chunk);
         helper.Do32(dev->noRamMarker);
     }
-    // The Zire has the TX's PXA270 chunks but no board chunk or NAND; refuse TX and E2 state.
-    if (dev->type == DeviceType5::deviceTypeZire72 &&
+    // The Zires share PXA chunks with the TX and E2, which also save their NAND board state.
+    if ((dev->type == deviceTypeZire31 || dev->type == deviceTypeZire72) &&
         (loader.HasChunk(ChunkType::palmTx) || loader.HasChunk(ChunkType::nand))) {
         loader.NotifyError();
         return;

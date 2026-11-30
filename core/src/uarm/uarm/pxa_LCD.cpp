@@ -793,7 +793,7 @@ static void pxaLcdPrvScreenDataDma(struct PxaLcd *lcd, uint32_t addr /*PA*/, uin
     // The base plane finished a frame: the overlays go on top of it.
     if (overlays && lcd->front_buffer != frameBefore) pxaLcdPrvDrawOverlays(lcd, lcd->front_buffer);
 
-    if (lcd->spitz && lcd->brightness != 255 && lcd->front_buffer != frameBefore) {
+    if (lcd->brightness != 255 && lcd->front_buffer != frameBefore) {
         const unsigned brightness = lcd->brightness;
         for (uint32_t i = 0; i < uint32_t(lcd->width) * lcd->height; ++i) {
             const uint32_t colour = lcd->front_buffer[i];
@@ -919,6 +919,12 @@ bool pxaLcdSpitzHsync(const PxaLcd* lcd, uint64_t now, uint32_t clockHz) {
     return pulse != ((lcd->lccr3 & (1u << 21)) != 0);
 }
 
+void pxaLcdSetBrightness(PxaLcd* lcd, uint8_t brightness) {
+    if (lcd->brightness == brightness) return;
+    lcd->brightness = brightness;
+    lcd->framebufferDirty = true;
+}
+
 void pxaLcdTickSpitz(PxaLcd* lcd, uint64_t now, uint32_t clockHz, uint8_t brightness, bool qvga) {
     const bool disable = lcd->lccr0 & 0x400;
     if (!clockHz) {
@@ -926,14 +932,12 @@ void pxaLcdTickSpitz(PxaLcd* lcd, uint64_t now, uint32_t clockHz, uint8_t bright
         if (disable && (lcd->lccr0 & 1)) pxaLcdPrvTick(lcd);
         return;
     }
-    if (lcd->brightness != brightness || lcd->qvga != qvga) {
-        lcd->brightness = brightness;
+    pxaLcdSetBrightness(lcd, brightness);
+    if (lcd->qvga != qvga) {
+        lcd->qvga = qvga;
         lcd->framebufferDirty = true;
-        if (lcd->qvga != qvga) {
-            lcd->qvga = qvga;
-            // Find the framebuffer again if the timing generator changed its scaling.
-            lcd->framebufferSize = 0;
-        }
+        // Find the framebuffer again if the timing generator changed its scaling.
+        lcd->framebufferSize = 0;
     }
 
     // The active scan and blanking interval determine the EOF and next frame.

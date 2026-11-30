@@ -136,7 +136,8 @@ struct Machine {
 
 bool pxaBoard(DeviceBoard5 board) {
     return board==DeviceBoard5::pxa255E2 || board==DeviceBoard5::pxa270Tx ||
-           board==DeviceBoard5::pxa270Zire72 || board==DeviceBoard5::pxa250SonyTG50;
+           board==DeviceBoard5::pxa270Zire72 || board==DeviceBoard5::pxa250SonyTG50 ||
+           board==DeviceBoard5::pxa255Zire31;
 }
 
 uint32_t ramSizeFromMemorySize(uint32_t memorySize) {

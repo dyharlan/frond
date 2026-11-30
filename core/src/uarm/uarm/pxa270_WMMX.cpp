@@ -279,8 +279,9 @@ bool cdp0(Pxa270wmmx *w, unsigned op1, unsigned op2, unsigned d, unsigned n, uns
         case 7: {
             // op2 6 takes the high half, 7 the low half. op1 bit 0 clear: WUNPCKE{H,L}{U,S}
             // extends wRn (bit 1 signed). Set: WUNPCKI{H,L} interleaves wRn and wRm.
-            const unsigned bits = sizeBits(op1 >> 2), half = op2 == 6 ? 64 / bits / 2 : 0;
+            const unsigned bits = sizeBits(op1 >> 2);
             if (!bits) return false;
+            const unsigned half = op2 == 6 ? 64 / bits / 2 : 0;
             uint64_t r = 0;
             if (op1 & 1) {
                 if (op1 & 2) return false;

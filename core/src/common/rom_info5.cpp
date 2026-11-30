@@ -15,7 +15,7 @@ namespace {
     constexpr uint32_t HAL_ID_TUNGSTEN_E2 = 'hspr';
     constexpr uint32_t HAL_ID_PV = 'PvPv';
     constexpr uint32_t HAL_ID_ZIRE_72 = 'aZ72';
-    constexpr size_t ZIRE_72_BIG_CARD = 0x20000;
+    constexpr size_t BIG_CARD_OFFSET = 0x20000;
 
     constexpr uint32_t SIGNATURE = 0xfeedbeef;
 
@@ -54,11 +54,15 @@ const char* RomInfo5::GetRomName() const { return romName.c_str(); }
 bool RomInfo5::IsZire72() const { return GetHalId() == HAL_ID_ZIRE_72; }
 
 bool RomInfo5::IsDmitryPatched() const {
-    return GetDeviceType() != deviceTypeTG50 && !IsZire72() && (GetCardName() != string("PalmCard") || GetHalId() != HAL_ID_TUNGSTEN_E2 ||
+    const auto device = GetDeviceType();
+    return device != deviceTypeTG50 && device != deviceTypeZire31 && !IsZire72() && (GetCardName() != string("PalmCard") || GetHalId() != HAL_ID_TUNGSTEN_E2 ||
             GetHalId() == HAL_ID_PV);
 }
 
-bool RomInfo5::NeedsNand() const { return GetDeviceType() != deviceTypeTG50 && !IsZire72() && !IsDmitryPatched(); }
+bool RomInfo5::NeedsNand() const {
+    const auto device = GetDeviceType();
+    return device != deviceTypeTG50 && device != deviceTypeZire31 && !IsZire72() && !IsDmitryPatched();
+}
 
 bool RomInfo5::NeedsNandPatch() const { return IsDmitryPatched(); }
 
@@ -100,7 +104,7 @@ bool RomInfo5::HasSmallAndBigCards() const {
     if (!isValid || headerOffset != 0) return false;
 
     bool error = false;
-    const size_t big = ZIRE_72_BIG_CARD;
+    const size_t big = BIG_CARD_OFFSET;
     if (Read32(big + 8, error) != SIGNATURE) return false;
 
     const std::string bigName = ReadString(big + 0x10, 32, error);

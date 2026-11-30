@@ -246,6 +246,20 @@ def suite(args):
                     errors.append(str(error))
             self.assertFalse(errors, '\n'.join(errors))
 
+        @unittest.skipUnless(args.launcher and args.device == 'palm-zire-31', 'Zire 31 stock ROM sleep check')
+        def test_zire31_sleep_and_wake(self):
+            core = Core(session_args(self.launcher_session()), self.root / 'sleep.log')
+            launcher = launcher_check(args.device, variant)
+            try:
+                core.wait_frame(self.root / 'before-sleep.png', launcher, 30)
+                core.key(self.root, 'power')
+                core.wait_frame(self.root / 'sleep.png', lambda rows: rows is None, 20)
+                core.key(self.root, 'power', hold_ms=25)
+                core.wait_frame(self.root / 'after-wake.png', launcher, 20)
+            finally:
+                self.assertEqual(core.close(), 0)
+            self.check_phase('sleep', self.root / 'sleep.log')
+
         @unittest.skipUnless(getattr(args, 'resets', False), 'pass --resets for measured functional reset flows')
         def test_reset_hard(self):
             self.run_reset(True)

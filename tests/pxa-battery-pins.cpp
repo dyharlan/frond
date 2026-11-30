@@ -5,6 +5,7 @@
 
 #include "CPU.h"
 #include "mem.h"
+#include "pxa_battery.h"
 #include "sdcard.h"
 #include "soc_PXA.h"
 
@@ -137,6 +138,34 @@ void zire72() {
     assert(gpio(soc, 27));
 }
 
+void zire31() {
+    std::vector<uint8_t> rom(4096);
+    SocPXA soc(deviceTypeZire31, 16u << 20, rom.data(), rom.size(), nullptr, 0, -1, 0);
+    assert(gpio(soc, 7));
+    assert(!soc.UsbTestCableAttached());
+    assert(soc.SetBattery(battery("level 50 battery")) && !gpio(soc, 7));
+    assert(soc.SetUsbTestCable(true) && soc.UsbTestCableAttached() && gpio(soc, 7));
+    assert(soc.SetBattery(battery("level 50 charging")) && gpio(soc, 7));
+    assert(soc.SetUsbTestCable(false) && !soc.UsbTestCableAttached() && gpio(soc, 7));
+    soc.Reset();
+    assert(gpio(soc, 7));
+    headphones(soc, 12);
+
+    const auto board = PxaBatteryBoard::zire31;
+    for (unsigned level = 0; level <= 100; level += 10) {
+        const auto count = pxaBatteryCount(board, level, false);
+        assert(pxaBatteryGuestPercent(board, count, false) == level);
+        assert(pxaBatteryGuestPercent(board, count, true) == level);
+    }
+    assert(gpio(soc, 10));
+    sdCardInitialize(65536, "zire31-card-detect");
+    soc.SdInsert();
+    assert(soc.SdInserted() && !gpio(soc, 10));
+    soc.SdEject();
+    assert(!soc.SdInserted() && gpio(soc, 10));
+    sdCardReset();
+}
+
 void tg50() {
     std::vector<uint8_t> rom(4096);
     SocPXA soc(deviceTypeTG50, 16u << 20, rom.data(), rom.size(), nullptr, 0, -1, 0);
@@ -158,6 +187,7 @@ int main() {
     e2(deviceTypeE2);
     e2(deviceTypeFrankenE2);
     zire72();
+    zire31();
     tg50();
     std::puts("pxa battery pins: ok");
     return 0;

@@ -147,8 +147,9 @@ data class Device internal constructor(
     val palmWifiCard: Boolean get() = pxaPalm && id != "palm-tx"
     val networkSupported: Boolean get() = network || palmWifiCard
     val networkWifiOnly: Boolean get() = wifiOnlyNetwork || (palmWifiCard && !network)
-    val headphonesSupported: Boolean get() = pxaPalm || zaurus
-    val sdWriteProtection: Boolean get() = pxaPalm || zaurus || zodiac
+    private val zire31: Boolean get() = id == "palm-zire-31"
+    val headphonesSupported: Boolean get() = pxaPalm || zaurus || zire31
+    val sdWriteProtection: Boolean get() = pxaPalm || zaurus || zodiac || zire31
     // A 68k device's slots take linked card files through frond-68k's sd-, sd2- and ms- commands (SdCard, Cards).
     val linkedCards: Boolean get() = runs68k && storageSlots.isNotEmpty()
     // A 68k grey LCD has a contrast setting; a colour one is shown as the guest draws it.
@@ -178,11 +179,10 @@ data class Device internal constructor(
     // The HP iPAQ rx1950 (Windows Mobile 5): HP's CEBL.nbf as the NOR and CEOS.nbf as the NAND.
     val rx1950: Boolean get() = id == RX1950_ID
     val zaurus: Boolean get() = id == ZAURUS_ID
-    // New machines of the Zodiac, rx1950, Zaurus, Revo, T|X and Zire 72 start on Fast; they fall behind Original speed on Exact.
     val defaultEngine: Engine get() =
-        if (zodiac || rx1950 || zaurus || epoc || id == "palm-tx" || id == "palm-zire-72") Engine.FAST else Engine.EXACT
-    // The core picks Fast by itself for these, so Exact has to be asked for.
-    val coreDefaultsFast: Boolean get() = zaurus || epoc
+        if (coreDefaultsFast || zodiac || rx1950 || id == "palm-tx" || id == "palm-zire-72") Engine.FAST else Engine.EXACT
+    // These cores need an explicit Exact override.
+    val coreDefaultsFast: Boolean get() = zaurus || epoc || zire31
     val buttons: List<String> get() = buttonsText.split('|')
 
     internal fun unresolvedFirmware(): Device = withFirmware(firmwareVariants.firstOrNull { !it.powerSupported })

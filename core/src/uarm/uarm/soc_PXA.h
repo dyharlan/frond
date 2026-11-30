@@ -201,7 +201,7 @@ class SocPXA : public SocGeneric<SocPXA> {
     }
     UsbDevicePort GetUsbPort() {
         if(GetDeviceType()==deviceTypeTX || GetDeviceType()==deviceTypeZire72)return UsbDevicePort(udc2);
-        if(deviceProfileIsE2Board5(GetDeviceType()))return UsbDevicePort(udc1);
+        if(GetDeviceType()==deviceTypeZire31 || deviceProfileIsE2Board5(GetDeviceType()))return UsbDevicePort(udc1);
         if(GetDeviceType()==deviceTypeTG50)return UsbDevicePort(udc1,
             [](void* context) { return static_cast<SocPXA*>(context)->UsbBoardListening(); }, this);
         return {};

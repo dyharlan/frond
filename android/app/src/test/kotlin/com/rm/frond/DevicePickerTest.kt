@@ -20,13 +20,15 @@ class DevicePickerTest {
     }
 
     @Test fun oldestFirst() {
-        assertEquals(listOf("palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx"), ids("Palm OS 5"))
+        assertEquals(listOf("palm-zire-31", "palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx"), ids("Palm OS 5"))
         assertEquals(listOf("tapwave-zodiac-1", "tapwave-zodiac-2"), ids("Tapwave"))
         assertEquals(listOf("sony-clie-t415", "sony-clie-tg50"), ids("Sony CLIÉ"))
         assertEquals(listOf("alphasmart-dana", "alphasmart-dana-wireless"), ids("AlphaSmart"))
         assertEquals(listOf("sharp-zaurus-sl-c3000"), ids("Sharp"))
         assertEquals(
-            listOf("pilot-1000", "pilot-5000", "pilot-professional", "pilot-personal", "pilot-2mb-upgrade", "pilot-original-2mb-upgrade", "palm-iii", "palm-iiix", "palm-v", "palm-iiie", "palm-vx", "palm-iiixe", "palm-iiic", "palm-m100", "palm-m105", "palm-m500",
+            listOf("pilot-1000", "pilot-5000", "pilot-professional", "pilot-personal",
+                "pilot-2mb-upgrade", "pilot-original-2mb-upgrade", "palm-iii", "palm-iiix", "palm-v", "palm-iiie",
+                "palm-vx", "palm-iiixe", "palm-iiic", "palm-m100", "palm-m105", "palm-m500",
                 "palm-m505", "palm-m125", "palm-m515", "palm-m130", "palm-m520"),
             ids("Palm classic"),
         )

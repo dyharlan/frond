@@ -65,6 +65,38 @@
         }
       }
     },
+    "zire31-boot": {
+      "rom": "Palm/Zire-31/Palm-Zire-31-nor.bin",
+      "device": "palm-zire-31",
+      "ms": 13000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 13000981128,
+          "cycles": 2587749487,
+          "instructions": 210896779,
+          "jit_instructions": 0,
+          "lcd_frames": 6,
+          "changed_frames": 6,
+          "pcm_frames": 575952,
+          "frame_sequence_hash": "227bcd6377271ccc",
+          "pcm_hash": "5c658512068a9425",
+          "input": "85e49365f4ddafe9"
+        },
+        "fast": {
+          "guest_ns": 13000014316,
+          "cycles": 2587557015,
+          "instructions": 210836374,
+          "jit_instructions": 160608671,
+          "lcd_frames": 7,
+          "changed_frames": 6,
+          "pcm_frames": 575910,
+          "frame_sequence_hash": "74125759a18bdb07",
+          "pcm_hash": "92c1bfede6bba505",
+          "input": "85e49365f4ddafe9"
+        }
+      }
+    },
     "zire72-boot": {
       "rom": "Palm/Zire-72/Palm-Zire72-nor.bin",
       "device": "palm-zire-72",

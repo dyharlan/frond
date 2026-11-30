@@ -11,7 +11,7 @@
 // the loaded register and the flags. Matched by these instructions, from the head (the load) to the
 // branch back, wherever they sit.
 
-enum class DelayLoopKind : uint8_t { e2, tg50, zire72 };
+enum class DelayLoopKind : uint8_t { e2, tg50, zire72, zire31 };
 
 struct DelayLoop {
     DelayLoopKind kind;
@@ -31,10 +31,14 @@ constexpr uint32_t kDelayLoopTg50[] = {0xe5961010, 0xe1510000, 0x8a000001, 0xe15
 // Zire 72 at 200a0dec: ldr r0, [r1, #16]; cmp r0, r2; bls head.
 constexpr uint32_t kDelayLoopZire72[] = {0xe5910010, 0xe1500002, 0x9afffffc};
 
+// Zire 31 at 2008ec4c: ldr r1, [r2, #16]; cmp r1, r0; bls head.
+constexpr uint32_t kDelayLoopZire31[] = {0xe5921010, 0xe1510000, 0x9afffffc};
+
 constexpr DelayLoop kDelayLoops[] = {
     {DelayLoopKind::e2, true, kDelayLoopE2, 3, 1, 2, 0, kNoLow, kNoLow},
     {DelayLoopKind::tg50, false, kDelayLoopTg50, 5, 1, 6, 0, 4, 2},
     {DelayLoopKind::zire72, false, kDelayLoopZire72, 3, 0, 1, 2, kNoLow, kNoLow},
+    {DelayLoopKind::zire31, false, kDelayLoopZire31, 3, 1, 2, 0, kNoLow, kNoLow},
 };
 
 // What a pass that stays in the loop costs, and in *load what its load costs. on: the cost model's

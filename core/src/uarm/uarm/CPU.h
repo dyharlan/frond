@@ -178,7 +178,8 @@ void cpuJitDelaySkips(uint64_t *skips, uint64_t *cycles);
 // The OS timer the delay skip reads: OSCR's physical address, and peek, which gives what a load of it
 // would read with that many cycles in progress (cpuCyclesInProgress) without changing anything, and
 // returns false when that load would reach a timer match. Without it there is no delay skip.
-void cpuSetDelayTimer(ArmCpu *cpu, uint32_t oscrPa, bool (*peek)(void *, uint32_t, uint32_t *), void *context);
+void cpuSetDelayTimer(ArmCpu *cpu, uint32_t oscrPa, bool (*peek)(void *, uint32_t, uint32_t *),
+                      void *context, bool zire31 = false);
 // Fast skip of the ROMs' GPIO level polls (poll_loops.h), on unless FROND_POLL_SKIP=0. Code compiled
 // while it was off keeps running the loops.
 void cpuSetPollSkip(bool on);

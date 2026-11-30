@@ -75,10 +75,12 @@ static void exerciseCablePutBack(SocPXA& soc, const std::vector<uint8_t>& unplug
 }
 
 static void exercise(DeviceType5 type) {
-    const bool tg50=type==deviceTypeTG50, tx=type==deviceTypeTX, zire=type==deviceTypeZire72, pxa270=tx || zire;
-    std::vector<uint8_t> rom(tg50?4096:zire?14942208:(tx?16:8) * 1024 * 1024), nand(zire||tg50?0:tx?132 * 1024 * 1024:34603008, 0xff);
-    SocPXA soc(type, (pxa270?32:16) * 1024 * 1024, rom.data(), rom.size(), zire||tg50?nullptr:nand.data(), nand.size(), -1,
-               pxa270?2:0);
+    const bool tg50 = type == deviceTypeTG50, tx = type == deviceTypeTX;
+    const bool pxa270 = tx || type == deviceTypeZire72;
+    const auto& profile = *deviceProfile5(type);
+    std::vector<uint8_t> rom(tg50 ? 4096 : profile.norSize), nand(profile.nandSize, 0xff);
+    SocPXA soc(type, profile.minRam, rom.data(), rom.size(), nand.empty() ? nullptr : nand.data(), nand.size(), -1,
+               pxa270 ? 2 : 0);
     std::printf("Synthetic USB bridge %s\n", deviceName5(type));
     auto* cpu = soc.GetCpu();
     const uint32_t branch = 0xeafffffe;
@@ -244,6 +246,7 @@ int main() {
     exercise(deviceTypeE2);
     exercise(deviceTypeFrankenE2);
     exercise(deviceTypeZire72);
+    exercise(deviceTypeZire31);
     exercise(deviceTypeTG50);
     exerciseZaurusCableModes();
 }

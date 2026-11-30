@@ -256,11 +256,10 @@ void SoC::SdEject() {
 bool SoC::IsPacePatched() { return pacePatch->enterPace; }
 
 void SoC::HardReset() {
-    // The Zire's DAL only checks the power key after it's released, so its hard reset is a
-    // power-on reset: the small ROM marks the RAM store invalid and Palm OS boots clean.
+    // A Zire hard reset uses the power-on cause to invalidate the RAM store.
     // The TX and E2 ask "Erase all data?" when power is released after the Palm Powered logo,
     // which shows about 7.5 s into the boot, so power is held for 9 s.
-    if (GetDeviceType() == DeviceType5::deviceTypeZire72) RequestPowerOnReset();
+    if (GetDeviceType() == deviceTypeZire31 || GetDeviceType() == deviceTypeZire72) RequestPowerOnReset();
     else JamKey(keyIdPower, 9000);
     Reset();
 }

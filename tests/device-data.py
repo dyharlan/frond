@@ -229,7 +229,7 @@ class DeviceDataTest(unittest.TestCase):
         self.assertIn('msSizes = listOf(4, 8, 16, 32, 64, 128)', kotlin)
 
     def test_available_profiles_have_measured_recipes(self):
-        self.assertEqual(list(palm_boot.DEVICES), ['palm-tx', 'palm-e2', 'palm-e2-franken', 'repalm', 'palm-zire-72', 'sony-clie-tg50', 'tapwave-zodiac-2', 'tapwave-zodiac-1'])
+        self.assertEqual(list(palm_boot.DEVICES), ['palm-tx', 'palm-e2', 'palm-e2-franken', 'repalm', 'palm-zire-31', 'palm-zire-72', 'sony-clie-tg50', 'tapwave-zodiac-2', 'tapwave-zodiac-1'])
         for name, p in palm_boot.DEVICES.items():
             # The Zodiac runs with nothing injected, so it has no setup recipe.
             if not p['available'] or p['cohort'] == 'zodiac-nor':
@@ -245,7 +245,7 @@ class DeviceDataTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('frond_run_inventory', ROOT / 'tools/frond-run.py')
         runner = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runner)
-        self.assertEqual(list(runner.DEVICES), ['palm-tx', 'palm-e2', 'palm-e2-franken', 'palm-zire-72', 'sony-clie-tg50', 'tapwave-zodiac-2', 'tapwave-zodiac-1'])
+        self.assertEqual(list(runner.DEVICES), ['palm-tx', 'palm-e2', 'palm-e2-franken', 'palm-zire-31', 'palm-zire-72', 'sony-clie-tg50', 'tapwave-zodiac-2', 'tapwave-zodiac-1'])
         choices = next(action.choices for action in runner.parser()._actions if action.dest == 'device')
         self.assertEqual(list(choices), [name for name in palm_boot.FRONTEND_DEVICES if name not in palm_boot.DEVICES_68K and name not in palm_boot.DEVICES_EPOC and name != 'hp-ipaq-rx1950'])
         self.assertIn('palm-iiix', palm_boot.FRONTEND_DEVICES)
