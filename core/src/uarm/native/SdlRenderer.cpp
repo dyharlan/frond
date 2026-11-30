@@ -387,7 +387,7 @@ void SdlRenderer::DrawZaurus(DeviceKeyMask buttons, bool changed) {
             held.Set(i, key && (buttons & deviceKeyBit(key)));
         }
         if (!controlsTexture) {
-            drawZaurusControls(renderer, zaurusDeviceLayout(width, height, *controlView.zaurus, scale), held);
+            drawZaurusControls(renderer, zaurusDeviceLayout(width, height, *controlView.zaurus, scale), held, deviceType);
             return;
         }
         float sx, sy;
@@ -396,7 +396,7 @@ void SdlRenderer::DrawZaurus(DeviceKeyMask buttons, bool changed) {
             SDL_RenderSetScale(renderer, 1, 1);
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
             SDL_RenderClear(renderer);
-            drawZaurusControls(renderer, zaurusDeviceLayout(width, height, *controlView.zaurus), held);
+            drawZaurusControls(renderer, zaurusDeviceLayout(width, height, *controlView.zaurus), held, deviceType);
             DrawOnDevice();
             SDL_RenderSetScale(renderer, sx, sy);
             controlsPainted = true;

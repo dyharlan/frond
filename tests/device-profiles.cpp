@@ -80,7 +80,7 @@ int main() {
                 : p.deviceType == deviceTypeDana ? ram == (8u << 20)
                 : p.deviceType == deviceTypeDanaWireless ? ram == (16u << 20)
                 : p.deviceType == deviceTypeRx1950 ? ram == (32u << 20)
-                : p.deviceType == deviceTypeSpitz ? ram == (64u << 20)
+                : deviceTypeIsZaurus5(p.deviceType) ? ram == (64u << 20)
                 : p.deviceType == deviceTypePsionRevo ? ram == (8u << 20)
                 : deviceTypeIsPsionRevo5(p.deviceType) ? ram == (16u << 20)
                 : ram == (32u << 20) || (p.deviceType != deviceTypeTX && p.deviceType != deviceTypeZire72 && ram == (16u << 20));
@@ -398,7 +398,7 @@ int main() {
 
     for (const auto& p : deviceProfiles5)
         assert(p.capabilities.microphone == (p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeZire72 ||
-                                             p.deviceType == deviceTypeRx1950 || p.deviceType == deviceTypeSpitz));
+                                             p.deviceType == deviceTypeRx1950 || deviceTypeIsZaurus5(p.deviceType)));
     for (const auto& p : deviceProfiles5) assert(p.capabilities.backgroundPanel == (p.deviceType == deviceTypeTG50));
     // The snap-on modem: the III series and the V series connectors; the m100 series and the T415 (USB cradle) have none.
     // The Revo's is an external one on the dock cable.
@@ -408,7 +408,7 @@ int main() {
     for (const auto& p : deviceProfiles5)
         assert(p.capabilities.irPhone == ((p.board == DeviceBoard5::ez328 && !deviceTypeIsPilot5(p.deviceType)) || vzPalm(p) || p.deviceType == deviceTypeTX ||
                                           p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeE2 ||
-                                          p.deviceType == deviceTypeZire31 || p.deviceType == deviceTypeZire72 || p.deviceType == deviceTypeSpitz ||
+                                          p.deviceType == deviceTypeZire31 || p.deviceType == deviceTypeZire72 || deviceTypeIsZaurus5(p.deviceType) ||
                                           deviceTypeIsZodiac5(p.deviceType) ||
                                           deviceTypeIsPsionRevo5(p.deviceType)));
     for (const auto& p : deviceProfiles5) assert(p.capabilities.usbPrinter == deviceTypeIsDana5(p.deviceType));
@@ -654,7 +654,7 @@ static void originalHz() {
                               p.deviceType == deviceTypePalmZ22;
         assert(deviceProfileOriginalHz5(p.deviceType) ==
                (pxa270 ? 312000000u : clock200 ? 200000000u : p.deviceType == deviceTypeRx1950 ? 296352000u :
-                p.deviceType == deviceTypeSpitz ? 416000000u : deviceTypeIsPsionRevo5(p.deviceType) ? 36864000u : 100000000u));
+                deviceTypeIsZaurus5(p.deviceType) ? 416000000u : deviceTypeIsPsionRevo5(p.deviceType) ? 36864000u : 100000000u));
     }
     assert(deviceProfileOriginalHz5(deviceTypeInvalid) == 100000000 && deviceProfileOriginalHz5(deviceTypeIIIx) == 100000000);
 }
@@ -1304,7 +1304,7 @@ static void pickerGroups() {
     std::set<DeviceGroup5> used;
     for (const auto& p : deviceProfiles5) {
         // The Zaurus has its own setup and is offered with the staged profile.
-        if (!p.frontend.available && p.deviceType != deviceTypeSpitz) continue;
+        if (!p.frontend.available && !deviceTypeIsZaurus5(p.deviceType)) continue;
         if (!known.count(p.group) || !*deviceGroupName5(p.group)) {
             std::cerr << p.name << " has no picker group\n";
             assert(false);

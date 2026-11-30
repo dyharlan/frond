@@ -183,7 +183,8 @@ data class Device internal constructor(
     val zodiac: Boolean get() = cohort == "zodiac-nor"
     // The HP iPAQ rx1950 (Windows Mobile 5): HP's CEBL.nbf as the NOR and CEOS.nbf as the NAND.
     val rx1950: Boolean get() = id == RX1950_ID
-    val zaurus: Boolean get() = id == ZAURUS_ID
+    val zaurus: Boolean get() = cohort == "spitz-nand"
+    val zaurusHasInternalCf: Boolean get() = zaurus && id != ZAURUS_C1000_ID
     // The Zaurus starts on Exact: its kernel remaps user pages at each process switch, which drops the JIT's code.
     val defaultEngine: Engine get() =
         if ((coreDefaultsFast && !zaurus) || zodiac || rx1950 || id == "palm-tx" || id == "palm-zire-72") Engine.FAST else Engine.EXACT
@@ -202,6 +203,8 @@ data class Device internal constructor(
         const val ZODIAC_ID = "tapwave-zodiac-2"
         const val RX1950_ID = "hp-ipaq-rx1950"
         const val ZAURUS_ID = "sharp-zaurus-sl-c3000"
+        const val ZAURUS_C1000_ID = "sharp-zaurus-sl-c1000"
+        const val ZAURUS_C3200_ID = "sharp-zaurus-sl-c3200"
         fun sizeLabel(mib: Int) = if (mib >= 1024) "${(mib + 512) / 1024} GB" else "$mib MB"
         fun sizeLabel(bytes: Long) = if (bytes >= 1L shl 30) "${bytes shr 30} GB" else "${bytes shr 20} MB"
         // Classic Memory Stick physical bytes: each MB is 2048 pages of 512 + 9 bytes.

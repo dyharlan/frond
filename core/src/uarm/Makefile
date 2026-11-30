@@ -20,6 +20,7 @@ SOURCE_C = 								\
 SOURCE_CXX =		 					\
 	uarm/SoC.cpp 						\
 	uarm/spitz_nand.cpp \
+	uarm/spitz_nand_image.cpp \
 	uarm/spitz_pcmcia.cpp \
 	uarm/spitz_cf_ethernet.cpp \
 	uarm/Dcf660w.cpp \

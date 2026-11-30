@@ -195,14 +195,17 @@ class MachineSettingsTest {
     }
 
     @Test fun newZaurusUsesExactAndRespectsAnExplicitFastSelection() {
-        val device = Device.byId(Device.ZAURUS_ID)!!
-        val defaults = MachineSettings.defaults(device)
-        assertEquals(Engine.EXACT, defaults.engine)
-        assertEquals(defaults.engine, MachineSettings.from(JSONObject(), defaults).engine)
-        val fast = MachineSettings.from(JSONObject().put("engine", "fast"), defaults)
-        assertEquals(Engine.FAST, fast.engine)
-        val args = fast.arguments(headphonesSupported = true)
-        assertEquals("fast", args[args.indexOf("--engine") + 1])
+        val models = Device.entries.filter { it.zaurus }
+        assertEquals(4, models.size)
+        for (device in models) {
+            val defaults = MachineSettings.defaults(device)
+            assertEquals(Engine.EXACT, defaults.engine)
+            assertEquals(defaults.engine, MachineSettings.from(JSONObject(), defaults).engine)
+            val fast = MachineSettings.from(JSONObject().put("engine", "fast"), defaults)
+            assertEquals(Engine.FAST, fast.engine)
+            val args = fast.arguments(headphonesSupported = true)
+            assertEquals("fast", args[args.indexOf("--engine") + 1])
+        }
     }
 
     @Test fun displayArgumentMatchesLaunchArguments() {

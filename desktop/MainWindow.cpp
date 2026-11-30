@@ -2115,6 +2115,7 @@ void MainWindow::refresh() {
     zaurusSdFamily->setEnabled(enabled && !cardInserted && !zaurusSdFamilyState.isEmpty());
     const bool psion = frondFirmware::isPsion(currentDevice());
     internalHeading->setText(zaurus ? tr("Internal CF") : psion ? tr("C: drive") : tr("Internal"));
+    internalHeading->setVisible(!zaurus || frondFirmware::hasZaurusMicrodrive(currentDevice()));
     internalButton->setVisible(!zaurus);
     psionBackupButton->setVisible(psion);
     psionRestoreButton->setVisible(psion);
@@ -3303,7 +3304,8 @@ void MainWindow::startSession(const frondSessions::Info& info) {
     const auto folder = frondSessions::machineDirOf(canonicalSession(info.path));
     if (frondFirmware::isZaurus(device)) {
         const QFileInfo cf(folder + '/' + frondSessions::zaurusCf);
-        if (!cf.isFile() || cf.isSymLink()) return failure(tr("The machine's internal CF image is missing."));
+        const bool microdrive = frondFirmware::hasZaurusMicrodrive(device);
+        if (microdrive && (!cf.isFile() || cf.isSymLink())) return failure(tr("The machine's internal CF image is missing."));
         if (!info.saved) {
             const auto backup = folder + '/' + frondSessions::zaurusNand;
             if (!QFileInfo(backup).isFile()) return failure(tr("The machine's Zaurus NAND backup is missing."));
@@ -3311,7 +3313,7 @@ void MainWindow::startSession(const frondSessions::Info& info) {
             const auto prom = folder + '/' + frondSessions::zaurusProm;
             if (QFileInfo(prom).isFile()) arguments << "--spitz-prom" << prom;
         }
-        arguments << "--microdrive" << cf.absoluteFilePath() << "--microdrive-writable";
+        if (microdrive) arguments << "--microdrive" << cf.absoluteFilePath() << "--microdrive-writable";
     }
     // A new machine runs in its own folder, where cards above 128 MB live until the first save.
     if (!info.saved) {

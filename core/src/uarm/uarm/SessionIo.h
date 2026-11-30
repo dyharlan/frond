@@ -1,6 +1,8 @@
 #ifndef FROND_SESSION_IO_H
 #define FROND_SESSION_IO_H
 
+#include "device_profile5.h"
+
 #include "BackgroundJob.h"
 #include "FileCardBacking.h"
 #include "MachineFolder.h"
@@ -813,6 +815,8 @@ inline bool resolveCardSwap(const std::filesystem::path& folder, Contents& parse
     const std::vector<std::vector<const char*>> slots = {{frondMachine::sdSibling},
                                                          {frondMachine::msSibling, frondMachine::msProSibling},
                                                          {frondMachine::sd2Sibling}};
+    const auto* profile = deviceProfileNamed5(parsed.deviceName.c_str());
+    const bool zaurus = profile && deviceTypeIsZaurus5(profile->deviceType);
     for (size_t slot = 0; slot < slots.size(); ++slot) {
         const frondMachine::Media* saved = nullptr;
         for (const auto& media : parsed.media) {
@@ -856,7 +860,7 @@ inline bool resolveCardSwap(const std::filesystem::path& folder, Contents& parse
         swapped = true;
         if (!present) continue;
         if (slot == 2 && !requested.identityGiven) continue;
-        const bool recoveryEjected = slot == 0 && parsed.deviceName == "sharp-zaurus-sl-c3000" &&
+        const bool recoveryEjected = slot == 0 && zaurus &&
             saved && saved->name == present && !saved->inserted && (!requested.identityGiven || requested.identity == saved->identity);
         auto replacement = requested;
         if (recoveryEjected) {
@@ -876,7 +880,7 @@ inline bool resolveCardSwap(const std::filesystem::path& folder, Contents& parse
             cards.push_back(media);
         }
     std::error_code cfError;
-    const bool allowCfSwap = parsed.deviceName == "sharp-zaurus-sl-c3000" &&
+    const bool allowCfSwap = zaurus &&
         std::filesystem::is_regular_file(folder / frondMachine::cfSlotFile, cfError);
     bool describedCf = false;
     for (const auto& media : parsed.media) {

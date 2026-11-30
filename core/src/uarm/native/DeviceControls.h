@@ -1561,7 +1561,8 @@ inline int zaurusKeyAt(const ZaurusLayout& layout, int x, int y) {
     return -1;
 }
 // Draws every part the layout shows except the LCD.
-void drawZaurusControls(SDL_Renderer* renderer, const ZaurusLayout& layout, const ZaurusKeysHeld& held);
+void drawZaurusControls(SDL_Renderer* renderer, const ZaurusLayout& layout, const ZaurusKeysHeld& held,
+                        DeviceType5 device = deviceTypeSpitz);
 
 // Printed silkscreen under the LCD. Taps on it reach the guest as pen input; these
 // rectangles only place the artwork.

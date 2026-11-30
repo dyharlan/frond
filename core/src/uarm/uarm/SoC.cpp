@@ -94,7 +94,7 @@ void SoC::PenDown(int x, int y) {
 }
 
 bool SoC::SpitzTabletKeyDown(unsigned index) {
-    if (GetDeviceType() != deviceTypeSpitz || index >= 5) return false;
+    if (!deviceTypeIsZaurus5(GetDeviceType()) || index >= 5) return false;
     // Stock Qt sees five 96-pixel tablet keys just below the 480×640 LCD.
     penEventQueue->Push(PenEvent::PenDown(48 + 96 * index, spitzTabletKeyY));
     return true;

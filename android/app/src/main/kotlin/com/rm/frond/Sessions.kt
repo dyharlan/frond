@@ -237,7 +237,7 @@ object Sessions {
         activeImports.add(id)
         try {
             if (!staged.mkdirs()) throw IOException("Couldn't create the machine folder.")
-            ZaurusImages.stage(context.contentResolver, picks, staged, cancelled, progress)
+            ZaurusImages.stage(context.contentResolver, device, picks, staged, cancelled, progress)
             if (cancelled()) throw kotlinx.coroutines.CancellationException()
             for (name in listOf(ZaurusImages.NAND, ZaurusImages.CF, ZaurusImages.PROM)) {
                 val file = File(staged, name)
@@ -381,7 +381,8 @@ object Sessions {
     }
 
     private fun prepareZaurusCopy(s: Session): String? {
-        ZaurusImages.portableError(s.folder, s.saved)?.let { return it }
+        val device = requireNotNull(s.device)
+        ZaurusImages.portableError(s.folder, s.saved, device)?.let { return it }
         if (ZaurusCfSlot.read(s.folder) != null) {
             val settle = sdSettleOf(s.folder, cf = true)
             val cf = File(s.folder, settle.sibling)
@@ -549,7 +550,7 @@ object Sessions {
             } else staged
             device ?: return "That session is for a device Frond can't run here yet."
             if (device.zaurus) {
-                ZaurusImages.portableError(files, saved = true)?.let { return it }
+                ZaurusImages.portableError(files, saved = true, device = device)?.let { return it }
             } else if (ZaurusImages.companions.any { File(files, it).exists() }) {
                 return "That session contains Zaurus images for another device."
             }

@@ -73,7 +73,7 @@ class SocPXA : public SocGeneric<SocPXA> {
     uint8_t spitzRegulatorPhase{0};
     uint8_t spitzRegulatorVoltage{0};
     void ConfigureSpitzMemoryAndClocks();
-    void BootSpitzKernel(bool rtcReset);
+    void BootSpitzKernel(bool rtcReset, bool factoryReset = false);
     std::vector<uint8_t> e3WifiRom;
     bool e3WifiCompatible = false;
 
@@ -90,7 +90,7 @@ class SocPXA : public SocGeneric<SocPXA> {
    public:
     SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, const uint32_t romSize,
            uint8_t *nandContent, size_t nandSize, int gdbPort, uint_fast8_t socRev,
-           bool deferSpitzBoot = false);
+           bool deferSpitzBoot = false, bool spitzFactoryReset = false);
 
     bool MountMicrodrive(const char* path, bool writable, const char* mediaId = nullptr);
     bool FlushMicrodrive() const;
@@ -197,7 +197,7 @@ class SocPXA : public SocGeneric<SocPXA> {
     // thread. The cable method drives the board's detector input.
     Pxa270Udc* GetUsbController() {
         const auto type = GetDeviceType();
-        return type == deviceTypeTX || type == deviceTypeZire72 || type == deviceTypeSpitz ? udc2 : nullptr;
+        return type == deviceTypeTX || type == deviceTypeZire72 || deviceTypeIsZaurus5(type) ? udc2 : nullptr;
     }
     UsbDevicePort GetUsbPort() {
         if(GetDeviceType()==deviceTypeTX || GetDeviceType()==deviceTypeZire72)return UsbDevicePort(udc2);

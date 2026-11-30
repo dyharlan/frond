@@ -20,6 +20,7 @@
 #include "uartdev_bcm2035.h"
 #include "pxa270_KPC.h"
 #include "LibertasCF.h"
+#include "i2cdev_MAX7310.h"
 #include "i2cdev_OV9640.h"
 #include "i2cdev_WM8750.h"
 #include "pxa27x_QCI.h"
@@ -127,6 +128,7 @@ struct Device {
     PxaI2c* spitzI2c;
     PxaI2s* spitzI2s;
     Wm8750* spitzCodec;
+    Max7310* akitaExpander;
     uint8_t spitzAdcPhase, spitzAdcSample;
     bool spitzRemoteInserted;
     SpitzRemoteKey spitzRemoteKey;
@@ -171,10 +173,14 @@ constexpr unsigned spitzFatalBattery = 21, spitzBatteryDoor = 90, spitzChargeFul
 constexpr uint16_t spitzDiskLed = 1u << 1, spitzChargeOn = 1u << 3, spitzChargeLed = 1u << 7,
                    spitzTemperatureOn = 1u << 9;
 
+constexpr uint8_t akitaMicBias = 1u << 2, akitaBacklightOn = 1u << 3, akitaBacklightCont = 1u << 4,
+                  akitaRemotePullup = 1u << 5, akitaIrShutdown = 1u << 6;
+
 AudioInputDemand spitzMicDemand(const Device& dev, uint32_t numerator, uint32_t denominator) {
     constexpr uint16_t micBias = 0x200;
-    return dev.spitzCodec->InputDemand(pxaI2sReceiveEnabled(dev.spitzI2s),
-        spitzPcmciaGpioOutputs(dev.spitzPcmcia, 1) & micBias, numerator, denominator);
+    const bool bias = dev.akitaExpander ? dev.akitaExpander->DrivenHigh() & akitaMicBias
+                                        : spitzPcmciaGpioOutputs(dev.spitzPcmcia, 1) & micBias;
+    return dev.spitzCodec->InputDemand(pxaI2sReceiveEnabled(dev.spitzI2s), bias, numerator, denominator);
 }
 
 uint8_t spitzBatteryCount(const Device& dev) {
@@ -330,10 +336,16 @@ enum SpitzPanelRegister { panelResolution = 0, panelDuty = 2, panelPower = 4, pa
 const auto spitzAdcChunk = ChunkType::spitzRegulator + 1;
 
 static void spitzUpdateRemoteIrq(Device& board) {
-    const bool pullup = spitzPcmciaGpioOutputs(board.spitzPcmcia, 1) & spitzRemotePullup;
+    const bool pullup = board.akitaExpander ? board.akitaExpander->DrivenHigh() & akitaRemotePullup
+                                            : spitzPcmciaGpioOutputs(board.spitzPcmcia, 1) & spitzRemotePullup;
     // An idle CE-RH2 holds the interrupt line low with the pull-up on.
     const bool idleRemote = board.spitzRemoteInserted && board.spitzRemoteKey == SpitzRemoteKey::none;
     pxaGpioSetState(board.gpio, spitzRemoteIrq, pullup && !idleRemote);
+}
+
+static void spitzUpdateAuxPins(Device& board) {
+    spitzUpdateRemoteIrq(board);
+    if (board.spitzTransportObserver) board.spitzTransportObserver(board.spitzTransportContext);
 }
 
 bool deviceSpitzRemoteInserted(const Device* dev) { return dev->spitzRemoteInserted; }
@@ -436,14 +448,21 @@ struct Device *deviceSetup(enum DeviceType5 type, struct SocPeriphs *sp,
 
     dev->reschedule = reschedule;
 
-    if (type == deviceTypeSpitz) {
+    if (deviceTypeIsZaurus5(type)) {
         dev->spitzNand = spitzNandInit(sp->mem, deviceReschedule, nandContent, nandSize, pageBuffer);
-        dev->spitzPcmcia = spitzPcmciaInit(sp->mem, sp->gpio);
+        dev->spitzPcmcia = spitzPcmciaInit(sp->mem, sp->gpio, deviceTypeHasZaurusMicrodrive5(type));
         dev->spitzSsp = sp->ssp2;
         dev->spitzI2c = sp->i2c;
         dev->spitzI2s = sp->i2s;
         dev->spitzCodec = new Wm8750;
         if (!dev->spitzCodec->Attach(dev->spitzI2c)) ERR("cannot attach the Spitz audio codec");
+        if (type == deviceTypeAkita) {
+            dev->akitaExpander = new Max7310;
+            if (!dev->akitaExpander->Attach(dev->spitzI2c, [](void* context) {
+                    spitzUpdateAuxPins(*static_cast<Device*>(context));
+                }, dev))
+                ERR("cannot attach the Akita GPIO expander");
+        }
         dev->spitzBatteryDoorLocked = true;
         if (!pxaSspAddClient(dev->spitzSsp, spitzSspTransfer, dev))
             ERR("cannot attach the Spitz SSP devices");
@@ -456,10 +475,7 @@ struct Device *deviceSetup(enum DeviceType5 type, struct SocPeriphs *sp,
         spitzPcmciaObserveGpioOutputs(dev->spitzPcmcia, [](void* context, unsigned slot) {
             auto& board = *static_cast<Device*>(context);
             if (slot == 0) spitzApplyBattery(board);
-            else {
-                spitzUpdateRemoteIrq(board);
-                if (board.spitzTransportObserver) board.spitzTransportObserver(board.spitzTransportContext);
-            }
+            else spitzUpdateAuxPins(board);
         }, dev);
         // Spitz drives 11 strobes high and reads seven sense lines with pull-downs.
         constexpr int8_t strobes[] = {88, 23, 24, 25, 26, 27, 52, 103, 107, 108, 114};
@@ -789,13 +805,16 @@ uint8_t deviceSpitzPanelBrightness(const Device* dev) {
     if (((written & (1u << panelPower)) && (regs[panelPower] & panelRails) != panelRails) ||
         (regs[panelPicture] & picturePowerDown)) return 0;
 
-    const uint16_t pins = spitzPcmciaGpioOutputs(dev->spitzPcmcia, 1);
-    // Early boot and Z1 checkpoints can lack the timing generator's backlight write.
+    // Early boot can lack the timing generator's backlight write.
     if (!(written & (1u << panelDuty))) return 255;
-    if (!(pins & backlightOn)) return 0;
+    const uint16_t pins = dev->akitaExpander ? dev->akitaExpander->DrivenHigh()
+                                             : spitzPcmciaGpioOutputs(dev->spitzPcmcia, 1);
+    const uint16_t on = dev->akitaExpander ? akitaBacklightOn : backlightOn;
+    const uint16_t cont = dev->akitaExpander ? akitaBacklightCont : backlightCont;
+    if (!(pins & on)) return 0;
 
     // The active-low CONT pin selects the high range. The stock steps skip duty values 17..32.
-    const unsigned duty = regs[panelDuty] + (pins & backlightCont ? 0 : 16);
+    const unsigned duty = regs[panelDuty] + (pins & cont ? 0 : 16);
     return std::min(duty, 32u) * 255 / 32;
 }
 
@@ -885,6 +904,7 @@ void deviceSave(struct Device *dev, T &savestate) {
         spitzNandSave(dev->spitzNand, savestate);
         spitzPcmciaSave(dev->spitzPcmcia, savestate);
         dev->spitzCodec->Save(savestate);
+        if (dev->akitaExpander) dev->akitaExpander->Save(savestate);
         auto chunk = savestate.GetChunk(spitzAdcChunk, 0);
         if (!chunk) ERR("cannot allocate Spitz ADC state");
         SaveChunkHelper helper(*chunk);
@@ -944,6 +964,7 @@ void deviceLoad(struct Device *dev, T &loader, bool preserveInput) {
         spitzNandLoad(dev->spitzNand, loader);
         spitzPcmciaLoad(dev->spitzPcmcia, loader, dev->resetting);
         dev->spitzCodec->Load(loader);
+        if (dev->akitaExpander) dev->akitaExpander->Load(loader);
         if (loader.HasChunk(spitzAdcChunk)) {
             auto chunk = loader.GetChunkOrFail(spitzAdcChunk, 0, "Spitz ADC");
             if (!chunk) return;
@@ -1070,6 +1091,10 @@ void deviceDestroy(Device *dev) {
         pxaSspRemoveClient(dev->spitzSsp, dev);
         pxaI2cDeviceRemove(dev->spitzI2c, dev->spitzCodec);
         delete dev->spitzCodec;
+        if (dev->akitaExpander) {
+            pxaI2cDeviceRemove(dev->spitzI2c, dev->akitaExpander);
+            delete dev->akitaExpander;
+        }
         pxaGpioSetNotif(dev->gpio, spitzAdcSelect, nullptr, nullptr);
         spitzPcmciaDeinit(dev->spitzPcmcia);
         spitzNandDestroy(dev->spitzNand);
@@ -1096,9 +1121,11 @@ bool deviceTg50IrPowerEnabled(Device *dev) {
     return dev && dev->tg50 && tg50BoardIrPowerEnabled(dev->tg50);
 }
 bool deviceSpitzIrPowerEnabled(const Device* dev) {
+    if (!dev || !dev->spitzPcmcia) return false;
+    if (dev->akitaExpander) return dev->akitaExpander->DrivenLow() & akitaIrShutdown;
     // SCOOP #2 PA11 drives the transceiver's active-high shutdown input.
     constexpr uint16_t irShutdown = 1u << 1;
-    return dev && dev->spitzPcmcia && spitzPcmciaGpioDrivenLow(dev->spitzPcmcia, 1, irShutdown);
+    return spitzPcmciaGpioDrivenLow(dev->spitzPcmcia, 1, irShutdown);
 }
 
 void deviceSetTransportObserver(Device *dev, void (*observer)(void *), void *context) {

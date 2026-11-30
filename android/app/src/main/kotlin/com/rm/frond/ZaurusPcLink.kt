@@ -43,6 +43,23 @@ internal class ZaurusPcLink(
     private var download by mutableStateOf<Download?>(null)
     val saveName get() = download?.takeUnless { it.picking }?.name
     val idle get() = operation == null && download == null && !closing
+    private var removable by mutableStateOf(false)
+    val choosingCard get() = removable && folder.isEmpty()
+    val canSend get() = idle && entries != null && !choosingCard
+    val pathLabel: String
+        get() = when {
+            !removable -> if (folder.isEmpty()) "Internal Disk" else "Internal Disk / $folder"
+            choosingCard -> "Cards"
+            '/' in folder -> "${cardName(folder.substringBefore('/'))} / ${folder.substringAfter('/')}"
+            else -> cardName(folder)
+        }
+    fun displayName(entry: Entry) = if (choosingCard) cardName(entry.name) else entry.name
+
+    private fun cardName(name: String) = when (name) {
+        "SD_Card" -> "SD card"
+        "CF_Card" -> "CF card"
+        else -> name
+    }
 
     private var task: Job? = null
     private var attached = false
@@ -64,6 +81,7 @@ internal class ZaurusPcLink(
     }
 
     fun send(uri: Uri) = work("Sending file") {
+        if (choosingCard) return@work
         val name = withContext(Dispatchers.IO) { HostFiles.displayName(host.contentResolver, uri) }
         if (name == null || !validName(name)) throw IOException("This file needs a valid name.")
         withCacheFile { file ->
@@ -172,6 +190,7 @@ internal class ZaurusPcLink(
                 attached = reply.code == "timeout"
                 throw IOException(reply.message)
             }
+            removable = reply.message == "removable"
         } catch (e: Exception) {
             disconnect()
             throw e

@@ -1,7 +1,5 @@
 #include "spitz_nand.h"
 
-#include <algorithm>
-#include <array>
 #include <cstring>
 
 #include "mem.h"
@@ -11,15 +9,6 @@
 namespace {
     constexpr uint32_t base = 0x0c000000;
     constexpr uint32_t regionSize = 0x1000;
-    constexpr uint32_t pageData = 512;
-    constexpr uint32_t pageSpare = 16;
-    constexpr uint32_t pageBytes = pageData + pageSpare;
-    constexpr uint32_t pagesPerBlock = 32;
-    constexpr uint32_t blockData = pagesPerBlock * pageData;
-    constexpr uint32_t blockBytes = pagesPerBlock * pageBytes;
-    constexpr uint32_t blocks = 1024;
-    constexpr uint32_t headerBytes = 16;
-
     constexpr uint8_t chipDisable = 0x01;
     constexpr uint8_t commandLatch = 0x02;
     constexpr uint8_t addressLatch = 0x04;
@@ -28,92 +17,6 @@ namespace {
     constexpr uint8_t ready = 0x20;
     constexpr uint8_t statusCommand = 0x70;
     constexpr uint8_t resetCommand = 0xff;
-
-    uint16_t read16(const uint8_t* bytes) {
-        return uint16_t(bytes[0]) | uint16_t(bytes[1]) << 8;
-    }
-
-    uint32_t read32(const uint8_t* bytes) {
-        return uint32_t(read16(bytes)) | uint32_t(read16(bytes + 2)) << 16;
-    }
-}
-
-bool spitzImportDbk(const uint8_t* data, size_t size, std::vector<uint8_t>& raw) {
-    constexpr size_t recordBytes = headerBytes + blockBytes;
-    if (!data || size != headerBytes + blocks * recordBytes ||
-        std::memcmp(data, "[I]JFFS2TOP:", 12) != 0 || read32(data + 12) != 0x6a0000)
-        return false;
-
-    std::vector<uint8_t> image(spitzNandRawSize);
-    for (uint32_t block = 0; block < blocks; ++block) {
-        const auto* record = data + headerBytes + block * recordBytes;
-        const auto* tag = record + 4;
-        if (read32(record) != block * blockData ||
-            (std::memcmp(tag, "[GL]", 4) && std::memcmp(tag, "[GP]", 4) &&
-             std::memcmp(tag, "[E] ", 4)))
-            return false;
-
-        // Error records keep their spare bytes. The tag alone is no proof of a bad-block marker.
-        const auto* main = record + headerBytes;
-        const auto* spare = main + blockData;
-        auto* dest = image.data() + block * blockBytes;
-        for (uint32_t page = 0; page < pagesPerBlock; ++page) {
-            std::memcpy(dest + page * pageBytes, main + page * pageData, pageData);
-            std::memcpy(dest + page * pageBytes + pageData, spare + page * pageSpare, pageSpare);
-        }
-    }
-
-    raw.swap(image);
-    return true;
-}
-
-bool spitzExtractKernel(const uint8_t* raw, size_t size, std::vector<uint8_t>& kernel) {
-    if (!raw || size != spitzNandRawSize) return false;
-
-    constexpr uint32_t bootBlocks = 0x700000 / blockData;
-    constexpr uint32_t logicalBlocks = 424;
-    constexpr uint32_t kernelBlock = 0xe0000 / blockData;
-    constexpr uint32_t noBlock = blocks;
-    constexpr uint32_t duplicateBlock = blocks + 1;
-    std::array<uint32_t, logicalBlocks> physical;
-    physical.fill(noBlock);
-
-    for (uint32_t block = 0; block < bootBlocks; ++block) {
-        const auto* spare = raw + block * blockBytes + pageData;
-        if (read16(spare + 4) != 0xffff) continue;
-        uint16_t tag = read16(spare + 8);
-        const uint16_t second = read16(spare + 10);
-        const uint16_t third = read16(spare + 12);
-        if (tag != second && tag != third) {
-            if (second != third) continue;
-            tag = second;
-        }
-        const uint32_t logical = (tag >> 1) & 0x3ff;
-        if (!logical || logical >= physical.size() || __builtin_parity(tag)) continue;
-        physical[logical] = physical[logical] == noBlock ? block : duplicateBlock;
-    }
-
-    if (physical[kernelBlock] >= blocks) return false;
-    const auto* header = raw + physical[kernelBlock] * blockBytes;
-    const uint32_t start = read32(header + 0x28);
-    const uint32_t end = read32(header + 0x2c);
-    if (read32(header + 0x24) != 0x016f2818 || end <= start) return false;
-    size_t remaining = end - start;
-    if (remaining < 48 || remaining > 0x13c000) return false;
-
-    std::vector<uint8_t> image;
-    image.reserve(remaining);
-    for (uint32_t logical = kernelBlock; remaining; ++logical) {
-        if (logical >= physical.size() || physical[logical] >= blocks) return false;
-        const auto* page = raw + physical[logical] * blockBytes;
-        for (uint32_t p = 0; p < pagesPerBlock && remaining; ++p, page += pageBytes) {
-            const size_t count = std::min<size_t>(pageData, remaining);
-            image.insert(image.end(), page, page + count);
-            remaining -= count;
-        }
-    }
-    kernel.swap(image);
-    return true;
 }
 
 struct SpitzNand {
@@ -125,6 +28,7 @@ struct SpitzNand {
     uint8_t eccColumns{};
     uint16_t eccLines{};
     bool protectedOp{};
+    bool largePage{};
 
     template <typename T>
     void DoSaveLoad(T& helper) {
@@ -154,7 +58,10 @@ struct SpitzNand {
         const bool cle = control & commandLatch;
         const bool ale = control & addressLatch;
         if (cle && !ale) {
-            if (!nandIsReady(flash) && value != statusCommand && value != resetCommand) return;
+            // A large-page read confirm follows the final address without an intervening poll.
+            const bool readConfirm = largePage && value == 0x30;
+            if (!nandIsReady(flash) && value != statusCommand && value != resetCommand && !readConfirm)
+                return;
             switch (value) {
                 case 0x10:
                 case 0xd0:
@@ -172,6 +79,10 @@ struct SpitzNand {
                 case 0x00:
                 case 0x01:
                 case 0x50:
+                    break;
+                case 0x30:
+                    if (!readConfirm) return;
+                    break;
                 case statusCommand:
                 case 0x90:
                     break;
@@ -232,23 +143,28 @@ static bool spitzNandAccess(void* context, uint32_t pa, uint_fast8_t size, bool 
     }
     std::memset(bytes, 0, size);
     bytes[0] = value;
+    // A large-page word read takes one NAND byte on each 16-bit bus beat.
+    if (reg == 0x14 && size == 4 && nand.largePage) bytes[2] = nand.ReadFlash();
     return true;
 }
 
 SpitzNand* spitzNandInit(ArmMem* mem, Reschedule reschedule, uint8_t* raw, size_t size,
                          const MemoryBuffer* pageBuffer) {
-    if (size != spitzNandRawSize) return nullptr;
+    if (size != spitzNandRawSize && size != spitzLargeNandRawSize) return nullptr;
 
     auto* controller = new SpitzNand;
     if (!memRegionAdd(mem, base, regionSize, spitzNandAccess, controller)) {
         delete controller;
         return nullptr;
     }
-    // The stock kernel expects device 0x73 for Spitz. Use the Samsung small-page ID.
-    constexpr NandSpecs specs{pageBytes, blocks, 5, NAND_FLAG_SAMSUNG_ADDRESSED_VIA_AREAS,
-                             2, {0xec, 0x73}};
+    constexpr NandSpecs smallSpecs{528, 1024, 5, NAND_FLAG_SAMSUNG_ADDRESSED_VIA_AREAS,
+                                   2, {0xec, 0x73}};
+    constexpr NandSpecs largeSpecs{2112, 1024, 6, NAND_HAS_SECOND_READ_CMD,
+                                   5, {0xec, 0xf1, 0x00, 0x95, 0x40}};
     controller->mem = mem;
-    controller->flash = nandInit(raw, pageBuffer, reschedule, size, &specs, nullptr, nullptr);
+    controller->largePage = size == spitzLargeNandRawSize;
+    const auto* specs = controller->largePage ? &largeSpecs : &smallSpecs;
+    controller->flash = nandInit(raw, pageBuffer, reschedule, size, specs, nullptr, nullptr);
     return controller;
 }
 

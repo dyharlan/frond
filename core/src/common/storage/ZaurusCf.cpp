@@ -6,13 +6,16 @@
 #include "storage/FatNames.h"
 #include "storage/Io.h"
 #include "storage/TarStream.h"
+#include "zip/miniz.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -32,11 +35,98 @@ constexpr const char* hdd1Files = ".sys/hdlist1.dat";
 constexpr const char* factorySeed = ".sys/hdimage2.tgz";
 constexpr int fontHeights[] = {10, 12, 16, 18, 20, 24, 36};
 
-std::string fontPath(int height) {
-    return "usr/QtPalmtop.rom/lib/fonts/lcfont_" + std::to_string(height * 10) + "_50_t10.qpf";
+struct Layout {
+    int stockGb;
+    uint64_t stockSectors, hdd2Start, hdd3Start;
+};
+
+Layout layoutFor(Model model) {
+    switch (model) {
+        case Model::slc3000: return {4, stockSectors, hdd2Start, hdd3Start};
+        case Model::slc3100: return {4, 7'999'488, 20'160, 40'320};
+        case Model::slc3200: return {6, 12'000'240, 20'160, 40'320};
+    }
+    throw Error("This Zaurus model has no CF image layout.");
+}
+
+uint64_t checkedSectors(int sizeGb, Model model) {
+    const int minimum = defaultSizeGb(model);
+    const uint64_t sectors = imageSectors(sizeGb, model);
+    if (!sectors)
+        throw Error("Zaurus CF size must be a whole number from " + std::to_string(minimum) + " to 32 GB.");
+    return sectors;
 }
 
 std::string quoted(const std::string& name) { return "\"" + name + "\""; }
+
+struct SystemFile {
+    const char* zipPath;
+    const char* diskPath;
+    uint32_t mode;
+};
+
+constexpr SystemFile systemFiles[] = {
+    {"hdd1sys/hdimage2.tgz", "hdd1/.sys/hdimage2.tgz", 0400},
+    {"hdd1sys/hdlist1.dat", "hdd1/.sys/hdlist1.dat", 0400},
+    {"hdd2sys/contlist.dat", "hdd2/.sys/contlist.dat", 0644},
+    {"hdd2sys/hdlist2.dat", "hdd2/.sys/hdlist2.dat", 0644},
+    {"hdd2sys/hdlist3.dat", "hdd2/.sys/hdlist3.dat", 0644},
+};
+
+struct SystemPayload {
+    std::vector<uint8_t> bytes;
+    int64_t mtime{};
+};
+
+std::array<SystemPayload, std::size(systemFiles)> readSystemZip(frondTar::Reader& source, uint64_t capacity) {
+    // Read the small archive into memory so this also works with Android document streams.
+    std::vector<uint8_t> bytes;
+    uint8_t buffer[64 * 1024];
+    while (const size_t n = source.read(buffer, sizeof buffer)) {
+        if (bytes.size() + n > capacity) throw Error("The SYSPART ZIP is too large for this CF layout.");
+        bytes.insert(bytes.end(), buffer, buffer + n);
+    }
+
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_mem(&zip, bytes.data(), bytes.size(), MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY))
+        throw Error("Could not open the SYSPART ZIP.");
+    const auto closeZip = [](mz_zip_archive* archive) { mz_zip_reader_end(archive); };
+    const std::unique_ptr<mz_zip_archive, decltype(closeZip)> end(&zip, closeZip);
+
+    std::array<SystemPayload, std::size(systemFiles)> files;
+    uint64_t remaining = 2 * capacity;
+    for (mz_uint index = 0; index < mz_zip_reader_get_num_files(&zip); ++index) {
+        char name[64];
+        const auto n = mz_zip_reader_get_filename(&zip, index, name, sizeof name);
+        if (!n || n >= sizeof name) continue;
+        const std::string_view path(name, n - 1);
+        const auto* match = std::find_if(std::begin(systemFiles), std::end(systemFiles),
+                                         [&](const SystemFile& entry) { return entry.zipPath == path; });
+        if (match == std::end(systemFiles)) continue;
+        auto& file = files[match - systemFiles];
+        if (!file.bytes.empty()) throw Error("The SYSPART ZIP has " + quoted(std::string(path)) + " twice.");
+
+        mz_zip_archive_file_stat info{};
+        if (!mz_zip_reader_file_stat(&zip, index, &info) || info.m_uncomp_size == 0 ||
+            info.m_uncomp_size > std::min(capacity, remaining) || mz_zip_reader_is_file_a_directory(&zip, index) ||
+            (info.m_external_attr >> 16 & 0170000) == 0120000)
+            throw Error("The SYSPART ZIP has an invalid " + quoted(std::string(path)) + ".");
+        remaining -= info.m_uncomp_size;
+        file.bytes.resize(size_t(info.m_uncomp_size));
+        if (!mz_zip_reader_extract_to_mem(&zip, index, file.bytes.data(), file.bytes.size(), 0))
+            throw Error("Could not read " + quoted(std::string(path)) + " from the SYSPART ZIP.");
+        file.mtime = info.m_time;
+    }
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (files[i].bytes.empty())
+            throw Error("The SYSPART ZIP needs " + quoted(systemFiles[i].zipPath) + ".");
+    }
+    return files;
+}
+
+std::string fontPath(int height) {
+    return "usr/QtPalmtop.rom/lib/fonts/lcfont_" + std::to_string(height * 10) + "_50_t10.qpf";
+}
 
 // Python's PurePosixPath parts, refusing what archive_path refuses.
 std::vector<std::string> archivePath(const std::string& name) {
@@ -87,7 +177,7 @@ struct Partition {
     }
 };
 
-// Checks a member and files it under its partition; nullptr when the archive has none of `parts`.
+// Checks a member and files it under its partition.
 Entry& addMember(std::vector<Partition*>& parts, const frondTar::Member& m) {
     const auto path = archivePath(m.name);
     Partition* part = nullptr;
@@ -223,7 +313,7 @@ std::map<std::string, std::vector<uint8_t>> lcFonts(int fd) {
     return fonts;
 }
 
-void writeMbr(const WriteFn& write, uint64_t total) {
+void writeMbr(const WriteFn& write, uint64_t total, const Layout& layout) {
     auto chs = [](uint64_t lba, uint8_t* out) {
         uint64_t cylinder = lba / (16 * 63);
         uint64_t head = (lba % (16 * 63)) / 63, sector = lba % 63;
@@ -233,7 +323,11 @@ void writeMbr(const WriteFn& write, uint64_t total) {
         out[2] = uint8_t(cylinder);
     };
     uint8_t mbr[sectorBytes]{};
-    const uint64_t parts[3][3] = {{hdd1Start, hdd2Start, 0x83}, {hdd2Start, hdd3Start, 0x83}, {hdd3Start, total, 0x0c}};
+    const uint64_t parts[3][3] = {
+        {hdd1Start, layout.hdd2Start, 0x83},
+        {layout.hdd2Start, layout.hdd3Start, 0x83},
+        {layout.hdd3Start, total, 0x0c},
+    };
     for (int i = 0; i < 3; ++i) {
         uint8_t* p = mbr + 446 + 16 * i;
         chs(parts[i][0], p + 1);
@@ -295,15 +389,32 @@ std::vector<frondExt3::Node> ext3Nodes(const Partition& part) {
 
 }  // namespace
 
-uint64_t imageSectors(int sizeGb) {
-    if (sizeGb < 4 || sizeGb > 32) return 0;
-    return sizeGb == 4 ? stockSectors : uint64_t(sizeGb) * 1'000'000'000ull / sectorBytes;
+std::optional<Model> modelFromDevice(std::string_view device) {
+    if (device == "sharp-zaurus-sl-c3000") return Model::slc3000;
+    if (device == "sharp-zaurus-sl-c3100") return Model::slc3100;
+    if (device == "sharp-zaurus-sl-c3200") return Model::slc3200;
+    return std::nullopt;
+}
+
+int defaultSizeGb(Model model) { return layoutFor(model).stockGb; }
+
+uint64_t imageSectors(int sizeGb) { return imageSectors(sizeGb, Model::slc3000); }
+
+uint64_t imageSectors(int sizeGb, Model model) {
+    const auto layout = layoutFor(model);
+    if (sizeGb < layout.stockGb || sizeGb > 32) return 0;
+    return sizeGb == layout.stockGb ? layout.stockSectors : uint64_t(sizeGb) * 1'000'000'000ull / sectorBytes;
 }
 
 void build(const Request& request, const WriteFn& rawWrite) {
-    const uint64_t sectors = imageSectors(request.sizeGb);
-    if (!sectors) throw Error("Zaurus CF size must be a whole number from 4 to 32 GB.");
-    if (request.hdd1Fd < 0) throw Error("Choose a Sharp HDD1 archive.");
+    const auto layout = layoutFor(request.model);
+    const uint64_t sectors = checkedSectors(request.sizeGb ? request.sizeGb : layout.stockGb, request.model);
+    const auto hdd2Start = layout.hdd2Start, hdd3Start = layout.hdd3Start;
+    const bool c3000 = request.model == Model::slc3000;
+    if (request.hdd1Fd < 0)
+        throw Error(c3000 ? "Choose a Sharp HDD1 archive." : "Choose a Sharp HDD1 archive or a TRIsoft SYSPART ZIP.");
+    if (!c3000 && (request.fontRomFd >= 0 || request.requireFonts))
+        throw Error("Use the CS0 dump as a separate boot input for this Zaurus model.");
     auto poll = [&] {
         if (request.cancelled && request.cancelled()) throw Cancelled();
     };
@@ -319,7 +430,7 @@ void build(const Request& request, const WriteFn& rawWrite) {
 
     const WriteFn write = sparse(rawWrite);
     const auto now = uint32_t(std::time(nullptr));
-    writeMbr(write, sectors);
+    writeMbr(write, sectors, layout);
     frondExt3::Writer hdd1(write, hdd1Start * sectorBytes, (hdd2Start - hdd1Start) / 2, now, "hdd1", poll);
     frondExt3::Writer hdd2(write, hdd2Start * sectorBytes, (hdd3Start - hdd2Start) / 2, now, "hdd2", poll);
     frondFat32::Writer hdd3(write, hdd3Start * sectorBytes, uint32_t(sectors - hdd3Start), uint32_t(hdd3Start), now, poll);
@@ -341,12 +452,6 @@ void build(const Request& request, const WriteFn& rawWrite) {
     std::vector<uint8_t> buffer(chunk);
     uint64_t replaced = 0;
     bool seedDone = false;
-
-    frondTar::FdReader file(request.hdd1Fd, report);
-    frondTar::PeekReader peek(file);
-    std::unique_ptr<frondTar::GzipReader> gunzip;
-    if (peek.gzipped()) gunzip = std::make_unique<frondTar::GzipReader>(peek);
-    frondTar::TarReader outer(gunzip ? static_cast<frondTar::Reader&>(*gunzip) : peek, limit(outerParts));
 
     // The factory seed: hdd2 and hdd3, read while its bytes go into hdd1.
     auto readSeed = [&](frondTar::Reader& source) {
@@ -397,31 +502,71 @@ void build(const Request& request, const WriteFn& rawWrite) {
         frondExt3::Writer& to_;
     };
 
-    frondTar::Member m;
-    while (outer.next(m)) {
-        auto& e = addMember(outerParts, m);
-        if (!m.isReg()) continue;
-        const auto font = fonts.find(e.path);
-        if (font != fonts.end() && m.size == 0) {
-            replaced += font->second.size();
-            e.content = hdd1.beginFile(font->second.size());
-            hdd1.fileData(font->second.data(), font->second.size());
-        } else if (e.path == factorySeed) {
-            e.content = hdd1.beginFile(uint64_t(m.size));
-            Tee tee(outer, hdd1);
-            readSeed(tee);
-            seedDone = true;
-        } else {
-            e.content = hdd1.beginFile(uint64_t(m.size));
-            while (const size_t n = outer.readData(buffer.data(), buffer.size())) hdd1.fileData(buffer.data(), n);
+    frondTar::FdReader file(request.hdd1Fd, report);
+    frondTar::PeekReader peek(file);
+    if (!c3000 && peek.zipped()) {
+        const auto files = readSystemZip(peek, p1.capacity);
+        std::vector<Partition*> systemParts{&p1, &p2};
+        for (size_t i = 0; i < files.size(); ++i) {
+            poll();
+            const auto& f = files[i];
+            frondTar::Member member;
+            member.name = systemFiles[i].diskPath;
+            member.size = int64_t(f.bytes.size());
+            member.mode = systemFiles[i].mode;
+            member.mtime = f.mtime;
+            auto& e = addMember(systemParts, member);
+            auto& ext3 = member.name.compare(0, 5, "hdd1/") == 0 ? hdd1 : hdd2;
+            e.content = ext3.beginFile(f.bytes.size());
+            ext3.fileData(f.bytes.data(), f.bytes.size());
+            ext3.endFile();
+            e.hasContent = true;
+            if (e.path == factorySeed) {
+                frondTar::MemoryReader seed(f.bytes.data(), f.bytes.size());
+                readSeed(seed);
+                seedDone = true;
+            }
         }
-        hdd1.endFile();
-        e.hasContent = true;
+        for (auto* part : systemParts) {
+            if (part->find(".sys")) continue;
+            frondTar::Member directory;
+            directory.name = part->name + "/.sys";
+            directory.type = '5';
+            directory.mode = 0755;
+            directory.mtime = files.front().mtime;
+            addMember(systemParts, directory);
+        }
+    } else {
+        std::unique_ptr<frondTar::GzipReader> gunzip;
+        if (peek.gzipped()) gunzip = std::make_unique<frondTar::GzipReader>(peek);
+        frondTar::TarReader outer(gunzip ? static_cast<frondTar::Reader&>(*gunzip) : peek, limit(outerParts));
+
+        frondTar::Member m;
+        while (outer.next(m)) {
+            auto& e = addMember(outerParts, m);
+            if (!m.isReg()) continue;
+            const auto font = fonts.find(e.path);
+            if (font != fonts.end() && m.size == 0) {
+                replaced += font->second.size();
+                e.content = hdd1.beginFile(font->second.size());
+                hdd1.fileData(font->second.data(), font->second.size());
+            } else if (e.path == factorySeed) {
+                e.content = hdd1.beginFile(uint64_t(m.size));
+                Tee tee(outer, hdd1);
+                readSeed(tee);
+                seedDone = true;
+            } else {
+                e.content = hdd1.beginFile(uint64_t(m.size));
+                while (const size_t n = outer.readData(buffer.data(), buffer.size())) hdd1.fileData(buffer.data(), n);
+            }
+            hdd1.endFile();
+            e.hasContent = true;
+        }
+        // The rest of a gzip archive, so its CRC is checked.
+        if (gunzip)
+            while (gunzip->read(buffer.data(), buffer.size())) {
+            }
     }
-    // The rest of a gzip archive, so its CRC is checked.
-    if (gunzip)
-        while (gunzip->read(buffer.data(), buffer.size())) {
-        }
 
     checkPartition(p1);
     const auto* list = p1.find(hdd1Files);
@@ -451,8 +596,8 @@ void build(const Request& request, const WriteFn& rawWrite) {
 
 void buildToFd(const Request& request, int outFd) {
     if (frondStorage::sizeOf(outFd) != 0) throw Error("The CF image must be written to a new, empty file.");
-    const uint64_t bytes = imageSectors(request.sizeGb) * sectorBytes;
-    if (!bytes) throw Error("Zaurus CF size must be a whole number from 4 to 32 GB.");
+    const int sizeGb = request.sizeGb ? request.sizeGb : defaultSizeGb(request.model);
+    const uint64_t bytes = checkedSectors(sizeGb, request.model) * sectorBytes;
     if (ftruncate(outFd, off_t(bytes)) != 0) throw Error("Could not make the CF image. Check the storage space.");
     build(request, [outFd](uint64_t offset, const uint8_t* data, size_t size) {
         if (!frondStorage::writeAllAt(outFd, data, size, offset))
@@ -464,10 +609,12 @@ void buildToFd(const Request& request, int outFd) {
 
 int cliMain(const std::vector<std::string>& args) {
     std::string hdd1, fontRom, output;
-    int sizeGb = 4;
+    std::optional<int> sizeGb;
+    Model model = Model::slc3000;
     bool requireFonts = false, progress = false;
     auto usage = [] {
-        std::cerr << "Usage: frond --zaurus-cf --hdd1 FILE [--size-gb 4-32] [--font-rom FILE] [--require-fonts] "
+        std::cerr << "Usage: frond --zaurus-cf --hdd1 FILE [--device MODEL] [--size-gb N] "
+                     "[--font-rom FILE] [--require-fonts] "
                      "[--progress] --output FILE"
                   << std::endl;
         return 2;
@@ -477,6 +624,10 @@ int cliMain(const std::vector<std::string>& args) {
         const bool hasValue = i + 1 < args.size();
         if (a == "--hdd1" && hasValue) {
             hdd1 = args[++i];
+        } else if (a == "--device" && hasValue) {
+            const auto selected = modelFromDevice(args[++i]);
+            if (!selected) return usage();
+            model = *selected;
         } else if (a == "--font-rom" && hasValue) {
             fontRom = args[++i];
         } else if (a == "--output" && hasValue) {
@@ -497,7 +648,8 @@ int cliMain(const std::vector<std::string>& args) {
 
     std::filesystem::path temp;
     try {
-        if (!imageSectors(sizeGb)) throw Error("Zaurus CF size must be a whole number from 4 to 32 GB.");
+        const int requestedSize = sizeGb.value_or(defaultSizeGb(model));
+        checkedSectors(requestedSize, model);
         std::error_code ec;
         if (std::filesystem::exists(std::filesystem::symlink_status(output, ec)))
             throw Error("The output already exists: " + output);
@@ -514,7 +666,8 @@ int cliMain(const std::vector<std::string>& args) {
         request.hdd1Size = frondStorage::sizeOf(in.fd);
         request.fontRomFd = font.fd;
         request.requireFonts = requireFonts;
-        request.sizeGb = sizeGb;
+        request.sizeGb = requestedSize;
+        request.model = model;
         int last = -1;
         if (progress)
             request.progress = [&](uint64_t done, uint64_t total) {

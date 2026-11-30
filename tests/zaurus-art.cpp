@@ -204,6 +204,23 @@ int main(int argc, char** argv) {
             }
         }
     }
+    const auto keyboard = ZaurusLayout{ZaurusStyle::clamshell, {}, {},
+        {0, 0, zaurusKeyboardWidth, zaurusKeyboardHeight}, {}};
+    Image akita(zaurusKeyboardWidth, zaurusKeyboardHeight);
+    Image borzoi(zaurusKeyboardWidth, zaurusKeyboardHeight);
+    Image terrier(zaurusKeyboardWidth, zaurusKeyboardHeight);
+    drawZaurusControls(akita.renderer, keyboard, {}, deviceTypeAkita);
+    drawZaurusControls(borzoi.renderer, keyboard, {}, deviceTypeBorzoi);
+    drawZaurusControls(terrier.renderer, keyboard, {}, deviceTypeTerrier);
+    assert(borzoi.pixel(10, 240)[0] < akita.pixel(10, 240)[0]);
+    assert(akita.pixel(10, 240)[0] < terrier.pixel(10, 240)[0]);
+    assert(terrier.pixel(22, 67)[0] < akita.pixel(22, 67)[0]);
+    if (!out.empty()) {
+        akita.save(out + "/sl-c1000-keyboard.png");
+        borzoi.save(out + "/sl-c3100-keyboard.png");
+        terrier.save(out + "/sl-c3200-keyboard.png");
+    }
+
     std::printf("zaurus art: %zu keys, matrix, geometry, layouts and held keys pass\n",art.count);
     if(out.empty())return 0;
 

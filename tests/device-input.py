@@ -136,7 +136,8 @@ class DeviceInputTest(unittest.TestCase):
                           'palm-m100', 'palm-m105', 'palm-m125', 'palm-m500', 'ibm-workpad-c500',
                           'palm-iiic', 'palm-m505', 'palm-m515', 'palm-m130', 'palm-m520',
                           'alphasmart-dana', 'alphasmart-dana-wireless', 'tapwave-zodiac-2', 'tapwave-zodiac-1', 'sony-clie-t415',
-                          'hp-ipaq-210', 'hp-ipaq-rx1950', 'sharp-zaurus-sl-c3000', 'psion-revo', 'psion-revo-plus', 'psion-revo-618c',
+                          'hp-ipaq-210', 'hp-ipaq-rx1950', 'sharp-zaurus-sl-c3000', 'sharp-zaurus-sl-c1000',
+                          'sharp-zaurus-sl-c3100', 'sharp-zaurus-sl-c3200', 'psion-revo', 'psion-revo-plus', 'psion-revo-618c',
                           'hp-ipaq-h4350'])
         by_name = {p['name']: p for p in data['profiles']}
         zire = by_name['palm-zire-72']
@@ -162,6 +163,10 @@ class DeviceInputTest(unittest.TestCase):
         self.assertEqual(by_name['hp-ipaq-h4350']['status'], 'reserved')
         self.assertEqual(by_name['sharp-zaurus-sl-c3000']['status'], 'staged')
         zaurus = by_name['sharp-zaurus-sl-c3000']
+        for model in ('c1000', 'c3100', 'c3200'):
+            sibling = by_name['sharp-zaurus-sl-' + model]
+            self.assertEqual((sibling['cohort'], sibling['raw_nand_bytes'], sibling['cpu_hz']),
+                             ('spitz-nand', 138412032, 416000000))
         self.assertTrue(zaurus['sd_slot'])
         self.assertEqual((zaurus['sd_min_bytes'], zaurus['sd_max_bytes']), (32 << 20, 2048 << 20))
         colour = {p['name'] for p in data['profiles'] if p['colour_lcd']}

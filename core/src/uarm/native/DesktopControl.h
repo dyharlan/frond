@@ -200,7 +200,7 @@ class DesktopControl {
                 try {
                     if (command == "save")
                         deferred = startSave(ctx, request.argument, request.id, result);
-                    else if (command == "zaurus-pc-link-close" && ctx.soc->GetDeviceType() == deviceTypeSpitz) {
+                    else if (command == "zaurus-pc-link-close" && deviceTypeIsZaurus5(ctx.soc->GetDeviceType())) {
                         zaurusPcLink.BeginClose();
                         pcLinkCloseRequest = request.id;
                         deferred = true;
@@ -594,7 +594,7 @@ class DesktopControl {
             return {false, "busy", "Eject the CF network card first."};
         if (command == "cf-insert") {
             if (inserted) return {false, "busy", "Eject the current CF card before replacing it."};
-            const auto result = frondNative::loadSdImage(ctx.sessionFolder, deviceTypeSpitz, path, sdProgress(job), 1, true);
+            const auto result = frondNative::loadSdImage(ctx.sessionFolder, ctx.soc->GetDeviceType(), path, sdProgress(job), 1, true);
             if (!result.ok) return {false, result.code, result.message};
             protect = false;
         } else if (command == "cf-put-in") {
@@ -605,7 +605,7 @@ class DesktopControl {
             const auto description = ejected ? path.substr(0, path.size() - suffix.size()) : path;
             if (!frondNative::parsePutIn(description, identity, readOnly))
                 return {false, "argument", "Use the card's 64-digit identity, then protected or writable."};
-            const auto result = frondNative::openFileCard(ctx.sessionFolder, frondMachine::kindCf, deviceTypeSpitz, identity);
+            const auto result = frondNative::openFileCard(ctx.sessionFolder, frondMachine::kindCf, ctx.soc->GetDeviceType(), identity);
             if (!result.ok) return {false, result.code, result.message};
             protect = readOnly;
             if (ejected) return {true, "ejected", "CF card is ready to reinsert."};
@@ -808,13 +808,13 @@ class DesktopControl {
     }
     Reply dispatch(commands::Context& ctx, const std::string& command, const std::string& path, const std::string& job) {
         if (command.rfind("zaurus-pc-link-", 0) == 0) {
-            if (ctx.soc->GetDeviceType() != deviceTypeSpitz || !ctx.usb)
+            if (!deviceTypeIsZaurus5(ctx.soc->GetDeviceType()) || !ctx.usb)
                 return {false, "unsupported", "This command requires a Zaurus SL-C3000."};
             auto result = zaurusPcLink.Command(*ctx.usb, static_cast<SocPXA&>(*ctx.soc), command, path);
             return {result.ok, std::move(result.code), std::move(result.message)};
         }
         if (command.rfind("cf-", 0) == 0 || command == "zaurus-install") {
-            if (ctx.soc->GetDeviceType() != deviceTypeSpitz)
+            if (!deviceTypeIsZaurus5(ctx.soc->GetDeviceType()))
                 return {false, "unsupported", "This command requires a Zaurus SL-C3000."};
             auto& spitz = static_cast<SocPXA&>(*ctx.soc);
             if (command != "zaurus-install") return dispatchCompactFlash(ctx, spitz, command, path, job);
@@ -846,7 +846,7 @@ class DesktopControl {
             revo && (command == "install" || command == "launch-app" || command.rfind("psion-", 0) == 0))
             return dispatchPsion(ctx, *revo, command, path, job);
         if (command == "zaurus-usb-host") {
-            if (ctx.soc->GetDeviceType() != deviceTypeSpitz)
+            if (!deviceTypeIsZaurus5(ctx.soc->GetDeviceType()))
                 return {false, "unsupported", "This command requires a Zaurus SL-C3000."};
             auto& spitz = static_cast<SocPXA&>(*ctx.soc);
             if (!path.empty() && path != "off" && ctx.usb && ctx.usb->Host())
@@ -856,7 +856,7 @@ class DesktopControl {
             return {true, "zaurus-usb-host", spitz.SpitzUsbHostState()};
         }
         if (command == "zaurus-cf-network") {
-            if (ctx.soc->GetDeviceType() != deviceTypeSpitz)
+            if (!deviceTypeIsZaurus5(ctx.soc->GetDeviceType()))
                 return {false, "unsupported", "This command requires a Zaurus SL-C3000."};
             auto& spitz = static_cast<SocPXA&>(*ctx.soc);
             if (!path.empty()) {
@@ -881,7 +881,7 @@ class DesktopControl {
             return {true, "zaurus-cf-network", spitz.SpitzCfNetworkState()};
         }
         if (command == "zaurus-sd-family") {
-            if (ctx.soc->GetDeviceType() != deviceTypeSpitz)
+            if (!deviceTypeIsZaurus5(ctx.soc->GetDeviceType()))
                 return {false, "unsupported", "This command requires a Zaurus SL-C3000."};
             auto& spitz = static_cast<SocPXA&>(*ctx.soc);
             if (!path.empty()) {
@@ -988,7 +988,7 @@ class DesktopControl {
         }
         if (command == "device-state") return {true, "device", deviceProfile5(ctx.soc->GetDeviceType())->name};
         if (command == "zaurus-hardware" || command == "zaurus-lid" || command == "zaurus-battery-door") {
-            if (ctx.soc->GetDeviceType() != deviceTypeSpitz)
+            if (!deviceTypeIsZaurus5(ctx.soc->GetDeviceType()))
                 return {false, "unsupported", "This device has no Zaurus hardware controls."};
             auto& spitz = *static_cast<SocPXA*>(ctx.soc);
             if (command == "zaurus-lid") {
@@ -1253,7 +1253,7 @@ class DesktopControl {
             return {true, "hold", ctx.soc->HoldSwitchOn() ? "on" : "off"};
         }
         if (command == "zaurus-remote-state" || command == "zaurus-remote" || command == "zaurus-remote-key") {
-            if (ctx.soc->GetDeviceType() != deviceTypeSpitz)
+            if (!deviceTypeIsZaurus5(ctx.soc->GetDeviceType()))
                 return {true, "zaurus-remote", "unavailable"};
             auto& spitz = *static_cast<SocPXA*>(ctx.soc);
             if (command == "zaurus-remote") {
@@ -1277,7 +1277,7 @@ class DesktopControl {
             return {true, "headphones", !ctx.soc->HeadphonesSupported() ? "unavailable" : ctx.soc->HeadphonesIn() ? "in" : "out"};
         if (command == "headphones" || command == "headphones-preference") {
             if (path != "in" && path != "out") return {false, "argument", "Use in or out."};
-            if (command == "headphones-preference" && ctx.soc->GetDeviceType() == deviceTypeSpitz &&
+            if (command == "headphones-preference" && deviceTypeIsZaurus5(ctx.soc->GetDeviceType()) &&
                 static_cast<SocPXA*>(ctx.soc)->SpitzRemoteInserted()) return {true, "headphones", "in"};
             if (!ctx.soc->HeadphonesSupported() || !ctx.soc->SetHeadphones(path == "in"))
                 return {false, "unsupported", "This device has no headphone jack that can be set."};
@@ -1401,7 +1401,7 @@ class DesktopControl {
         }
         if (command == "usb-state") return {true, "usb", UsbState(ctx)};
         if (command == "usb-mode") {
-            if (ctx.soc->GetDeviceType() == deviceTypeSpitz && ctx.usb) {
+            if (deviceTypeIsZaurus5(ctx.soc->GetDeviceType()) && ctx.usb) {
                 auto* spitz = static_cast<SocPXA*>(ctx.soc);
                 ctx.usbError.clear();
                 bool started = true;
@@ -1641,7 +1641,7 @@ class DesktopControl {
             frondNative::CardIdentity identity{};
             bool protect = false;
             const std::string_view suffix = " ejected";
-            const bool ejected = ctx.soc->GetDeviceType() == deviceTypeSpitz && frondMachine::endsWith(path, suffix);
+            const bool ejected = deviceTypeIsZaurus5(ctx.soc->GetDeviceType()) && frondMachine::endsWith(path, suffix);
             const auto description = ejected ? path.substr(0, path.size() - suffix.size()) : path;
             if (!frondNative::parsePutIn(description, identity, protect))
                 return {false, "argument", "Use the card's 64-digit identity, then protected or writable."};
@@ -1724,7 +1724,7 @@ class DesktopControl {
             return {true, "databases", text};
         }
         if (command == "guest-orientation") {
-            if (ctx.soc->GetDeviceType() == deviceTypeSpitz)
+            if (deviceTypeIsZaurus5(ctx.soc->GetDeviceType()))
                 return {true, "orientation", ctx.soc->SpitzSwivelled() ? "portrait" : "landscape"};
             // The Zodiac's comes from how its display scans the frame out, which the OS sets with it.
             if (ctx.soc->FrameQuarterTurn()) {

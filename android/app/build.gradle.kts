@@ -304,11 +304,17 @@ val buildHostStorage = tasks.register<Exec>("buildHostStorage") {
     val jni = File(projectDir, "src/main/cpp/CardStorageJni.cpp")
     val zaurusJni = File(projectDir, "src/main/cpp/ZaurusCfJni.cpp")
     val common = File(coreSource, "src/common")
+    val uarm = File(coreSource, "src/uarm/uarm")
+    val zaurusNand = File(uarm, "spitz_nand_image.cpp")
     val zaurusSources = listOf("TarStream", "Ext3Writer", "Fat32Writer", "ZaurusCf")
         .joinToString(" ") { "\"$common/storage/$it.cpp\"" }
     val jdk = File(System.getProperty("java.home"))
     inputs.file(jni)
     inputs.file(zaurusJni)
+    inputs.file(zaurusNand)
+    inputs.file(File(uarm, "spitz_nand.h"))
+    inputs.file(File(common, "device_type5.h"))
+    inputs.file(File(common, "device_profile5.h"))
     inputs.dir(File(common, "storage"))
     inputs.file(File(common, "zip/miniz.c"))
     outputs.file(File(hostStorage, "libfrondcard.so"))
@@ -316,7 +322,8 @@ val buildHostStorage = tasks.register<Exec>("buildHostStorage") {
     commandLine("sh", "-c",
         "cc -std=gnu99 -O1 -fPIC -I\"$common\" -c \"$common/zip/miniz.c\" -o \"$hostStorage/miniz.o\" && " +
         "c++ -std=c++17 -O1 -g -fPIC -shared -Wall -Wextra -Wno-unused-parameter " +
-        "-I\"$jdk/include\" -I\"$jdk/include/linux\" -I\"$common\" \"$jni\" \"$zaurusJni\" $zaurusSources " +
+        "-I\"$jdk/include\" -I\"$jdk/include/linux\" -I\"$common\" -I\"$uarm\" " +
+        "\"$jni\" \"$zaurusJni\" \"$zaurusNand\" $zaurusSources " +
         "\"$hostStorage/miniz.o\" " +
         "-o \"$hostStorage/libfrondcard.so\"")
 }

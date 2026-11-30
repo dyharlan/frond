@@ -9,12 +9,10 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 # Devices the desktop runs that the Android app has no controls for yet. They stay out of its list.
 DESKTOP_ONLY = set()
-# Devices with their own Android setup outside the shared firmware picker.
-ANDROID_SETUP = {'sharp-zaurus-sl-c3000'}
 
 
 def outputs(profiles):
-    available = [p for p in profiles['profiles'] if (p['available'] or p['name'] in ANDROID_SETUP)
+    available = [p for p in profiles['profiles'] if (p['available'] or p['cohort'] == 'spitz-nand')
                  and p['name'] not in DESKTOP_ONLY]
     fields = {
         'id': 'name', 'label': 'display_name', 'group': 'group', 'released': 'released', 'cohort': 'cohort', 'norSize': 'nor_bytes', 'nandSize': 'raw_nand_bytes',

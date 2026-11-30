@@ -42,7 +42,19 @@ enum DeviceType5 {
     deviceTypePilotOriginal2MbUpgrade = 37,
     deviceTypeZire31 = 38,
     deviceTypePalmZ22 = 39,
+    deviceTypeAkita = 40,
+    deviceTypeBorzoi = 41,
+    deviceTypeTerrier = 42,
     deviceTypeInvalid = -1
 };
+
+inline constexpr bool deviceTypeIsZaurus5(int deviceType) {
+    return deviceType == deviceTypeSpitz || deviceType == deviceTypeAkita ||
+           deviceType == deviceTypeBorzoi || deviceType == deviceTypeTerrier;
+}
+
+inline constexpr bool deviceTypeHasZaurusMicrodrive5(int deviceType) {
+    return deviceTypeIsZaurus5(deviceType) && deviceType != deviceTypeAkita;
+}
 
 #endif  // _DEVICE_TYPE5_H_

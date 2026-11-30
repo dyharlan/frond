@@ -15,14 +15,17 @@
 namespace frondFirmware {
 // The devices the desktop starts. Settings and the core get the device's fixed name from
 // device_profile5.h, never this enum.
-enum class Device { automatic = -1, tx = deviceTypeTX, e2 = deviceTypeE2, zire31 = deviceTypeZire31, z22 = deviceTypePalmZ22, zire72 = deviceTypeZire72, zaurus = deviceTypeSpitz };
+enum class Device { automatic = -1, tx = deviceTypeTX, e2 = deviceTypeE2, zire31 = deviceTypeZire31, z22 = deviceTypePalmZ22, zire72 = deviceTypeZire72,
+                    zaurus = deviceTypeSpitz, zaurusC1000 = deviceTypeAkita,
+                    zaurusC3100 = deviceTypeBorzoi, zaurusC3200 = deviceTypeTerrier };
 // The Dana and the Dana Wireless share one board, ROM, art and keyboard.
-inline bool isZaurus(Device device) { return device == Device::zaurus; }
+inline bool isZaurus(Device device) { return deviceTypeIsZaurus5(int(device)); }
+inline bool hasZaurusMicrodrive(Device device) { return deviceTypeHasZaurusMicrodrive5(int(device)); }
 inline bool isDana(Device device) { return device != Device::automatic && deviceTypeIsDana5(int(device)); }
 inline const auto devices = [] {
     std::vector<Device> result;
     for (const auto& p : deviceProfiles5)
-        if (p.frontend.available || p.deviceType == deviceTypeSpitz) result.push_back(static_cast<Device>(p.deviceType));
+        if (p.frontend.available || deviceTypeIsZaurus5(p.deviceType)) result.push_back(static_cast<Device>(p.deviceType));
     return result;
 }();
 

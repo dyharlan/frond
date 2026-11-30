@@ -83,7 +83,7 @@
 
 SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, const uint32_t romSize,
                uint8_t *nandContent, size_t nandSize, int gdbPort, uint_fast8_t socRev,
-               bool deferSpitzBoot) {
+               bool deferSpitzBoot, bool spitzFactoryReset) {
     RomInfo5 romInfo(romData, romSize);
     const auto* variant = romInfo.GetFirmwareVariant();
     disableSleep = variant && variant->deviceType == deviceType && variant->disableSleep;
@@ -91,7 +91,7 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
     struct Reschedule rescheduleCb = {.rescheduleCb = RescheduleCB, .ctx = this};
     struct GetEmuTime getEmuTime = {.getTimeF = GetTimeCB, .userdata = this};
 
-    const bool spitz = deviceType == deviceTypeSpitz;
+    const bool spitz = deviceTypeIsZaurus5(deviceType);
     const bool zire31 = deviceType == deviceTypeZire31;
     if (spitz) socRev = 2;
     this->socRev = socRev;
@@ -464,7 +464,8 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
         deviceObserveSpitzSdPower(dev, [](void* context) {
             static_cast<SocPXA*>(context)->OnSpitzSdPowerChanged();
         }, this);
-        spitzDirectBoot = *static_cast<const uint32_t*>(romData) == UINT32_MAX;
+        spitzDirectBoot = deviceType != deviceTypeSpitz ||
+                          *static_cast<const uint32_t*>(romData) == UINT32_MAX;
         pxaGpioSetPolledInput(gpio, 22, [](void* context) {
             auto* self = static_cast<SocPXA*>(context);
             const uint64_t now = self->GetTime() + self->scheduler->ElapsedNsec(
@@ -491,7 +492,7 @@ SocPXA::SocPXA(enum DeviceType5 deviceType, uint32_t ramSize, void *romData, con
 
     if (!powerOnState->Save(*this)) ERR("failed to capture power-on state");
     SdEject();
-    if (spitzDirectBoot && !deferSpitzBoot) BootSpitzKernel(true);
+    if (spitzDirectBoot && !deferSpitzBoot) BootSpitzKernel(true, spitzFactoryReset);
 }
 
 bool SocPXA::MountMicrodrive(const char* path, bool writable, const char* mediaId) {
@@ -582,7 +583,7 @@ void SocPXA::SetCompactFlashSwapOnLoad(bool allow) {
 }
 
 bool SocPXA::SetSpitzMmcCard(bool legacyMmc) {
-    if (GetDeviceType() != deviceTypeSpitz || (cardInserted && SpitzMmcCard() != legacyMmc)) return false;
+    if (!deviceTypeIsZaurus5(GetDeviceType()) || (cardInserted && SpitzMmcCard() != legacyMmc)) return false;
     vsdSetLegacyMmc(vSD, legacyMmc);
     return true;
 }
@@ -613,19 +614,32 @@ void SocPXA::ConfigureSpitzMemoryAndClocks() {
     pxaPwrClkSetClockConfig(pwrClk, 0x9);
 }
 
-void SocPXA::BootSpitzKernel(bool rtcReset) {
+void SocPXA::BootSpitzKernel(bool rtcReset, bool factoryReset) {
     constexpr uint32_t paramsOffset = 0x100;
     constexpr uint32_t imageOffset = 0x800000;
     constexpr uint32_t stockMachineId = 0x135;
-    std::string cmdline =
-        "console=ttyS0 root=/dev/mtdblock2 "
-        "mtdparts=sharpsl-nand:7168k@0k(smf),5120k@7168k(root),-(home) "
-        "jffs2_orphaned_inodes=delete RTC_RESET=";
+    const auto image = nandGetData(nand);
+    const auto* raw = static_cast<const uint8_t*>(image.data);
+    SpitzNandInfo info;
+    // Older SL-C3000 images can boot with the stock partition sizes.
+    if (!spitzReadNandInfo(raw, image.size, info)) {
+        if (GetDeviceType() != deviceTypeSpitz) ERR("invalid Zaurus NAND partition table");
+        info.bootBytes = 7u << 20;
+        info.rootBytes = 5u << 20;
+    }
+    const auto bootK = std::to_string(info.bootBytes / 1024);
+    const auto rootK = std::to_string(info.rootBytes / 1024);
+    // The sibling MTD parser puts word fields directly after the partition names.
+    // "flash", "root" and "home" occupy 16 bytes including their terminators.
+    const char* bootLabel = GetDeviceType() == deviceTypeSpitz ? "smf" : "flash";
+    std::string cmdline = "console=ttyS0 root=/dev/mtdblock2 mtdparts=sharpsl-nand:" +
+                          bootK + "k@0k(" + bootLabel + ")," + rootK + "k@" + bootK +
+                          "k(root),-(home) jffs2_orphaned_inodes=delete RTC_RESET=";
     cmdline += rtcReset ? '1' : '0';
     cmdline += " EQUIPMENT=4 LOGOLANG=1 DEFYEAR=2005 LOGO=1 LAUNCH=q";
+    if (factoryReset) cmdline += " ZAURUS_RESET=HARD";
     std::vector<uint8_t> kernel;
-    const auto image = nandGetData(nand);
-    if (!spitzExtractKernel(static_cast<const uint8_t*>(image.data), image.size, kernel) ||
+    if (!spitzExtractKernel(raw, image.size, kernel) ||
         kernel.size() > ramSize - imageOffset) {
         ERR("Spitz NAND does not contain a stock zImage");
     }
@@ -677,7 +691,7 @@ void SocPXA::SuspendTimerInterrupts(bool suspendInterrupts) {
 }
 
 bool SocPXA::LcdEnabled() {
-    if (GetDeviceType() == deviceTypeSpitz &&
+    if (deviceTypeIsZaurus5(GetDeviceType()) &&
         (PowerSleeping() || !pxaPwrClkLcdHz(pwrClk) || !deviceSpitzPanelBrightness(dev))) return false;
     return pxaLcdIsEnabled(lcd) && devicePanelEnabled(dev);
 }
@@ -717,7 +731,7 @@ bool SocPXA::GetSpitzPower(SpitzPowerState& state) const {
 int SocPXA::HeadphoneDetectPin() const {
     const auto type = deviceGetType(dev);
     // The T|X DAL at 0x200960c8 and the E2 DAL at 0x200a3df6 read these pins.
-    if (type == deviceTypeSpitz) return 116;
+    if (deviceTypeIsZaurus5(type)) return 116;
     if (type == deviceTypeTX) return 107;
     if (type == deviceTypeZire31 || deviceProfileIsE2Board5(type)) return 12;
     return -1;
@@ -725,7 +739,7 @@ int SocPXA::HeadphoneDetectPin() const {
 
 bool SocPXA::HeadphonesSupported() const {
     const auto type = deviceGetType(dev);
-    return type == deviceTypeSpitz || deviceProfileHasPalmBoardInputs5(type);
+    return deviceTypeIsZaurus5(type) || deviceProfileHasPalmBoardInputs5(type);
 }
 
 void SocPXA::ApplyHeadphones() {
@@ -736,7 +750,7 @@ void SocPXA::ApplyHeadphones() {
 
 bool SocPXA::SetHeadphones(bool in) {
     if (!HeadphonesSupported()) return false;
-    if (GetDeviceType() == deviceTypeSpitz) deviceSetSpitzRemote(dev, false);
+    if (deviceTypeIsZaurus5(GetDeviceType())) deviceSetSpitzRemote(dev, false);
     headphones = in;
     ApplyHeadphones();
     return true;
@@ -745,14 +759,14 @@ bool SocPXA::SetHeadphones(bool in) {
 bool SocPXA::SpitzRemoteInserted() const { return deviceSpitzRemoteInserted(dev); }
 
 void SocPXA::SetSpitzRemote(bool inserted) {
-    if (GetDeviceType() != deviceTypeSpitz || SpitzRemoteInserted() == inserted) return;
+    if (!deviceTypeIsZaurus5(GetDeviceType()) || SpitzRemoteInserted() == inserted) return;
     deviceSetSpitzRemote(dev, inserted);
     headphones = false;
     ApplyHeadphones();
 }
 
 bool SocPXA::SetSpitzRemoteKey(SpitzRemoteKey key, bool down) {
-    return GetDeviceType() == deviceTypeSpitz && deviceSetSpitzRemoteKey(dev, key, down);
+    return deviceTypeIsZaurus5(GetDeviceType()) && deviceSetSpitzRemoteKey(dev, key, down);
 }
 
 bool SocPXA::SetHoldSwitch(bool on) {
@@ -779,7 +793,7 @@ uint32_t SocPXA::DispatchTicks(uint32_t clientType, uint32_t batchedTicks) {
 
         case SCHEDULER_TASK_LCD: {
             const auto type = GetDeviceType();
-            if (type == deviceTypeSpitz)
+            if (deviceTypeIsZaurus5(type))
                 pxaLcdTickSpitz(lcd, GetTime(), pxaPwrClkLcdHz(pwrClk),
                                 deviceSpitzPanelBrightness(dev), deviceSpitzPanelQvga(dev));
             else {
@@ -1035,14 +1049,14 @@ void SocPXA::ResumePowerSleep25x() {
 void SocPXA::OnSetAudioQueue(struct AudioQueue *audioQueue) {
     if (fastAudio) fastAudio->SetQueue(audioQueue);
     const auto device = GetDeviceType();
-    const bool pcmOff = !pcmEnabled && (device == deviceTypeTG50 || device == deviceTypeSpitz);
+    const bool pcmOff = !pcmEnabled && (device == deviceTypeTG50 || deviceTypeIsZaurus5(device));
     const bool fenced = audioOutputFenced || checkpointFenceDepth || fastAudioRouted ||
                         (fastAudio && fastAudio->OutputFenced());
     deviceSetAudioQueue(dev, pcmOff || fenced ? nullptr : audioQueue);
 }
 
 void SocPXA::OnSetPcmOutputEnabled() {
-    if (GetDeviceType() == deviceTypeTG50 || GetDeviceType() == deviceTypeSpitz) RestoreFastAudioRoute();
+    if (GetDeviceType() == deviceTypeTG50 || deviceTypeIsZaurus5(GetDeviceType())) RestoreFastAudioRoute();
     if (fastAudio) fastAudio->RestartOutput();
     SchedulePcmTask();
 }
@@ -1109,7 +1123,7 @@ void SocPXA::ApplySdWriteProtect(bool inserted) {
     vsdSetWriteProtect(vSD, locked);
     if (type == deviceTypeZire31) return;
     // Sharp's stock pxa_sd_write_protected reads an active-high switch on GPIO81.
-    const unsigned pin = type == deviceTypeSpitz ? 81 : (deviceProfileIsE2Board5(type) ? 51 : 115);
+    const unsigned pin = deviceTypeIsZaurus5(type) ? 81 : (deviceProfileIsE2Board5(type) ? 51 : 115);
     pxaGpioSetState(gpio, pin, locked);
 }
 
@@ -1122,12 +1136,12 @@ void SocPXA::OnSdInsert() {
     EjectPalmWifi();
     vsdReset(vSD, sdCardSectorCount());
     ApplySdWriteProtect(true);
-    if (GetDeviceType() != deviceTypeSpitz || deviceSpitzSdPowered(dev)) pxaMmcInsert(mmc, vSD);
+    if (!deviceTypeIsZaurus5(GetDeviceType()) || deviceSpitzSdPowered(dev)) pxaMmcInsert(mmc, vSD);
     deviceSetSdCardInserted(dev, true);
 }
 
 void SocPXA::OnSdRemount() {
-    if (GetDeviceType() == deviceTypeSpitz) {
+    if (deviceTypeIsZaurus5(GetDeviceType())) {
         pxaMmcRestoreMemoryCard(mmc, deviceSpitzSdPowered(dev) ? vSD : nullptr);
         deviceSetSdCardInserted(dev, true);
     } else {
@@ -1199,7 +1213,7 @@ std::string SocPXA::SpitzUsbHostState() const {
 }
 
 bool SocPXA::SetUsbTestCable(bool connected) {
-    if (GetDeviceType() == deviceTypeSpitz) {
+    if (deviceTypeIsZaurus5(GetDeviceType())) {
         if (connected && SpitzUsbDriveAttached()) return false;
         spitzUsbCableAttached = connected;
         pxaGpioSetState(gpio, spitzUsbVbus, connected);
@@ -1222,7 +1236,7 @@ bool SocPXA::SetUsbTestCable(bool connected) {
 }
 
 bool SocPXA::UsbTestCableAttached() {
-    if (GetDeviceType() == deviceTypeSpitz) return spitzUsbCableAttached;
+    if (deviceTypeIsZaurus5(GetDeviceType())) return spitzUsbCableAttached;
     if (GetDeviceType() == deviceTypeTG50) return deviceTg50UsbCableAttached(dev);
     if (GetDeviceType() == deviceTypeZire31) return deviceZire31UsbCableAttached(dev);
     const int pin=UsbDetectPin(GetDeviceType());
@@ -1237,17 +1251,17 @@ void SocPXA::KickUsbHost() {
 void SocPXA::OnTouch(int x, int y) { deviceTouch(dev, x, y); }
 
 bool SocPXA::SetSpitzLid(bool closed, bool swivelled) {
-    if (deviceGetType(dev) != deviceTypeSpitz) return false;
+    if (!deviceTypeIsZaurus5(deviceGetType(dev))) return false;
     deviceSetSpitzLid(dev, closed, swivelled);
     return true;
 }
 
 bool SocPXA::SpitzLidClosed() const {
-    return deviceGetType(dev) == deviceTypeSpitz && deviceSpitzLidClosed(dev);
+    return deviceTypeIsZaurus5(deviceGetType(dev)) && deviceSpitzLidClosed(dev);
 }
 
 bool SocPXA::SpitzSwivelled() const {
-    return deviceGetType(dev) == deviceTypeSpitz && deviceSpitzSwivelled(dev);
+    return deviceTypeIsZaurus5(deviceGetType(dev)) && deviceSpitzSwivelled(dev);
 }
 
 bool SocPXA::HoldKeyEvent(const KeyEvent& event) {
@@ -1269,7 +1283,7 @@ bool SocPXA::HoldKeyEvent(const KeyEvent& event) {
 }
 
 void SocPXA::OnEngageKey(KeyId key, bool down) {
-    if (key >= keyIdPadUp && key <= keyIdPadHold && GetDeviceType() != deviceTypeSpitz) {
+    if (key >= keyIdPadUp && key <= keyIdPadHold && !deviceTypeIsZaurus5(GetDeviceType())) {
         // The pad's buttons only reach the guest through the pad.
         if (gamepad.Key(key, down, GetTime())) RescheduleCB(this, RESCHEDULE_TASK_UART);
         SyncGamepadLine();
@@ -1301,7 +1315,7 @@ void SocPXA::OnBeforeReset() {
     resetHold = deviceHoldSwitchOn(dev);
     resetSpitzLidClosed = SpitzLidClosed();
     resetSpitzSwivelled = SpitzSwivelled();
-    if (GetDeviceType() == deviceTypeSpitz) resetSpitzMmcCard = SpitzMmcCard();
+    if (deviceTypeIsZaurus5(GetDeviceType())) resetSpitzMmcCard = SpitzMmcCard();
     deviceBeginReset(dev);
 }
 
@@ -1310,13 +1324,13 @@ void SocPXA::OnReset() {
     resetSpitzMmcCard.reset();
     if (std::exchange(reinsertPalmWifi, false)) InsertPalmWifi();
     if (resetHold) deviceKey(dev, keyIdHold, true);
-    if (GetDeviceType() == deviceTypeSpitz) SetSpitzLid(resetSpitzLidClosed, resetSpitzSwivelled);
+    if (deviceTypeIsZaurus5(GetDeviceType())) SetSpitzLid(resetSpitzLidClosed, resetSpitzSwivelled);
     pxaLcdResetPaletteBuffer(lcd);
     if (nand) nandResetPageBuffer(nand);
     // RAM-backed stores retain their reset-pin cause and running RTC. A power-on
     // cause lets the small ROM invalidate the store on boards that request it.
     if (GetDeviceType() == deviceTypeZire31 || GetDeviceType() == deviceTypeZire72 ||
-        GetDeviceType() == deviceTypeTG50 || GetDeviceType() == deviceTypeSpitz) {
+        GetDeviceType() == deviceTypeTG50 || deviceTypeIsZaurus5(GetDeviceType())) {
         pxaPwrClkSetResetCause(pwrClk, powerOnReset ? 1 : 8);
         pxaRtcRestoreRetained(rtc, resetRtc);
     }
@@ -1379,7 +1393,7 @@ void SocPXA::OnLoad(SavestateLoader<ChunkType> &loader) {
     pxaI2sLoad(i2s, loader);
     pxaI2cLoad(i2c, loader, 0);
     pxaIcLoad(ic, loader);
-    if (GetDeviceType() == deviceTypeSpitz) {
+    if (deviceTypeIsZaurus5(GetDeviceType())) {
         // The current cable drives VBUS even if the saved session had a different cable.
         pxaGpioSetState(gpio, spitzUsbVbus, spitzUsbCableAttached);
         pxaGpioSetState(gpio, spitzUsbDeviceRole, !spitzOhci->Attached());
@@ -1390,7 +1404,7 @@ void SocPXA::OnLoad(SavestateLoader<ChunkType> &loader) {
     pxaMemCtrlrLoad(memCtrl, loader);
     pxaPwrClkLoad(pwrClk, loader);
     if (socRev == 2) pxaI2cLoad(pwrI2c, loader, 1);
-    if (GetDeviceType() == deviceTypeSpitz) {
+    if (deviceTypeIsZaurus5(GetDeviceType())) {
         auto chunk = loader.GetChunkOrFail(ChunkType::spitzRegulator, 0, "Spitz core regulator");
         if (!chunk) return;
         LoadChunkHelper helper(*chunk);
@@ -1424,7 +1438,7 @@ void SocPXA::OnLoad(SavestateLoader<ChunkType> &loader) {
     if (pxaI2sHasCodec(i2s))
         pxaI2sSetClockEnabled(i2s, pxaPwrClkI2sClock(pwrClk), false);
     deviceLoad(dev, loader, RestoringCheckpoint());
-    if (GetDeviceType() == deviceTypeSpitz) {
+    if (deviceTypeIsZaurus5(GetDeviceType())) {
         pxaMmcRestoreMemoryCard(mmc, cardInserted && deviceSpitzSdPowered(dev) ? vSD : nullptr);
         deviceSetSdCardInserted(dev, cardInserted);
     }
@@ -2055,7 +2069,7 @@ void SocPXA::RefreshIrConfiguration(void* context) {
     RefreshIrMode(context);
     auto& soc=*static_cast<SocPXA*>(context);
     if (soc.restoringPowerState || soc.irReplacementDepth) return;
-    if (soc.GetDeviceType() == deviceTypeSpitz && soc.irHostHooks.pending && soc.IrPowerEnabled())
+    if (deviceTypeIsZaurus5(soc.GetDeviceType()) && soc.irHostHooks.pending && soc.IrPowerEnabled())
         pxaUartKick(soc.irUart);
     if (soc.GetDeviceType() == deviceTypeTG50 && soc.irKeyboard.Pending() && soc.IrPowerEnabled())
         RescheduleCB(&soc,RESCHEDULE_TASK_UART);
@@ -2066,7 +2080,7 @@ bool SocPXA::IrPowerEnabled() {
     // An input/alternate-function pin has not explicitly powered this link on.
     const auto type=GetDeviceType();
     if (type == deviceTypeTG50) return deviceTg50IrPowerEnabled(dev);
-    if (type == deviceTypeSpitz) {
+    if (deviceTypeIsZaurus5(type)) {
         constexpr uint32_t stUartClock = 1u << 5;
         return !PowerSleeping() && (pxaPwrClkClockMask(pwrClk) & stUartClock) && deviceSpitzIrPowerEnabled(dev);
     }

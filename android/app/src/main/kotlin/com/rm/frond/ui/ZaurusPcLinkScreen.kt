@@ -57,7 +57,7 @@ internal fun ZaurusPcLinkScreen(model: RunningModel) {
                     }
                 },
                 actions = {
-                    TextButton(enabled = pcLink.idle && pcLink.entries != null, onClick = { pick.launch(arrayOf("*/*")) }) {
+                    TextButton(enabled = pcLink.canSend, onClick = { pick.launch(arrayOf("*/*")) }) {
                         Text("Send file…")
                     }
                     IconButton(pcLink::refresh, enabled = pcLink.idle) {
@@ -71,8 +71,7 @@ internal fun ZaurusPcLinkScreen(model: RunningModel) {
         },
     ) { padding ->
         Column(Modifier.padding(padding)) {
-            val folder = pcLink.folder
-            Text(if (folder.isEmpty()) "Internal Disk" else "Internal Disk / $folder",
+            Text(pcLink.pathLabel,
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             (if (pcLink.closing) "Disconnecting" else pcLink.operation)?.let { operation ->
@@ -84,7 +83,7 @@ internal fun ZaurusPcLinkScreen(model: RunningModel) {
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
             val entries = pcLink.entries
-            if (entries?.isEmpty() == true) EmptyNote("No files")
+            if (entries?.isEmpty() == true) EmptyNote(if (pcLink.choosingCard) "No cards are available." else "No files")
             if (entries != null) LazyColumn(Modifier.fillMaxSize()) {
                 items(entries) { entry ->
                     PcLinkEntry(entry, pcLink)
@@ -97,7 +96,7 @@ internal fun ZaurusPcLinkScreen(model: RunningModel) {
 @Composable
 private fun PcLinkEntry(entry: ZaurusPcLink.Entry, pcLink: ZaurusPcLink) {
     ListItem(
-        headlineContent = { Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { Text(pcLink.displayName(entry), maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingContent = if (entry.directory) {
             { Icon(painterResource(R.drawable.ic_folder), contentDescription = null) }
         } else null,
