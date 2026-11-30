@@ -185,9 +185,8 @@ data class Device internal constructor(
     val rx1950: Boolean get() = id == RX1950_ID
     val zaurus: Boolean get() = cohort == "spitz-nand"
     val zaurusHasInternalCf: Boolean get() = zaurus && id != ZAURUS_C1000_ID
-    // The Zaurus starts on Exact: its kernel remaps user pages at each process switch, which drops the JIT's code.
     val defaultEngine: Engine get() =
-        if ((coreDefaultsFast && !zaurus) || zodiac || rx1950 || id == "palm-tx" || id == "palm-zire-72") Engine.FAST else Engine.EXACT
+        if (coreDefaultsFast || zodiac || rx1950 || id == "palm-tx" || id == "palm-zire-72") Engine.FAST else Engine.EXACT
     // These cores need an explicit Exact override.
     val coreDefaultsFast: Boolean get() = zaurus || epoc || zire31 || nandBoot
     val buttons: List<String> get() = buttonsText.split('|')

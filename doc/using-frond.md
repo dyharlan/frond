@@ -44,13 +44,13 @@ Choose **Add device → Sharp Zaurus SL-C3000**. Pick an SL-C3000 `SYSTC300.DBK`
 - On Android, choose **Create from HDD1 archive** and pick the archive, or **Import a CF image** and pick an **Existing CF image**, like one made by the desktop builder or `frond --zaurus-cf`.
 - **CS0 boot PROM** is optional. With an existing CF image, supplying a CS0 dump boots through it. For a new desktop CF image, the builder can use CS0 to fill the stock LC Fonts and the machine boots straight into the kernel. Direct boot needs the LC Fonts on the disk.
 
-New machines start on **Exact**. Choose **Fast** to use the JIT. On the first boot, follow Qtopia’s touchscreen, date and owner setup. A fresh start can take several minutes. Sharp 1.01 NAND backups from Conics, TRIsoft and an original SL-C3000 have reached setup. A reconstructed Sharp 1.11 image has reached touchscreen setup in Exact. The TRIsoft English backup can be restored through Qtopia’s **Backup/Restore** from `Backup_Files` at the root of a partitioned FAT16 SD image. An OpenZaurus kernel also needs its matching root filesystem.
+New machines start on **Fast**, the JIT. Choose **Exact** for the interpreter. On the first boot, follow Qtopia’s touchscreen, date and owner setup. A fresh start can take several minutes. Sharp 1.01 NAND backups from Conics, TRIsoft and an original SL-C3000 have reached setup. A reconstructed Sharp 1.11 image has reached touchscreen setup in Exact. The TRIsoft English backup can be restored through Qtopia’s **Backup/Restore** from `Backup_Files` at the root of a partitioned FAT16 SD image. An OpenZaurus kernel also needs its matching root filesystem.
 
 #### SL-C1000, SL-C3100 and SL-C3200
 
 Choose the model under **Add device → Sharp**, then pick its Sharp DBK or a raw NAND image with spare bytes. The SL-C1000 needs only the NAND. For the SL-C3100 and SL-C3200, supply a raw internal CF image or choose **Create a CF image** and give Frond the model's Sharp HDD1 archive or TRIsoft SYSPART ZIP. The stock sizes are 4 GB and 6 GB respectively.
 
-An 8 MiB CS0 dump provides the original LC Fonts. Without it, Qtopia can use its other fonts. Characters that require LC Fonts show as replacement glyphs. The three models start on **Exact** in the desktop and Android apps. **Fast** is also available.
+An 8 MiB CS0 dump provides the original LC Fonts. Without it, Qtopia can use its other fonts. Characters that require LC Fonts show as replacement glyphs.
 
 To copy files with the SL-C1000, mount an SD or external CF card in Qtopia and open **PC Link…** under Storage on Linux or macOS, or under **More** on Android. Choose the card's folder. The SL-C3100 and SL-C3200 use **Internal Disk** in PC Link, as the SL-C3000 does.
 
@@ -76,7 +76,7 @@ Under Audio, plug in headphones or the **CE-RH2 remote**. The remote’s buttons
 
 #### Storage and connections
 
-- The internal CF, external CF and SD/MMC slot are separate. Unmount a removable card in Qtopia before ejecting it from Storage. Change the SD or MMC card type with the slot empty. **Files…** edits FAT12 or FAT16 on an ejected card. You can export other filesystems as raw images.
+- The internal CF, external CF and SD/MMC slot are separate. The SL-C1000 has no internal CF. Unmount a removable card in Qtopia before ejecting it from Storage. Change the SD or MMC card type with the slot empty. **Files…** edits FAT12 or FAT16 on an ejected card. You can export other filesystems as raw images.
 - To install an IPK, eject a writable card, queue the file under **Applications** and reinsert the card. Open **Add/Remove Software** in Qtopia to install it.
 - Save and stop before you duplicate or export a machine. A copy includes its private internal CF and removable cards. After an interrupted save, open the original machine and save it again before exporting. **Save a copy…** while running and **Hard reset** are unavailable.
 - In Storage, use the external CF slot for a **Billionton BIL-10BT Ethernet** or **D-Link DCF-660W Wi-Fi** card. Eject it before inserting an external CF disk. Use Qtopia’s Network settings for the corresponding LAN or wireless connection.
