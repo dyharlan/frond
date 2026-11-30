@@ -126,7 +126,7 @@ class RunningSheetsTest {
     }
 
     @Test fun headphoneAndWriteProtectControlsFollowTheBoard() {
-        val armPalms = setOf("palm-tx", "palm-e2", "palm-e2-franken", "palm-zire-72")
+        val armPalms = setOf("palm-tx", "palm-e2", "palm-e2-franken", "palm-zire-31", "palm-zire-72")
         for (device in Device.entries) {
             val supported = device.id in armPalms
             assertEquals(device.id, supported || device.zaurus, AudioRow.HEADPHONES in RunningSheets.audioRows(device))

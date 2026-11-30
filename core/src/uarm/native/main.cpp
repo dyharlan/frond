@@ -757,7 +757,8 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
                                                                    : romInfo.GetDeviceType();
         const bool spitz = deviceType == deviceTypeSpitz;
         const bool revo = deviceTypeIsPsionRevo5(deviceType);
-        const bool fastEngine = options.engine.value_or(spitz || revo ? "fast" : "exact") == "fast";
+        const bool fastByDefault = spitz || revo || deviceType == deviceTypeZire31;
+        const bool fastEngine = options.engine.value_or(fastByDefault ? "fast" : "exact") == "fast";
         if ((!spitz && (options.spitzProm || options.microdrive || options.compactFlash)) ||
             (options.compactFlashProtected && !options.compactFlash) ||
             (options.compactFlash && cfSwapped) ||

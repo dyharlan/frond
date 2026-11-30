@@ -24,6 +24,7 @@ uint32_t *pxaLcdGetPendingFrame(struct PxaLcd *lcd);
 void pxaLcdResetPendingFrame(struct PxaLcd *lcd);
 
 void pxaLcdSetFramebufferDirty(struct PxaLcd *lcd);
+void pxaLcdSetBrightness(PxaLcd* lcd, uint8_t brightness);
 
 bool pxaLcdIsEnabled(struct PxaLcd *lcd);
 

@@ -57,6 +57,8 @@ SMOKE = {
                        if os.environ.get('FROND_TEST_E2_DENVFS_NOR') else None,
                        'nand': None, 'setup': 'e2_denvfs_setup', 'app': 'Date Book',
                        'taps': [(31, 306)], 'area': (0, 0, 320, 320), 'optional': True},
+    'palm-zire-31': {'nor': 'Zire-31/Palm-Zire-31-nor.bin', 'nand': None, 'setup': 'zire31_setup',
+                     'app': 'Calculator', 'taps': [(30, 100)], 'area': (0, 0, 160, 160)},
     'palm-zire-72': {'nor': 'Zire-72/Palm-Zire72-nor.bin', 'nand': None, 'setup': 'zire_setup',
                      'app': 'Calculator', 'taps': [(60, 200)], 'area': (0, 0, 320, 320),
                      'reminder': 'zire_reminder'},

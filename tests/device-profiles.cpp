@@ -60,17 +60,18 @@ int main() {
         desktopCount += deviceProfileSupportsDesktop5(p.deviceType);
         assert(deviceProfileSupportsDesktop5(p.deviceType) ==
                (p.deviceType == deviceTypeTX || p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeZire72 ||
-                p.deviceType == deviceTypeTG50 || deviceTypeIsZodiac5(p.deviceType) ||
+                p.deviceType == deviceTypeZire31 || p.deviceType == deviceTypeTG50 || deviceTypeIsZodiac5(p.deviceType) ||
                 p.board == DeviceBoard5::ez328 ||
                 p.deviceType == deviceTypeFrankenE2 || p.board == DeviceBoard5::vz328 || p.deviceType == deviceTypeRx1950 ||
                 deviceTypeIsPsionRevo5(p.deviceType)));
         assert((p.deviceType == deviceTypeZire72) == (p.board == DeviceBoard5::pxa270Zire72));
+        assert((p.deviceType == deviceTypeZire31) == (p.board == DeviceBoard5::pxa255Zire31));
         assert(deviceConfigurationGetNandSize(p.deviceType) == p.nandSize);
         assert(deviceConfigurationDefaultDisplayMode(p.deviceType) == p.defaultDisplay);
         for (uint32_t ram : {0u, 1u, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 24u << 20, 32u << 20, 64u << 20, 128u << 20, 1u << 31, UINT32_MAX}) {
             const bool expected = p.deviceType == deviceTypePV
                 ? ram >= (8u << 20) && (ram & (ram - 1)) == 0
-                : p.deviceType == deviceTypeTG50 ? ram == (16u << 20)
+                : (p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeZire31) ? ram == (16u << 20)
                 : p.board == DeviceBoard5::ez328 ? ram == p.minRam
                 : vzPalm(p) ? ram == p.minRam
                 : deviceTypeIsZodiac5(p.deviceType) ? ram == p.minRam
@@ -127,7 +128,7 @@ int main() {
         nor.resize(at + 12);
         assert(!inspect().profile && !inspect().hasHeader);
     }
-    assert(desktopCount == 36 && names.size() == 40 && types.size() == 38);
+    assert(desktopCount == 37 && names.size() == 41 && types.size() == 39);
     assert(std::string(deviceName5(deviceTypeTX)) == "palm-tx" && std::string(deviceName5(deviceTypeE2)) == "palm-e2");
     assert(deviceProfileNamed5("palm-tx")->capabilities.serial && deviceProfileNamed5("palm-e2")->capabilities.serial);
     // Unknown names are refused, including numbers, old ids, case and prefixes.
@@ -135,7 +136,7 @@ int main() {
         assert(!deviceProfileNamed5(name) && deviceTypeNamed5(name) == deviceTypeInvalid);
     }
     assert(!deviceProfileNamed5(nullptr) && !deviceName5(deviceTypeInvalid) && !deviceName5(99));
-    for (int id : {INT_MIN, -1, int(deviceTypePilotOriginal2MbUpgrade) + 1, 99, INT_MAX}) {
+    for (int id : {INT_MIN, -1, int(deviceTypeZire31) + 1, 99, INT_MAX}) {
         assert(!deviceProfile5(id) && !deviceProfileSupportsDesktop5(id));
         assert(!deviceProfileSupportsRam5(id, 32u << 20));
         assert(!deviceProfileSupportsDisplay5(id, 6));
@@ -344,6 +345,19 @@ int main() {
             const RomInfo5 info(good.data(), good.size());
             assert(!info.NeedsNand() && !info.NeedsNandPatch() && info.GetRecommendedRamSize() == (32u << 20));
         }
+        constexpr uint32_t aZ22 = 0x615a3232;
+        constexpr size_t zire31Size = 0x3d0000;
+        std::vector<uint8_t> zire31(zire31Size);
+        card(zire31, 0, aZ22, 0x10000);
+        card(zire31, 0x20000, aZ22, zire31Size - 0x20000);
+        assert(check(zire31, deviceTypeZire31, true) == 0);
+        const RomInfo5 info31(zire31.data(), zire31.size());
+        assert(!info31.NeedsNand() && !info31.NeedsNandPatch() && !info31.SupportsNand());
+        assert(info31.GetRecommendedRamSize() == (16u << 20));
+        assert(deviceProfileValidateFirmware5(deviceTypeZire31, zire31.size(), 0, false, false) == DeviceFirmwareError5::none);
+        assert(deviceProfileValidateFirmware5(deviceTypeZire31, zire31.size() - 1, 0, false, false) == DeviceFirmwareError5::norSize);
+        assert(deviceProfileValidateFirmware5(deviceTypeZire31, zire31.size(), 1, false, true) == DeviceFirmwareError5::nandSize);
+        assert(!deviceProfileTakesArmRom5(deviceTypeZire72, info31.GetDeviceType()));
         // Cards that disagree, a wrong big card size, or a damaged small card are not the layout.
         assert(check(zire(aZ72, hspr, zireSize - 0x20000), deviceTypeZire72, false) == 0);
         assert(check(zire(aZ72, 0x12345678, zireSize - 0x20000), deviceTypeZire72, false) == 0);
@@ -391,7 +405,8 @@ int main() {
         assert(p.capabilities.irPhone == ((p.board == DeviceBoard5::ez328 && !deviceTypeIsPilot5(p.deviceType) &&
                                           !deviceTypeIsPilotUpgrade5(p.deviceType)) || vzPalm(p) || p.deviceType == deviceTypeTX ||
                                           p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeE2 ||
-                                          p.deviceType == deviceTypeZire72 || p.deviceType == deviceTypeSpitz || deviceTypeIsZodiac5(p.deviceType) ||
+                                          p.deviceType == deviceTypeZire31 || p.deviceType == deviceTypeZire72 || p.deviceType == deviceTypeSpitz ||
+                                          deviceTypeIsZodiac5(p.deviceType) ||
                                           deviceTypeIsPsionRevo5(p.deviceType)));
     for (const auto& p : deviceProfiles5) assert(p.capabilities.usbPrinter == deviceTypeIsDana5(p.deviceType));
     for (const auto& p : deviceProfiles5) assert(p.capabilities.usbWifi == (p.deviceType == deviceTypeDana));
@@ -625,7 +640,8 @@ static void pilotProfiles() {
 static void originalHz() {
     for (const auto& p : deviceProfiles5) {
         const bool pxa270 = p.deviceType == deviceTypeTX || p.deviceType == deviceTypeZire72;
-        const bool pxa25x = p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeFrankenE2 || p.deviceType == deviceTypeTG50;
+        const bool pxa25x = p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeFrankenE2 ||
+                           p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeZire31;
         assert(deviceProfileOriginalHz5(p.deviceType) ==
                (pxa270 ? 312000000u : pxa25x ? 200000000u : p.deviceType == deviceTypeRx1950 ? 296352000u :
                 p.deviceType == deviceTypeSpitz ? 416000000u : deviceTypeIsPsionRevo5(p.deviceType) ? 36864000u : 100000000u));

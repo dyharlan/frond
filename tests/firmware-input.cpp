@@ -58,7 +58,7 @@ class FirmwareInputTest : public QObject {
             for (auto d : frondFirmware::devicesInGroup(group)) result << frondFirmware::deviceId(d);
             return result;
         };
-        QCOMPARE(ids(DeviceGroup5::palmOs5), QStringList({"palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx"}));
+        QCOMPARE(ids(DeviceGroup5::palmOs5), QStringList({"palm-zire-31", "palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx"}));
         QCOMPARE(ids(DeviceGroup5::palmClassic), QStringList({"pilot-1000", "pilot-5000", "pilot-professional", "pilot-personal",
             "pilot-2mb-upgrade", "pilot-original-2mb-upgrade", "palm-iii", "palm-iiix",
             "palm-v", "palm-iiie", "palm-vx", "palm-iiixe", "palm-iiic",

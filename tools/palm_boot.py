@@ -310,6 +310,53 @@ def zire_setup(core, root):
                   ((293, 292), (28, 28), (160, 160)))
 
 
+def zire31_launcher(rows):
+    if rows is None or len(rows) != 160:
+        return False
+    # Purple divider below the category menu, with coloured wallpaper below the icons.
+    divider = sum(1 for r, g, b in zip(rows[13][::4], rows[13][1::4], rows[13][2::4])
+                  if b > r + 28 and g < r)
+    wallpaper = sum(1 for y in range(90, 160, 4) for x in range(0, 160, 4)
+                    if max(rows[y][4*x:4*x+3]) - min(rows[y][4*x:4*x+3]) > 15)
+    return divider > 140 and wallpaper > 450
+
+
+def zire31_setup(core, root):
+    def title(rows, left, right, light=False):
+        if rows is None or len(rows) != 160:
+            return False
+        r, g, b = rows[2][600:603]
+        bar = r == 156 if light else r == 99
+        ink = sum(1 for y in range(2, 15) for x in range(left, right)
+                  if (max(rows[y][4*x:4*x+3]) < 40 if light else min(rows[y][4*x:4*x+3]) > 230))
+        return bar and b > g + 40 and ink > 20
+
+    def target(rows, x, y):
+        return rows is not None and sum(
+            1 for dx in range(-5, 6) for dy in range(-5, 6)
+            if rows[y + dy][4 * (x + dx)] > 180 and rows[y + dy][4 * (x + dx) + 1] < 80) > 25
+
+    frame = root / 'boot-frame.png'
+    core.wait_frame(frame, lambda rows: title(rows, 0, 50), 120)
+    core.tap(root, 139, 151)
+    for x, y in ((146, 146), (14, 14), (80, 80)):
+        core.wait_frame(frame, lambda rows: target(rows, x, y), 30)
+        if x == 146:
+            (root / 'calibrate.png').write_bytes(frame.read_bytes())
+        core.tap(root, x, y)
+    # Set Location and Time, Configuration Completed, Install the CD.
+    for left, right, x in ((75, 116, 139), (116, 148, 22), (0, 55, 19)):
+        def form(rows):
+            if not title(rows, left, right, light=True):
+                return False
+            # The Setup wizard draws the CD in the lower half of its last form.
+            cd = rows[125][4 * 65:4 * 65 + 3]
+            return (min(cd) < 210) == (left == 0)
+        core.wait_frame(frame, form, 30)
+        core.tap(root, x, 151)
+    core.wait_frame(root / 'launcher.png', zire31_launcher, 60)
+
+
 def zire_reminder(rows):
     """The Zire's setup Reminder: a full-width blue title bar, a white body and OK, Snooze and Go To buttons.
 
@@ -847,7 +894,7 @@ def setup_device(device, core, root, variant=None):
 
 
 SETUP_RECIPES = {'tx': tx_setup, 'e2': e2_setup, 'e2-denvfs': e2_denvfs_setup, 'e3': e3_setup,
-                 'zire': zire_setup, 'tg50': tg50_setup, 'iiix': iiix_setup, 'iiix-hires': iiix_hires_setup,
+                 'zire': zire_setup, 'zire31': zire31_setup, 'tg50': tg50_setup, 'iiix': iiix_setup, 'iiix-hires': iiix_hires_setup,
                  'iii': iii_setup, 'pilot': pilot_setup, 'palmpilot': palmpilot_setup,
                  'dana': dana_setup, 'revo': revo_setup}
 
@@ -865,7 +912,7 @@ LAUNCHER_CHECKS = {'wallpaper': launcher_wallpaper,
                    'wallpaper-upper': upper_wallpaper_launcher, 'tg50-clie': tg50_launcher,
                    'iiix': iiix_launcher, 'iii': iii_launcher, 'iiix-hires': iiix_hires_launcher, 'dana': dana_launcher,
                    'pilot': pilot_launcher, 'palmpilot': palmpilot_launcher,
-                   'e3-stock': e3_launcher, 'revo': revo_desktop}
+                   'e3-stock': e3_launcher, 'zire31': zire31_launcher, 'revo': revo_desktop}
 
 
 def tg50_date_time_prefs(rows):

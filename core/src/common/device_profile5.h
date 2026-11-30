@@ -16,7 +16,7 @@ enum class DisplayMode {
     mode_480x320 = 10, mode_480x640 = 11, mode_480x160 = 12
 };
 
-enum class DeviceCohort5 { txNand, e2Nand, patchedE2, paravirtual, zire72Nor, tg50Nor, reserved, ez68k, vz68k, zodiacNor, rx1950Nand, spitzNand, epoc };
+enum class DeviceCohort5 { txNand, e2Nand, patchedE2, paravirtual, zire72Nor, tg50Nor, reserved, ez68k, vz68k, zodiacNor, rx1950Nand, spitzNand, epoc, zire31Nor };
 enum class DeviceSupport5 { txDesktop, e2Desktop, zire72Desktop, inheritedUnverified, staged, reserved, experimentalDesktop };
 // How a device is told from its firmware: the card header's company and HAL IDs, the NOR size, or a
 // big-endian 68k card header (deviceProfileInspect68kRom5), or an EPOC ROM image (deviceProfileEpocRom5).
@@ -25,7 +25,7 @@ enum class DeviceDetect5 { cardHeader, norSize, none, romHeader68k, epocRom };
 // guarded i.MX1 machine behind SocIMX1, s3c2442Rx1950 the S3C2442 machine behind SocS3C2442, windermereRevo
 // the Windermere machine behind SocRevo.
 enum class DeviceBoard5 { pxa255E2, pxa270Tx, pxa270Zire72, paravirtual, none, pxa250SonyTG50, ez328, vz328, imx1Zodiac,
-                          s3c2442Rx1950, pxa270Spitz, windermereRevo };
+                          s3c2442Rx1950, pxa270Spitz, windermereRevo, pxa255Zire31 };
 // Which button bar and silkscreen art a device gets (native/DeviceControls.h draws them).
 enum class DeviceArt { none, tx, e2, zire72, m515, iiix, tg50, zodiac, hpIpaq210, hpIpaqRx1950, hpIpaqH4350,
                        m125, iiie, iiixe, v, vx, m100, m105, m500, c500, iiic, m505, m130, m520, t415, iii,
@@ -181,6 +181,15 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
      DeviceSupport5::inheritedUnverified, DeviceDetect5::cardHeader, 0, 0x50765076 /* PvPv */,
      DeviceBoard5::paravirtual, DeviceArt::none, {},
      0, 0, 8u << 20, 1u << 31, DisplayMode::mode_320x480, 0x1fe, false},
+    {deviceTypeZire31, "palm-zire-31", "Zire 31", DeviceGroup5::palmOs5, 200404, DeviceCohort5::zire31Nor,
+     DeviceSupport5::experimentalDesktop, DeviceDetect5::cardHeader, deviceCompanyPalm5,
+     0x615a3232 /* aZ22 */, DeviceBoard5::pxa255Zire31, DeviceArt::zire31,
+     {false, false, false, true, false, true, false, true, false, false, false, true},
+     0x3d0000, 0, 16u << 20, 16u << 20, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::smallAndBigCards, 0, 0x20000, false, 512, 1024u << 20,
+     {true, "zire31", 160, 160, 64, 56, "Calendar|Contacts||",
+      "up|down|left|right|centre|app1|app2|home|menu|power", 12, 177, 12, 208, false, true, false, "", "zire31"},
+     0, 0, 200000000},
     // XIP NOR with a small and a big card like the E2, on a PXA270; no NAND, Wi-Fi or serial. The camera stays
     // off until it's emulated.
     {deviceTypeZire72, "palm-zire-72", "Zire 72", DeviceGroup5::palmOs5, 200404, DeviceCohort5::zire72Nor,
@@ -607,7 +616,8 @@ inline bool deviceProfileIsE2Board5(int32_t deviceType) {
 }
 
 inline bool deviceProfileHasPalmBoardInputs5(int32_t deviceType) {
-    return deviceType == deviceTypeTX || deviceType == deviceTypeZire72 || deviceProfileIsE2Board5(deviceType);
+    return deviceType == deviceTypeTX || deviceType == deviceTypeZire31 || deviceType == deviceTypeZire72 ||
+           deviceProfileIsE2Board5(deviceType);
 }
 
 inline bool deviceProfileSdWriteProtection5(int32_t deviceType) {

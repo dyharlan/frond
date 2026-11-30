@@ -2912,7 +2912,7 @@ frondSessions::Preferences MainWindow::defaultPreferences(frondFirmware::Device 
             settings.value("fastAudio", false).toBool()};
     // A new machine starts with its peripherals off.
     prefs.peripheralsSet = true;
-    prefs.fastEngine = frondFirmware::isZaurus(device);
+    prefs.fastEngine = frondFirmware::coreDefaultsFast(device);
     return prefs;
 }
 void MainWindow::migratePeripherals(frondSessions::Preferences* prefs) {
@@ -3417,10 +3417,9 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
             frondFirmware::storedNor(firmwareRoot(), startDevice));
         if (!option.isEmpty()) arguments << option;
     }
-    // frond-68k's scale is screen pixels per Palm pixel; a 160-pixel-high LCD takes twice the ARM value, the
-    // m520's 320x320 one the same.
-    const bool lowRes68k = m68k && frondFirmware::profile(startDevice).frontend.height == 160;
-    arguments << "--window-scale" << QString::number(runningPreferences.scale / (lowRes68k ? 2.0 : 4.0));
+    // Draw a 160-pixel Palm LCD at twice its pixel size at 1×.
+    const bool lowRes = frondFirmware::profile(startDevice).frontend.width == 160;
+    arguments << "--window-scale" << QString::number(runningPreferences.scale / (lowRes ? 2.0 : 4.0));
     // The Palm's window follows Frond's window when it is embedded.
     embedWanted = runningRules::embedPossible(QGuiApplication::platformName(), qEnvironmentVariableIsSet("FROND_TRY_EMBED"));
     embedTried = embedded = false;
@@ -3432,7 +3431,7 @@ void MainWindow::launch(const QString& target, QStringList arguments, frondFirmw
         if (runningPreferences.contrastSet && frondFirmware::lcdContrast(startDevice))
             arguments << "--contrast" << QString::number(runningPreferences.contrast);
     } else if (runningPreferences.fastEngine) arguments << "--engine" << "fast";
-    else if (frondFirmware::isZaurus(startDevice)) arguments << "--engine" << "exact";
+    else if (frondFirmware::coreDefaultsFast(startDevice)) arguments << "--engine" << "exact";
     if (const auto speed = frondSessions::speedForCore(runningPreferences, m68k); speed != "original") arguments << "--speed" << speed;
     {
         const QSignalBlocker blocked(contrast);
