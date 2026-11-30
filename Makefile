@@ -75,6 +75,8 @@ test-desktop: export TEST_TIMEOUT = 3600
 test-zodiac-machine test-zodiac-fast-lean test-zodiac-ymf-ready: export TEST_TIMEOUT = 1800
 # Card store checks bound by the disk: 230 to 300 s alone on a busy hard drive.
 test-ms-logical-equivalence test-card-backing: export TEST_TIMEOUT = 900
+# The S3C2442 machine checks run about 4 minutes on their own, as a -O1 build.
+test-s3c2442-machine: export TEST_TIMEOUT = 900
 # Two Zodiacs in Exact for the InkStorm chat.
 test-zodiac-bluetooth: export TEST_TIMEOUT = 2400
 # The limit counts the wait for a `heavy emulator` slot, and the fixture builds that wait up to
