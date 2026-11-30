@@ -66,7 +66,7 @@ Dan
 | Pilot 1000 and 5000 | 1.0 | 160×160 grey | | piezo | | | | serial |
 | PalmPilot Personal | 2.0 | 160×160 grey | | piezo | | | | serial |
 | PalmPilot Professional | 2.0 | 160×160 grey | | piezo | | | PPP | serial |
-| Pilot and PalmPilot with Palm 2 MB Upgrade | 3.0 | 160×160 grey | | piezo | yes | | | serial |
+| Pilot and PalmPilot with Palm 2 MB Upgrade | 3.0 | 160×160 grey | | piezo | yes | | PPP | serial |
 | Palm III | 3.0, 3.3 or 4.1 | 160×160 grey | | piezo | yes | | PPP | serial |
 | Palm IIIx | 3.1, 3.5 or 4.1 | 160×160 grey | | piezo | yes | | PPP | serial |
 | Palm IIIe | 3.1 | 160×160 grey | | piezo | yes | | PPP | serial |

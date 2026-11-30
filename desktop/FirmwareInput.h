@@ -79,6 +79,7 @@ inline bool infraredKeyboard(Device device) {
            !(device != Device::automatic && profile(device).board == DeviceBoard5::windermereRevo);
 }
 // The Palm Portable Keyboard on the serial port.
+inline bool directPpp(Device device) { return device != Device::automatic && deviceProfileDirectPpp5(int(device)); }
 inline bool serialKeyboard(Device device) { return device != Device::automatic && deviceProfileSerialKeyboard5(int(device)); }
 
 // DragonBall devices run in frond-68k. Their capabilities list all the hardware they have, so

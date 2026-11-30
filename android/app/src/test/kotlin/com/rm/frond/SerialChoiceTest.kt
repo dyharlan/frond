@@ -123,6 +123,14 @@ class SerialChoiceTest {
         }
     }
 
+    @Test fun directPppAndKeyboardFollowTheRom() {
+        for (id in listOf("pilot-1000", "pilot-5000", "pilot-personal")) assertEquals(id, false, requireNotNull(Device.byId(id)).directPpp)
+        for (id in listOf("pilot-professional", "pilot-2mb-upgrade", "pilot-original-2mb-upgrade", "palm-iii")) {
+            assertEquals(id, true, requireNotNull(Device.byId(id)).directPpp)
+        }
+        for (id in listOf("pilot-2mb-upgrade", "pilot-original-2mb-upgrade")) assertEquals(id, true, requireNotNull(Device.byId(id)).serialKeyboard)
+    }
+
     @Test fun irHotSyncFollowsTheRomTheMachineLastRan() {
         val iii = requireNotNull(Device.byId("palm-iii"))
         assertEquals(true, InfraredChoice.offerIrSync(iii, MachineSettings()))

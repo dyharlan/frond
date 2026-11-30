@@ -244,7 +244,7 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
     {deviceTypePilot2MbUpgrade, "pilot-2mb-upgrade", "PalmPilot with 2 MB Upgrade", DeviceGroup5::palmClassic, 199803,
      DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
      DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilotProfessional,
-     {false, false, true, false, false, true, false, true, false, false, true},
+     {false, false, true, false, false, true, false, true, false, false, true, true},
      0, 0, 2u << 20, 2u << 20, DisplayMode::mode_160x160, 1u << 1, false,
      DeviceNorLayout5::any, 0, 0, false, 0, 0,
      {true, "iii", 160, 160, 60, 48, "Date Book|Address|To Do List|Memo Pad",
@@ -253,7 +253,7 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
     {deviceTypePilotOriginal2MbUpgrade, "pilot-original-2mb-upgrade", "Pilot 1000/5000 with 2 MB Upgrade",
      DeviceGroup5::palmClassic, 199803, DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
      DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilot5000,
-     {false, false, true, false, false, true, false, true, false, false, true},
+     {false, false, true, false, false, true, false, true, false, false, true, true},
      0, 0, 2u << 20, 2u << 20, DisplayMode::mode_160x160, 1u << 1, false,
      DeviceNorLayout5::any, 0, 0, false, 0, 0,
      {true, "iii", 160, 160, 60, 56, "Date Book|Address|To Do List|Memo Pad",
@@ -635,8 +635,10 @@ inline bool deviceProfileNetworkHotSync5(const DeviceProfile5& profile) {
 inline bool deviceProfileSerialKeyboard5(int32_t deviceType) {
     return deviceType == deviceTypePalmIII || deviceType == deviceTypeIIIx || deviceType == deviceTypeIIIe ||
            deviceType == deviceTypeIIIxe || deviceType == deviceTypeIIIc || deviceType == deviceTypePilotProfessional ||
-           deviceType == deviceTypePilotPersonal;
+           deviceType == deviceTypePilotPersonal || deviceType == deviceTypePilot2MbUpgrade ||
+           deviceType == deviceTypePilotOriginal2MbUpgrade;
 }
+
 
 inline bool deviceProfileHasPalmSdioWifi5(int32_t deviceType) {
     return deviceType == deviceTypeZire72 || deviceProfileIsE2Board5(deviceType);
@@ -978,6 +980,13 @@ inline DeviceOs5 deviceProfileOs5(const DeviceProfile5& profile) {
 inline bool deviceProfileRuns68k5(int32_t deviceType) {
     const auto* profile = deviceProfile5(deviceType);
     return profile && (profile->board == DeviceBoard5::ez328 || profile->board == DeviceBoard5::vz328);
+}
+
+// Direct PPP needs the ROM's Net Library: the 68k devices have it except the Pilot 1000, Pilot 5000 and PalmPilot
+// Personal (the OS 2.0 Personal and OS 1.0 ROMs carry none; the Professional and the 2 MB Upgrade's OS 3.0 do).
+inline bool deviceProfileDirectPpp5(int32_t deviceType) {
+    return deviceProfileRuns68k5(deviceType) && deviceType != deviceTypePilot1000 && deviceType != deviceTypePilot5000 &&
+           deviceType != deviceTypePilotPersonal;
 }
 
 // The clock an ARM device runs at in Original speed before its guest has set one: the profile's CPU

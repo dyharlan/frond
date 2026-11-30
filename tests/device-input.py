@@ -115,7 +115,8 @@ class DeviceInputTest(unittest.TestCase):
         self.assertEqual([p['name'] for p in data['profiles'] if p['status'] == 'zire72-desktop'], ['palm-zire-72'])
         self.assertEqual([p['name'] for p in data['profiles']],
                          ['palm-tx', 'palm-e2', 'palm-e2-franken', 'repalm',
-                          'palm-zire-72', 'sony-clie-tg50', 'palm-iii', 'palm-iiix', 'palm-iiie', 'palm-iiixe', 'palm-v', 'palm-vx',
+                          'palm-zire-72', 'sony-clie-tg50', 'pilot-professional', 'pilot-personal', 'pilot-1000', 'pilot-5000',
+                          'pilot-2mb-upgrade', 'pilot-original-2mb-upgrade', 'palm-iii', 'palm-iiix', 'palm-iiie', 'palm-iiixe', 'palm-v', 'palm-vx',
                           'palm-m100', 'palm-m105', 'palm-m125', 'palm-m500', 'ibm-workpad-c500',
                           'palm-iiic', 'palm-m505', 'palm-m515', 'palm-m130', 'palm-m520',
                           'alphasmart-dana', 'alphasmart-dana-wireless', 'tapwave-zodiac-2', 'tapwave-zodiac-1', 'sony-clie-t415',

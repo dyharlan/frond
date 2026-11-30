@@ -858,7 +858,7 @@ void MachineSettings::setDevice(Device device) {
         const QSignalBlocker blocked(serial);
         const auto mode = serial->currentData();
         frondLink::setModemChoice(serial, known && frondFirmware::capabilities(device).modem);
-        frondLink::setPppChoice(serial, hasSerial && frondFirmware::runs68k(device));
+        frondLink::setPppChoice(serial, hasSerial && frondFirmware::directPpp(device));
         frondLink::setKeyboardChoice(serial, known && frondFirmware::runs68k(device) && frondFirmware::capabilities(device).serial,
                                      known && frondFirmware::serialKeyboard(device));
         if (const int at = serial->findData(mode); at >= 0) serial->setCurrentIndex(at);

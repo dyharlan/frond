@@ -105,6 +105,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -200,6 +201,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": [
         {
           "id": "e2-denvfs",
@@ -308,6 +310,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -385,6 +388,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -480,6 +484,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -574,6 +579,7 @@
       "wifi_only_network": false,
       "clie_gamepad": true,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -651,6 +657,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": true,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -728,6 +735,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": true,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -805,6 +813,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -882,6 +891,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -952,13 +962,14 @@
       "infrared": true,
       "bluetooth": false,
       "modem": true,
-      "ir_phone": false,
+      "ir_phone": true,
       "usb_printer": false,
       "usb_wifi": false,
       "built_in_wifi": false,
       "wifi_only_network": false,
       "clie_gamepad": false,
-      "serial_keyboard": false,
+      "serial_keyboard": true,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1029,13 +1040,14 @@
       "infrared": true,
       "bluetooth": false,
       "modem": true,
-      "ir_phone": false,
+      "ir_phone": true,
       "usb_printer": false,
       "usb_wifi": false,
       "built_in_wifi": false,
       "wifi_only_network": false,
       "clie_gamepad": false,
-      "serial_keyboard": false,
+      "serial_keyboard": true,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1113,6 +1125,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": true,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1190,6 +1203,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": true,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1267,6 +1281,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": true,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1344,6 +1359,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": true,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1421,6 +1437,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1498,6 +1515,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1575,6 +1593,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1652,6 +1671,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1766,6 +1786,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1880,6 +1901,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -1994,6 +2016,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -2071,6 +2094,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": true,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -2185,6 +2209,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -2299,6 +2324,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -2413,6 +2439,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -2527,6 +2554,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -2677,6 +2705,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -2827,6 +2856,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -2939,6 +2969,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -3051,6 +3082,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -3145,6 +3177,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": true,
       "firmware_variants": []
     },
     {
@@ -3222,6 +3255,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -3317,6 +3351,7 @@
       "wifi_only_network": true,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -3412,6 +3447,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -3489,6 +3525,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -3566,6 +3603,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -3643,6 +3681,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     },
     {
@@ -3720,6 +3759,7 @@
       "wifi_only_network": false,
       "clie_gamepad": false,
       "serial_keyboard": false,
+      "direct_ppp": false,
       "firmware_variants": []
     }
   ]

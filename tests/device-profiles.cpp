@@ -388,8 +388,7 @@ int main() {
         assert(p.capabilities.modem == ((p.board == DeviceBoard5::ez328 && p.art != DeviceArt::m100 && p.art != DeviceArt::m105) ||
                                         (vzPalm(p) && p.deviceType != deviceTypeT415) || deviceTypeIsPsionRevo5(p.deviceType)));
     for (const auto& p : deviceProfiles5)
-        assert(p.capabilities.irPhone == ((p.board == DeviceBoard5::ez328 && !deviceTypeIsPilot5(p.deviceType) &&
-                                          !deviceTypeIsPilotUpgrade5(p.deviceType)) || vzPalm(p) || p.deviceType == deviceTypeTX ||
+        assert(p.capabilities.irPhone == ((p.board == DeviceBoard5::ez328 && !deviceTypeIsPilot5(p.deviceType)) || vzPalm(p) || p.deviceType == deviceTypeTX ||
                                           p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeE2 ||
                                           p.deviceType == deviceTypeZire72 || p.deviceType == deviceTypeSpitz || deviceTypeIsZodiac5(p.deviceType) ||
                                           deviceTypeIsPsionRevo5(p.deviceType)));
@@ -618,6 +617,12 @@ static void pilotProfiles() {
     assert(originalGordon.minRam == gordon.profile->minRam && originalGordon.art == DeviceArt::pilot5000);
     assert(deviceProfileTakes68kRom5(originalGordon, gordon));
     assert(!deviceProfileTakes68kRom5(originalGordon, pilot));
+    // The Palm Portable Keyboard and Direct PPP follow the ROM: the Net Library is in the Professional and the upgrade ROM.
+    assert(deviceProfileSerialKeyboard5(deviceTypePilot2MbUpgrade) && deviceProfileSerialKeyboard5(deviceTypePilotOriginal2MbUpgrade));
+    assert(!deviceProfileDirectPpp5(deviceTypePilot1000) && !deviceProfileDirectPpp5(deviceTypePilot5000) &&
+           !deviceProfileDirectPpp5(deviceTypePilotPersonal) && deviceProfileDirectPpp5(deviceTypePilotProfessional) &&
+           deviceProfileDirectPpp5(deviceTypePilot2MbUpgrade) && deviceProfileDirectPpp5(deviceTypePilotOriginal2MbUpgrade) &&
+           deviceProfileDirectPpp5(deviceTypePalmIII) && !deviceProfileDirectPpp5(deviceTypeTX));
 }
 
 // Original's fallback clock before the guest sets one: the profile's CPU clock (312 MHz PXA270, 200 MHz

@@ -18,6 +18,7 @@ class PalmIIIxTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private val iiix get() = Device.byId("palm-iiix")!!
+    private val pilotIds = listOf("pilot-professional", "pilot-personal", "pilot-1000", "pilot-5000", "pilot-2mb-upgrade", "pilot-original-2mb-upgrade")
     private val ezIds = listOf("palm-iiie", "palm-iiixe", "palm-v", "palm-vx", "palm-m100", "palm-m105")
     private val vzIds = listOf("palm-m125", "palm-m500", "ibm-workpad-c500")
     private val colourIds = listOf("palm-iiic", "palm-m505", "palm-m515", "palm-m130", "palm-m520")
@@ -120,7 +121,7 @@ class PalmIIIxTest {
         assertFalse(d.cardSupported || d.holdPresent)
         assertEquals(listOf("--device", "palm-iiix"), d.coreFlags)
         // The Danas run on the 68k core too; every other device is ARM.
-        for (arm in Device.entries.filter { it != d && it.id != "palm-iii" && !it.isDana() && it.id !in ezIds && it.id !in vzIds && it.id !in colourIds && it.id !in greyVzIds }) assertFalse(arm.id, arm.runs68k)
+        for (arm in Device.entries.filter { it != d && it.id != "palm-iii" && !it.isDana() && it.id !in ezIds && it.id !in pilotIds && it.id !in vzIds && it.id !in colourIds && it.id !in greyVzIds }) assertFalse(arm.id, arm.runs68k)
     }
 
     @Test fun otherEzDevicesAreInTheInventory() {
