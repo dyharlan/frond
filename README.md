@@ -36,6 +36,11 @@ Dan
     <td align="center" colspan="3"><img src="doc/images/desktop-zodiac.png" height="260" alt="The Tapwave Zodiac home screen on Linux" /><br>Tapwave Zodiac, on Linux</td>
     <td align="center"><img src="doc/images/desktop-rx1950.png" height="260" alt="The iPAQ rx1950's Windows Mobile 5 Start screen on Linux" /><br>iPAQ rx1950, on Linux</td>
   </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="doc/images/desktop-revo.png" height="300" alt="The Psion Revo's System screen with its keyboard, on Linux" /><br>Psion Revo, on Linux</td>
+    <td align="center"><img src="doc/images/desktop-zaurus.png" height="300" alt="The Qtopia Applications tab on the Sharp Zaurus SL-C3000, on Linux" /><br>Sharp Zaurus SL-C3000, on Linux</td>
+    <td align="center"><img src="doc/images/desktop-palmpilot.png" height="300" alt="The Applications screen on the PalmPilot Professional, on Linux" /><br>PalmPilot Professional, on Linux</td>
+  </tr>
 </table>
 
 - [Devices](#devices)
