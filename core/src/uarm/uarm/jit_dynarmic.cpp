@@ -1137,10 +1137,11 @@ struct Env final : public A32::UserCallbacks {
         const uint32_t pa = CodePa(PageOf(page), c, access);
         const bool same = pa == c.pa && access == c.access;
         if (ttbTags) {
-            // Unmapped: suspended (or left so). Back as it was: its blocks run again. Elsewhere: dropped.
-            if (c.suspended && same) Resume(page, c);
+            // Unmapped: suspended (or left so). Back as it was: its blocks run again. Elsewhere, or stale (blocks
+            // from another physical page, NoteSuspended): dropped.
+            if (c.suspended && same && !c.stale) Resume(page, c);
             else if (pa == ~0u && (c.suspended || TtbSuspend(page, c))) return;
-            else if (!same) moved.push_back(page);
+            else if (!same || c.stale) moved.push_back(page);
             return;
         }
         if (same) return;
@@ -1372,7 +1373,7 @@ struct Env final : public A32::UserCallbacks {
     }
 
     void Resume(uint32_t page, CodePage &c) {
-        c.suspended = false;
+        c.suspended = c.stale = false;
         PageGuard(page) = 0;
         stats.resumes++;
     }
