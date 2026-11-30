@@ -16,7 +16,7 @@ class ZaurusParityTest {
         for (d in siblings) {
             assertTrue(d.id, d.zaurus)
             assertEquals(d.id, c3000.defaultEngine, d.defaultEngine)
-            assertEquals(d.id, Engine.EXACT, d.defaultEngine)
+            assertEquals(d.id, Engine.FAST, d.defaultEngine)
             assertEquals(d.id, c3000.coreDefaultsFast, d.coreDefaultsFast)
             assertEquals(d.id, c3000.headphonesSupported, d.headphonesSupported)
             assertEquals(d.id, c3000.sdWriteProtection, d.sdWriteProtection)

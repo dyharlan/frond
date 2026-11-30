@@ -2914,7 +2914,7 @@ frondSessions::Preferences MainWindow::defaultPreferences(frondFirmware::Device 
             settings.value("fastAudio", false).toBool()};
     // A new machine starts with its peripherals off.
     prefs.peripheralsSet = true;
-    prefs.fastEngine = frondFirmware::coreDefaultsFast(device) && !frondFirmware::isZaurus(device);
+    prefs.fastEngine = frondFirmware::coreDefaultsFast(device);
     return prefs;
 }
 void MainWindow::migratePeripherals(frondSessions::Preferences* prefs) {

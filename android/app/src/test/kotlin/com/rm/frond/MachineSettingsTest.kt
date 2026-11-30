@@ -194,17 +194,16 @@ class MachineSettingsTest {
         assertEquals(listOf("Exact", "Fast"), Engine.entries.map { it.label })
     }
 
-    @Test fun newZaurusUsesExactAndRespectsAnExplicitFastSelection() {
+    @Test fun newZaurusUsesFastAndRespectsAnExplicitExactSelection() {
         val models = Device.entries.filter { it.zaurus }
         assertEquals(4, models.size)
         for (device in models) {
             val defaults = MachineSettings.defaults(device)
-            assertEquals(Engine.EXACT, defaults.engine)
-            assertEquals(defaults.engine, MachineSettings.from(JSONObject(), defaults).engine)
-            val fast = MachineSettings.from(JSONObject().put("engine", "fast"), defaults)
-            assertEquals(Engine.FAST, fast.engine)
-            val args = fast.arguments(headphonesSupported = true)
-            assertEquals("fast", args[args.indexOf("--engine") + 1])
+            assertEquals(device.id, Engine.FAST, defaults.engine)
+            val args = defaults.arguments(headphonesSupported = true)
+            assertEquals(device.id, "fast", args[args.indexOf("--engine") + 1])
+            assertEquals(device.id, defaults.engine, MachineSettings.from(JSONObject(), defaults).engine)
+            assertEquals(device.id, Engine.EXACT, MachineSettings.from(JSONObject().put("engine", "exact"), defaults).engine)
         }
     }
 
