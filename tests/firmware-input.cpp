@@ -168,6 +168,7 @@ class FirmwareInputTest : public QObject {
         QCOMPARE(int(frondFirmware::rx1950OsImage(bad.fileName())), int(frondFirmware::Rx1950Os::unusable));
         QVERIFY(!frondFirmware::firmwareFileMatches(dir.filePath("missing"), rx1950Cebl5));
         QVERIFY(!frondFirmware::palmOs(rx1950) && frondFirmware::palmOs(Device::tx) && frondFirmware::fastByDefault(rx1950));
+        QVERIFY(frondFirmware::coreDefaultsFast(Device::zaurus) && !frondFirmware::fastByDefault(Device::zaurus));
         QVERIFY(frondFirmware::installsToCard(rx1950) && frondFirmware::ceHardReset(rx1950) && frondFirmware::usbNetwork(rx1950));
         QVERIFY(!frondFirmware::installsToCard(Device::tx) && !frondFirmware::usbNetwork(Device::tx));
     }

@@ -114,9 +114,10 @@ inline bool usbNetwork(Device device) { return device != Device::automatic && !p
 // These cores start on Fast and need an explicit Exact override.
 inline bool coreDefaultsFast(Device device) { return isZaurus(device) || device == Device::zire31; }
 
-// These devices start on the Fast engine, as they can fall behind Original speed on Exact.
+// These devices start on the Fast engine, as they can fall behind Original speed on Exact. The Zaurus
+// starts on Exact: its kernel remaps user pages at each process switch, which drops the JIT's code.
 inline bool fastByDefault(Device device) {
-    return coreDefaultsFast(device) || device == Device::tx || device == Device::zire72 ||
+    return (coreDefaultsFast(device) && !isZaurus(device)) || device == Device::tx || device == Device::zire72 ||
            (device != Device::automatic && (profile(device).board == DeviceBoard5::imx1Zodiac ||
                                             profile(device).board == DeviceBoard5::s3c2442Rx1950 ||
                                             profile(device).board == DeviceBoard5::windermereRevo));

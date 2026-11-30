@@ -179,8 +179,9 @@ data class Device internal constructor(
     // The HP iPAQ rx1950 (Windows Mobile 5): HP's CEBL.nbf as the NOR and CEOS.nbf as the NAND.
     val rx1950: Boolean get() = id == RX1950_ID
     val zaurus: Boolean get() = id == ZAURUS_ID
+    // The Zaurus starts on Exact: its kernel remaps user pages at each process switch, which drops the JIT's code.
     val defaultEngine: Engine get() =
-        if (coreDefaultsFast || zodiac || rx1950 || id == "palm-tx" || id == "palm-zire-72") Engine.FAST else Engine.EXACT
+        if ((coreDefaultsFast && !zaurus) || zodiac || rx1950 || id == "palm-tx" || id == "palm-zire-72") Engine.FAST else Engine.EXACT
     // These cores need an explicit Exact override.
     val coreDefaultsFast: Boolean get() = zaurus || epoc || zire31
     val buttons: List<String> get() = buttonsText.split('|')
