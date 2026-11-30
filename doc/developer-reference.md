@@ -70,7 +70,7 @@ The 68k Palms (the Palm IIIx and the rest of the 68k group in the README's Devic
 | `--save-on-disconnect FILE` | Save the session to this absolute path if the control socket closes without a `quit`, then exit, 1 if that save failed. Holds `FILE.core` locked for the run. Needs `--desktop-socket`. |
 | `--script FILE` | Run console commands from a file at start. One per line, `#` starts a comment. |
 | `--display WxH` | Display mode, if the device supports it: 160x160, 160x240, 240x240, 240x320, 320x320, 320x480, 480x480 or 480x720. |
-| `--window-scale N` | Window scale: 1, 1.25, 1.5, 1.75 or 2. Default is the largest that fits. |
+| `--window-scale N` | Window scale in screen pixels per guest pixel (1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5 or 4). By default Frond picks the largest scale up to 2 that fits. The desktop doubles its scale for 160-pixel screens. |
 | `--small-window` | Same as `--window-scale 1`. |
 | `--window-hidden` | Start with the window unmapped, for the desktop app to embed. The `window-show` command maps it. |
 | `--window-fit MODE` | Fit the device to a resizable window: `fit`, `whole` or `fill`. |

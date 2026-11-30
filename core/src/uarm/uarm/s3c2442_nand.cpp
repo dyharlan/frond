@@ -4,11 +4,13 @@
 
 namespace {
     // K9F1208 class 64 MB small page part inside the K5D1258KCM: Samsung, device 0x76.
-    constexpr uint8_t chipId[] = {0xec, 0x76, 0xa5, 0xc0};
+    constexpr uint8_t chipId64[] = {0xec, 0x76, 0xa5, 0xc0};
+    // K9F5608U0D on the Z22: Samsung, device 0x75.
+    constexpr uint8_t chipId32[] = {0xec, 0x75};
 }
 
 void S3cNand::reset() {
-    nfconf = 0x1000;
+    nfconf = s3c2410 ? 0x0800 : 0x1000;
     nfcont = 0x0384;
     nfstat = 0x1;
     mecc0 = mecc1 = secc = 0;
@@ -22,6 +24,24 @@ void S3cNand::reset() {
     eccColumn = 0;
     eccLine[0] = eccLine[1] = 0;
     uidPending = uidMode = false;
+}
+
+bool S3cNand::loadSteppingstone(uint8_t (&sram)[4096]) {
+    if (!store && flash.size() < sizeof sram / pageData * pageSize) return false;
+    for (size_t index = 0; index < sizeof sram / pageData; ++index) {
+        uint8_t raw[pageSize];
+        if (store && !store->readPage(index, raw)) return false;
+        const auto* data = store ? raw : flash.data() + index * pageSize;
+        std::memcpy(sram + index * pageData, data, pageData);
+    }
+    return true;
+}
+
+void S3cNand::resetEcc() {
+    eccCount = 0;
+    eccColumn = 0;
+    eccLine[0] = eccLine[1] = 0;
+    mecc0 = 0xffffffff;
 }
 
 // ASSUMPTION "Samsung unique ID page": 8 copies of the 16 ID bytes each followed by their complement, then
@@ -57,7 +77,7 @@ uint32_t S3cNand::ecc512(const uint8_t* data) {
 
 void S3cNand::addEccByte(uint8_t byte) {
     // Main area ECC runs over the first 512 bytes after InitECC, unless locked (NFCONT bit 5).
-    if (nfcont & 0x20 || eccCount >= pageData) return;
+    if ((!s3c2410 && (nfcont & 0x20)) || eccCount >= pageData) return;
     eccColumn ^= byte;
     if (parity8(byte))
         for (unsigned k = 0; k < 9; ++k) eccLine[0] ^= 1u << (2 * k + ((eccCount >> k) & 1));
@@ -89,15 +109,15 @@ const uint8_t* S3cNand::page(uint32_t page) {
 
 void S3cNand::touch(uint32_t page) {
     // With no store and no image the chip starts erased.
-    if (!store && flash.empty()) flash.assign(size_t(pages) * pageSize, 0xff);
-    if (dirty.size() != blocks) dirty.assign(blocks, false);
+    if (!store && flash.empty()) flash.assign(size_t(pageCount()) * pageSize, 0xff);
+    if (dirty.size() != blockCount()) dirty.assign(blockCount(), false);
     dirty[page / pagesPerBlock] = true;
 }
 
 // Programming can only clear bits, so the page register is ANDed in. The B pointer goes back to A after a
 // program; A and C stay.
 void S3cNand::program() {
-    const uint32_t page = row % pages;
+    const uint32_t page = row % pageCount();
     touch(page);
     if (store) {
         uint8_t bytes[pageSize];
@@ -119,7 +139,7 @@ void S3cNand::program() {
 }
 
 void S3cNand::erase() {
-    const uint32_t block = (row % pages) / pagesPerBlock;
+    const uint32_t block = (row % pageCount()) / pagesPerBlock;
     touch(block * pagesPerBlock);
     if (store) {
         if (!store->eraseBlock(block * pagesPerBlock, pagesPerBlock)) ++storeFailures;
@@ -134,7 +154,7 @@ void S3cNand::erase() {
 
 bool S3cNand::eraseBlocks(uint32_t first, uint32_t count) {
     bool ok = true;
-    for (uint32_t block = first; block < blocks && block - first < count; ++block) {
+    for (uint32_t block = first; block < blockCount() && block - first < count; ++block) {
         touch(block * pagesPerBlock);
         if (store) {
             if (!store->eraseBlock(block * pagesPerBlock, pagesPerBlock)) { ++storeFailures; ok = false; }
@@ -148,7 +168,9 @@ bool S3cNand::eraseBlocks(uint32_t first, uint32_t count) {
 
 uint8_t S3cNand::dataByte() {
     switch (mode) {
-        case Mode::id: return idIndex < sizeof chipId ? chipId[idIndex++] : 0;
+        case Mode::id:
+            if (s3c2410) return idIndex < sizeof chipId32 ? chipId32[idIndex++] : 0;
+            return idIndex < sizeof chipId64 ? chipId64[idIndex++] : 0;
         case Mode::status: return 0xc0;  // ready, not write protected
         case Mode::read: {
             if (uidMode) {
@@ -157,8 +179,8 @@ uint8_t S3cNand::dataByte() {
                 return byte;
             }
             // The chip ignores row bits above its size, for reads, program and erase alike.
-            const size_t at = size_t(row % pages) * pageSize + pageOffset;
-            const uint8_t byte = store ? page(row % pages)[pageOffset] : at < flash.size() ? flash[at] : 0xff;
+            const size_t at = size_t(row % pageCount()) * pageSize + pageOffset;
+            const uint8_t byte = store ? page(row % pageCount())[pageOffset] : at < flash.size() ? flash[at] : 0xff;
             if (pageOffset < pageData) addEccByte(byte);
             // Sequential reads run on into the next page.
             if (++pageOffset >= pageSize) {
@@ -172,12 +194,24 @@ uint8_t S3cNand::dataByte() {
 }
 
 S3cAccess S3cNand::read(uint32_t offset, unsigned size, uint32_t& value) {
+    if (s3c2410) {
+        switch (offset) {
+            case 0x00: break;
+            case 0x0c:  // NFDATA transfers one byte even on a word access.
+                offset = 0x10;
+                size = 1;
+                break;
+            case 0x10: value = nfstat & 1; return S3cAccess::ok;
+            case 0x14: value = mecc0 & 0xffffff; return S3cAccess::ok;
+            default: return S3cAccess::unknown;
+        }
+    }
     switch (offset) {
         case 0x00: value = nfconf; return S3cAccess::ok;
         case 0x04: value = nfcont; return S3cAccess::ok;
         case 0x08: value = command; return S3cAccess::ok;
         case 0x10:
-            if (nfcont & 2) { refusal = "data read with the chip not selected"; return S3cAccess::unsupported; }
+            if (!chipSelected()) { refusal = "data read with the chip not selected"; return S3cAccess::unsupported; }
             value = 0;
             for (unsigned i = 0; i < size; ++i) value |= uint32_t(dataByte()) << (8 * i);
             return S3cAccess::ok;
@@ -202,15 +236,22 @@ S3cAccess S3cNand::read(uint32_t offset, unsigned size, uint32_t& value) {
 }
 
 S3cAccess S3cNand::write(uint32_t offset, unsigned size, uint32_t value, S3cIntc&) {
+    if (s3c2410) {
+        switch (offset) {
+            case 0x00:
+                if (value & 0x1000) resetEcc();
+                nfconf = value & 0x8f77;
+                return S3cAccess::ok;
+            case 0x04: case 0x08: offset += 4; break;
+            case 0x0c: offset = 0x10; size = 1; break;
+            case 0x10: case 0x14: return S3cAccess::ok;  // Read only.
+            default: return S3cAccess::unknown;
+        }
+    }
     switch (offset) {
         case 0x00: nfconf = value & 0x777f; return S3cAccess::ok;
         case 0x04:
-            if (value & 0x10) {
-                eccCount = 0;
-                eccColumn = 0;
-                eccLine[0] = eccLine[1] = 0;
-                mecc0 = 0xffffffff;
-            }
+            if (value & 0x10) resetEcc();
             nfcont = value & 0x37e7;
             return S3cAccess::ok;
         case 0x08:
@@ -237,7 +278,7 @@ S3cAccess S3cNand::write(uint32_t offset, unsigned size, uint32_t value, S3cIntc
                     std::memset(pageBuffer, 0xff, sizeof pageBuffer);
                     break;
                 case 0x10:
-                    if (mode != Mode::program || addressCycles < 4) {
+                    if (mode != Mode::program || addressCycles <= rowCycles()) {
                         refusal = "NAND program confirm (10h) without 80h and a full address";
                         return S3cAccess::unsupported;
                     }
@@ -245,37 +286,37 @@ S3cAccess S3cNand::write(uint32_t offset, unsigned size, uint32_t value, S3cIntc
                     break;
                 case 0x60: mode = Mode::erase; addressCycles = 0; row = 0; break;
                 case 0xd0:
-                    if (mode != Mode::erase || addressCycles < 3) {
+                    if (mode != Mode::erase || addressCycles < rowCycles()) {
                         refusal = "NAND erase confirm (D0h) without 60h and a full row address";
                         return S3cAccess::unsupported;
                     }
                     erase();
                     break;
                 default:
-                    refusal = "NAND command the K9F1208 part doesn't have or Frond doesn't model";
+                    refusal = "NAND command unavailable on this chip";
                     return S3cAccess::unsupported;
             }
             return S3cAccess::ok;
         case 0x0c:
             if (mode == Mode::id) return S3cAccess::ok;  // read ID takes one address byte, 0
-            // Erase takes the three row bytes only.
+            // Erase takes the row address only.
             if (mode == Mode::erase) {
-                if (addressCycles < 3) row |= (value & 0xff) << (8 * addressCycles);
+                if (addressCycles < rowCycles()) row |= (value & 0xff) << (8 * addressCycles);
                 ++addressCycles;
                 return S3cAccess::ok;
             }
-            // Small page: one column byte, then three row bytes.
+            // Small page: one column byte, then row address.
             if (addressCycles == 0) column = value & 0xff;
-            else if (addressCycles <= 3) row |= (value & 0xff) << (8 * (addressCycles - 1));
+            else if (addressCycles <= rowCycles()) row |= (value & 0xff) << (8 * (addressCycles - 1));
             ++addressCycles;
-            if (addressCycles == 4) {
+            if (addressCycles == 1 + rowCycles()) {
                 if (mode == Mode::program) pageOffset = areaOffset();
                 else startRead();
             }
             return S3cAccess::ok;
         case 0x10:
-            if (nfcont & 2) { refusal = "data write with the chip not selected"; return S3cAccess::unsupported; }
-            if (mode != Mode::program || addressCycles < 4) {
+            if (!chipSelected()) { refusal = "data write with the chip not selected"; return S3cAccess::unsupported; }
+            if (mode != Mode::program || addressCycles <= rowCycles()) {
                 refusal = "NAND data write outside a page program";
                 return S3cAccess::unsupported;
             }

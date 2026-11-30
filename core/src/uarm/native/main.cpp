@@ -85,6 +85,7 @@ void frondGuestAttentionChanged(int ledColour, bool vibrate, bool lamp);
 #include "soc_PXA.h"
 #include "soc_pv.h"
 #include "soc_IMX1.h"
+#include "soc_PalmZ22.h"
 #include "soc_S3C2442.h"
 #include "soc_Revo.h"
 #include "rx1950_nand_image.h"
@@ -293,6 +294,25 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         memcpy(buffer.data, data, size);
     }
 
+    bool z22Image(const uint8_t* data, size_t size) {
+        return data && palmZ22NandImage5(size, [&](size_t at, uint8_t* bytes, size_t count) {
+            memcpy(bytes, data + at, count);
+            return true;
+        });
+    }
+
+    bool z22Image(NAND* chip) {
+        const size_t pageBytes = nandPageBytes(chip);
+        if (pageBytes != S3cNand::pageSize) return false;
+        return palmZ22NandImage5(nandRawBytes(chip), [&](size_t at, uint8_t* bytes, size_t count) {
+            uint8_t page[S3cNand::pageSize];
+            const auto offset = at % pageBytes;
+            if (count > pageBytes - offset || !nandReadRawPage(chip, at / pageBytes, page)) return false;
+            memcpy(bytes, page + offset, count);
+            return true;
+        });
+    }
+
     bool applySession(const frondSession::Contents& contents, const std::filesystem::path& folder,
                       Buffer& nor, Buffer& nand, Buffer& ram, Buffer& savestate, uint32_t& ramSize,
                       RomInfo5& romInfo, optional<DisplayMode>& displayMode, DeviceType5 requestedDevice,
@@ -432,6 +452,13 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             }
             return true;
         }
+        if (profile->detect == DeviceDetect5::nandBoot) {
+            if (nor.size || ram.size || !savestate.size) {
+                cerr << "Palm Z22 session requires NAND and complete machine state" << endl;
+                return false;
+            }
+            return true;
+        }
         romInfo = RomInfo5(nor.data, nor.size);
         if (sessionDevice != deviceTypeSpitz && profile->detect != DeviceDetect5::norSize &&
             !deviceProfileTakesArmRom5(sessionDevice, romInfo.GetDeviceType())) {
@@ -500,6 +527,24 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             }
             cerr << "invalid session image" << endl;
             return false;
+        }
+        const bool z22 = z22Image(norOrSessionData.get(), norOrSessionLen);
+        if (z22 || requestedDevice == deviceTypePalmZ22) {
+            if (z22 && requestedDevice != deviceTypeInvalid && requestedDevice != deviceTypePalmZ22) {
+                cerr << "selected device profile does not match Palm Z22 NAND" << endl;
+                return false;
+            }
+            if (!z22) {
+                cerr << "expected a raw Palm Z22 NAND image with spare bytes and valid boot headers" << endl;
+                return false;
+            }
+            if (options.nand) {
+                cerr << "give the Palm Z22 NAND image as the main input file" << endl;
+                return false;
+            }
+            requestedDevice = deviceTypePalmZ22;
+            nand = {norOrSessionLen, norOrSessionData.release()};
+            return true;
         } else if (requestedDevice == deviceTypeSpitz) {
             if (options.nand) {
                 cerr << "Give the Zaurus NAND backup as the main input file" << endl;
@@ -572,6 +617,10 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
 
             if (options.nand) {
                 if (!util::ReadFile(options.nand, nandData, nandLen)) return false;
+                if (z22Image(nandData.get(), nandLen)) {
+                    cerr << "this NAND is for Palm Z22; give it as the main input file" << endl;
+                    return false;
+                }
             } else {
                 nandLen = deviceConfigurationGetNandSize(romInfo.GetDeviceType());
                 nandData = nandLen > 0 ? make_unique<uint8_t[]>(nandLen) : nullptr;
@@ -740,7 +789,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             requestedDevice = profile->deviceType;
         }
 
-        Buffer nor, nand, memory, savestate;
+        Buffer nor{}, nand{}, memory{}, savestate{};
         RomInfo5 romInfo;
         optional<DisplayMode> displayMode = nullopt;
         uint32_t ramSize{0};
@@ -756,8 +805,9 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             ? sessionDevice : requestedDevice != deviceTypeInvalid ? requestedDevice
                                                                    : romInfo.GetDeviceType();
         const bool spitz = deviceType == deviceTypeSpitz;
+        const bool z22 = deviceType == deviceTypePalmZ22;
         const bool revo = deviceTypeIsPsionRevo5(deviceType);
-        const bool fastByDefault = spitz || revo || deviceType == deviceTypeZire31;
+        const bool fastByDefault = spitz || revo || deviceType == deviceTypeZire31 || z22;
         const bool fastEngine = options.engine.value_or(fastByDefault ? "fast" : "exact") == "fast";
         if ((!spitz && (options.spitzProm || options.microdrive || options.compactFlash)) ||
             (options.compactFlashProtected && !options.compactFlash) ||
@@ -805,11 +855,13 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             }
         } else if (revo) {
             cerr << "device: " << deviceName5(deviceType) << " (Psion Revo ROM, " << nor.size << " bytes)" << endl;
+        } else if (z22) {
+            cerr << "device: palm-z22 (raw NAND, " << nand.size << " bytes)" << endl;
         } else if (!rx1950 && !spitz) {
             romInfo.Print(cerr, deviceType);
         }
 
-        if (!spitz && !revo && !sizeDetected && (!romInfo.IsValid() || deviceType == DeviceType5::deviceTypeInvalid))
+        if (!spitz && !revo && !z22 && !sizeDetected && (!romInfo.IsValid() || deviceType == DeviceType5::deviceTypeInvalid))
             return false;
 
         // A new rx1950 takes HP's CEBL.nbf as its NOR and an OS .nbf (HP's CEOS.nbf, or one that lays out the same) as --nand, made into the 64 MB flash here.
@@ -862,7 +914,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         if (ramSize == 0) ramSize = isTx ? (32ul << 20) : romInfo.GetRecommendedRamSize();
         // The ROM header doesn't distinguish the Zodiac models or report their RAM sizes.
         if (!options.ramSize && sessionDevice == deviceTypeInvalid &&
-            (deviceProfile5(deviceType)->board == DeviceBoard5::imx1Zodiac || rx1950 || spitz || revo))
+            (deviceProfile5(deviceType)->board == DeviceBoard5::imx1Zodiac || rx1950 || spitz || revo || z22))
             ramSize = deviceProfile5(deviceType)->minRam;
 
         if (!deviceConfigurationSupportsRamSize(deviceType, ramSize)) {
@@ -882,7 +934,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         }
 
         auto firmwareError = deviceProfileValidateFirmware5(deviceType, nor.size, nand.size,
-            sessionDevice != deviceTypeInvalid, options.nand.has_value() || spitz, romInfo.GetFirmwareVariant());
+            sessionDevice != deviceTypeInvalid, options.nand.has_value() || spitz || z22, romInfo.GetFirmwareVariant());
         if (firmwareError == DeviceFirmwareError5::none && romInfo.IsValid())
             firmwareError = deviceProfileValidateNorLayout5(deviceType, romInfo.GetHeaderOffset(),
                                                             sessionDevice != deviceTypeInvalid,
@@ -1021,6 +1073,22 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
             static_cast<SocS3C2442*>(soc)->SetInputGuestTime(options.emulatedTime);
             if (fastEngine && !static_cast<SocS3C2442*>(soc)->SetFastEngine(true))
                 cerr << "HP iPAQ rx1950: the Fast engine is not available here, running Exact" << endl;
+        } else if (board == DeviceBoard5::s3c2410Z22) {
+            if (options.gdbPort || options.lowLatencyQueue) {
+                cerr << "--gdb and --low-latency-queue are not available on the Palm Z22" << endl;
+                return false;
+            }
+            cpuSetFastEngine(false);
+            string why;
+            auto* palm = SocPalmZ22::Create(static_cast<uint8_t*>(nand.data), nand.size, why);
+            if (!palm) {
+                cerr << "Palm Z22: " << why << endl;
+                return false;
+            }
+            soc = palm;
+            palm->UseGuestInputTime(options.emulatedTime);
+            if (fastEngine && !palm->SetFastEngine(true))
+                cerr << "Palm Z22: the Fast engine is not available here, running Exact" << endl;
         } else if (board == DeviceBoard5::windermereRevo) {
             if (options.gdbPort || options.experimentalFastAudio || options.lowLatencyQueue) {
                 cerr << "--gdb and the low-latency audio options are not available on the Psion Revo" << endl;
@@ -1078,6 +1146,11 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
                 nandSetDataRelease(chip, [](void* p) { delete[] static_cast<uint8_t*>(p); });
             if (nandMedia && !frondNand::attachFile(chip, sessionFolder, *nandMedia)) {
                 cerr << "session NAND file is missing or unreadable" << endl;
+                return false;
+            }
+            if (sessionDevice != deviceTypeInvalid && nandRawBytes(chip) == palmZ22NandBytes5 &&
+                z22Image(chip) != z22) {
+                cerr << "session NAND does not match its device profile" << endl;
                 return false;
             }
         } else if (nandMedia) {
@@ -1485,6 +1558,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         const uint64_t startedAt = timestampUsec();
         auto* const zodiac = dynamic_cast<SocIMX1*>(soc);
         auto* const rx1950Soc = dynamic_cast<SocS3C2442*>(soc);
+        auto* const z22Soc = dynamic_cast<SocPalmZ22*>(soc);
         const Imx1MachineCheapStatus zodiacStart = zodiac ? zodiac->Status() : Imx1MachineCheapStatus{};
         // The Zodiac's and the rx1950's speed figures over 5 s windows, made here on the SDL thread.
         std::unique_ptr<ZodiacSpeed> zodiacSpeed = zodiac ? std::make_unique<ZodiacSpeed>(5000000)
@@ -1936,7 +2010,7 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
                     auto* revoSoc = dynamic_cast<SocRevo*>(soc);
                     cout << "bounded run complete; PC=0x" << hex
                          << (soc->GetCpu() ? cpuGetRegExternal(soc->GetCpu(), 15)
-                             : revoSoc ? revoSoc->Machine().pc() : 0) << dec
+                             : revoSoc ? revoSoc->Machine().pc() : z22Soc ? z22Soc->Pc() : 0) << dec
                          << ", LCD=" << soc->LcdEnabled() << endl;
                     if (spitz) {
                         cout << "Spitz: " << soc->GetTime() / 1000000 << " ms guest time at "
@@ -1961,12 +2035,14 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
                     break;
                 }
 
-                // A stopped Zodiac or rx1950 machine can't go on. It ends the run like any other fatal error,
+                // A stopped machine ends the run like any other fatal error,
                 // and nothing is saved over the session.
                 if (zodiac && zodiac->Halted())
                     throw runtime_error(string(deviceProfile5(deviceType)->displayName) + ": the machine stopped: " + zodiac->StopText());
                 if (rx1950Soc && rx1950Soc->Halted())
                     throw runtime_error("HP iPAQ rx1950: the machine stopped: " + rx1950Soc->StopText());
+                if (z22Soc && z22Soc->Halted())
+                    throw runtime_error("Palm Z22: the machine stopped: " + z22Soc->StopText());
                 if (auto* revoSoc = dynamic_cast<SocRevo*>(soc); revoSoc && revoSoc->Halted())
                     throw runtime_error("Psion Revo: the machine stopped: " + revoSoc->StopText());
 
@@ -2379,11 +2455,6 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         if (hasMicrophone) soc->SetMicrophoneSource(nullptr);
         if (hasCamera) static_cast<SocPXA*>(soc)->SetCameraSource(nullptr);
         soc->SetPcmCapture(string());  // closes a pcm-capture file left open
-        if (renderError) rethrow_exception(renderError);
-        if (guestError) rethrow_exception(guestError);
-        // The last frame the guest thread published, as the one-thread loop drew it.
-        if (options.framebufferOutput) drawPending();
-
         infrared.Stop();
         modem.Stop();
         printer.Stop();
@@ -2403,6 +2474,11 @@ RevoVariant revoVariant(DeviceType5 device, const SocRevo& soc) {
         frondSdCandidate::releaseUnused();
         sdCardStore(1).reset();
         frondSdCandidate::releaseUnused(1);
+
+        if (renderError) rethrow_exception(renderError);
+        if (guestError) rethrow_exception(guestError);
+        // The last frame the guest thread published, as the one-thread loop drew it.
+        if (options.framebufferOutput) drawPending();
 
         if (desktop && desktop->SaveFailed()) return false;
 
@@ -2636,13 +2712,18 @@ int main(int argc, char** argv) {
         .implicit_value(true);
 
     program.add_argument("--window-scale")
-        .help("window scale: 1, 1.25, 1.5, 1.75 or 2; default: largest that fits")
+        .help("window scale: 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5 or 4; default: largest up to 2 that fits")
         .action([](const string& value) {
             if (value == "1") return 1.f;
             if (value == "1.25") return 1.25f;
             if (value == "1.5") return 1.5f;
             if (value == "1.75") return 1.75f;
             if (value == "2") return 2.f;
+            // The desktop doubles its scale for 160-pixel screens.
+            if (value == "2.5") return 2.5f;
+            if (value == "3") return 3.f;
+            if (value == "3.5") return 3.5f;
+            if (value == "4") return 4.f;
             throw runtime_error("invalid window scale: " + value);
         });
     program.add_argument("--window-fit")

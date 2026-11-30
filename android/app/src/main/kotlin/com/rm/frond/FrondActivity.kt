@@ -415,11 +415,11 @@ open class FrondActivity : SDLActivity() {
             val prom = File(machineFolder, ZaurusImages.PROM)
             if (prom.isFile) arguments += listOf("--spitz-prom", prom.path)
         } else {
-            val nor = extras?.getString(EXTRA_NOR) ?: Firmware.nor(this, device).path
+            val nor = extras?.getString(EXTRA_NOR) ?: Firmware.primaryFirmware(this, device).path
             val nand = extras?.getString(EXTRA_NAND) ?: Firmware.nand(this, device).path
             arguments += device.coreFlags
             arguments += nor
-            if (File(nand).isFile) arguments += listOf("--nand", nand)
+            if (!device.nandBoot && File(nand).isFile) arguments += listOf("--nand", nand)
             if (extras?.getString(EXTRA_NOR) == null && Firmware.storedAnyFirmware(this, device)) arguments += "--any-firmware"
             // A new machine runs in its own folder, where cards above 128 MB live until the first save.
             if (!device.runs68k) session?.let { File(it).parentFile }?.takeIf { (it.isDirectory || it.mkdirs()) && it.canonicalFile != Sessions.folder(this).canonicalFile }?.let {
@@ -530,7 +530,7 @@ open class FrondActivity : SDLActivity() {
     // device. Runs on SDL's thread.
     private fun fastAudioQualified(): Boolean {
         val device = launchDevice()
-        val nor = File(intent?.getStringExtra(EXTRA_NOR) ?: Firmware.nor(this, device).path)
+        val nor = File(intent?.getStringExtra(EXTRA_NOR) ?: Firmware.primaryFirmware(this, device).path)
         return Firmware.fastAudioQualified(device, sessionPath?.let { File(it) }, nor)
     }
 
@@ -803,7 +803,7 @@ open class FrondActivity : SDLActivity() {
     private fun resolveRunningDevice() {
         val device = launchDevice()
         val session = sessionPath?.let { File(it) }
-        val nor = File(intent?.getStringExtra(EXTRA_NOR) ?: Firmware.nor(this, device).path)
+        val nor = File(intent?.getStringExtra(EXTRA_NOR) ?: Firmware.primaryFirmware(this, device).path)
         Thread({
             val resolved = Firmware.runningDevice(device, session, nor)
             runOnUiThread {
@@ -1745,7 +1745,7 @@ open class FrondActivity : SDLActivity() {
     // With the debugger on in Settings: a loopback port for the core's --gdb, gdb's port on the network through
     // DebugLink, and a note over the emulator while the core waits for gdb before it runs the Palm.
     private fun startDebugger() {
-        if (!settings.debugger) return
+        if (!settings.debugger || launchDevice().nandBoot) return
         val reserved = DebugLink.reservePort()
         if (reserved == null) {
             Log.e(TAG, "debugger: no free loopback port")

@@ -181,7 +181,7 @@ class HomeModel(private val activity: HomeActivity) {
         firmwareReady = Device.shown.associateWith { Firmware.ready(activity, it) }
         settings = Settings.load(activity)
         controls?.reload()
-        controllerDevices = Device.shown.associateWith { Firmware.runningDevice(it, null, Firmware.nor(activity, it)) }
+        controllerDevices = Device.shown.associateWith { Firmware.runningDevice(it, null, Firmware.primaryFirmware(activity, it)) }
         cards?.reload()
     }
 
@@ -293,7 +293,7 @@ class HomeModel(private val activity: HomeActivity) {
                 .putExtra(FrondActivity.EXTRA_DEVICE, device.id)
                 .apply {
                     if (!device.zaurus) {
-                        putExtra(FrondActivity.EXTRA_NOR, Firmware.nor(activity, device).path)
+                        putExtra(FrondActivity.EXTRA_NOR, Firmware.primaryFirmware(activity, device).path)
                         putExtra(FrondActivity.EXTRA_NAND, Firmware.nand(activity, device).path)
                     }
                     HomeWork.startCards.remove(session.id)?.let { putExtra(FrondActivity.EXTRA_START_CARDS, it.toTypedArray()) }

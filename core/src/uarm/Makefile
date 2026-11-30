@@ -41,6 +41,7 @@ SOURCE_CXX =		 					\
 	uarm/imx1_asp.cpp					\
 	uarm/imx1_pwm.cpp					\
 	uarm/soc_S3C2442.cpp				\
+	uarm/soc_PalmZ22.cpp				\
 	uarm/s3c2442_machine.cpp			\
 	uarm/s3c2442_intc.cpp				\
 	uarm/s3c2442_clock.cpp				\

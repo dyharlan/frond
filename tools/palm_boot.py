@@ -357,6 +357,85 @@ def zire31_setup(core, root):
     core.wait_frame(root / 'launcher.png', zire31_launcher, 60)
 
 
+def z22_launcher(rows):
+    if rows is None or len(rows) != 160:
+        return False
+    # The Launcher has a blue divider and pale blue wallpaper below the app grid.
+    divider = sum(1 for x in range(160) if rows[13][4*x:4*x+3] == bytes((0, 102, 204)))
+    wallpaper = sum(1 for y in range(68, 158, 3) for x in range(0, 160, 3)
+                    for r, g, b in [rows[y][4*x:4*x+3]] if r >= 175 and b > r + 18 and b > g + 10)
+    return divider > 140 and wallpaper > 1100
+
+
+Z22_CALIBRATION = ((146, 146), (12, 12), (81, 80))
+
+
+def z22_target(rows, x, y):
+    return rows is not None and len(rows) == 160 and sum(
+        1 for dx in range(-6, 7) for dy in range(-6, 7)
+        if rows[y + dy][4 * (x + dx)] >= 170 and
+        max(rows[y + dy][4 * (x + dx) + 1:4 * (x + dx) + 3]) < 60) > 35
+
+
+def z22_factory_setup(core, root, frame):
+    def pixel(rows, x, y, colour):
+        return rows is not None and len(rows) == 160 and rows[y][4*x:4*x+3] == bytes(colour)
+
+    def title_ink(rows, left, right):
+        return sum(1 for y in range(2, 14) for x in range(left, right)
+                   if max(rows[y][4*x:4*x+3]) < 50)
+
+    blue, grey = (0, 102, 204), (221, 221, 221)
+    welcome, form = (102, 102, 153), (153, 153, 204)
+    for x, y in Z22_CALIBRATION:
+        core.wait_frame(frame, lambda rows: z22_target(rows, x, y), 45)
+        core.tap(root, x, y)
+    core.wait_frame(frame, lambda rows: pixel(rows, 7, 16, grey) and pixel(rows, 2, 135, (85, 85, 85)), 45)
+    core.tap(root, 29, 18)
+    core.wait_frame(frame, lambda rows: pixel(rows, 7, 16, blue) and pixel(rows, 136, 152, grey), 30)
+    core.tap(root, 142, 152)
+
+    # Confirming the language reboots and loads the stock content. This can take a few minutes on Exact.
+    rows = core.wait_frame(frame, lambda rows: pixel(rows, 153, 8, welcome) and
+                           (pixel(rows, 8, 82, blue) or pixel(rows, 132, 149, grey)), 360)
+    if pixel(rows, 8, 82, blue):
+        core.tap(root, 21, 147)
+        core.wait_frame(frame, lambda rows: pixel(rows, 153, 8, welcome) and pixel(rows, 132, 149, grey), 30)
+    core.tap(root, 143, 152)
+    # Set Location and Time, Configuration Completed, then Install the CD.
+    core.wait_frame(frame, lambda rows: pixel(rows, 153, 8, form) and title_ink(rows, 66, 103) > 80
+                    and title_ink(rows, 115, 142) < 15, 30)
+    core.tap(root, 143, 152)
+    core.wait_frame(frame, lambda rows: pixel(rows, 153, 8, form) and title_ink(rows, 115, 142) > 35, 30)
+    core.tap(root, 22, 152)
+    core.wait_frame(frame, lambda rows: pixel(rows, 153, 8, form) and pixel(rows, 70, 126, welcome), 30)
+    core.tap(root, 19, 152)
+    core.wait_frame(root / 'launcher.png', z22_launcher, 60)
+
+
+def z22_setup(core, root):
+    def preferences(rows):
+        return rows is not None and len(rows) == 160 and rows[13][400:403] == bytes((0, 102, 204)) and (
+            rows[34][24:27] == bytes((0, 102, 204)) or rows[150][64:67] == bytes((221, 221, 221)))
+
+    frame = root / 'boot-frame.png'
+    rows = core.wait_frame(frame, lambda rows: z22_launcher(rows) or preferences(rows) or
+                           z22_target(rows, *Z22_CALIBRATION[0]), 300)
+    if z22_target(rows, *Z22_CALIBRATION[0]):
+        z22_factory_setup(core, root, frame)
+        return
+    if z22_launcher(rows):
+        return
+    # Date & Time opens as a Preferences form. Done returns to the Preferences list.
+    if rows[150][64:67] == bytes((221, 221, 221)):
+        core.tap(root, 19, 151)
+        rows = core.wait_frame(frame, lambda rows: z22_launcher(rows) or
+                              (preferences(rows) and rows[34][24:27] == bytes((0, 102, 204))), 60)
+    if not z22_launcher(rows):
+        core.tap(root, 12, 175)
+    core.wait_frame(root / 'launcher.png', z22_launcher, 60)
+
+
 def zire_reminder(rows):
     """The Zire's setup Reminder: a full-width blue title bar, a white body and OK, Snooze and Go To buttons.
 
@@ -894,7 +973,7 @@ def setup_device(device, core, root, variant=None):
 
 
 SETUP_RECIPES = {'tx': tx_setup, 'e2': e2_setup, 'e2-denvfs': e2_denvfs_setup, 'e3': e3_setup,
-                 'zire': zire_setup, 'zire31': zire31_setup, 'tg50': tg50_setup, 'iiix': iiix_setup, 'iiix-hires': iiix_hires_setup,
+                 'zire': zire_setup, 'zire31': zire31_setup, 'z22': z22_setup, 'tg50': tg50_setup, 'iiix': iiix_setup, 'iiix-hires': iiix_hires_setup,
                  'iii': iii_setup, 'pilot': pilot_setup, 'palmpilot': palmpilot_setup,
                  'dana': dana_setup, 'revo': revo_setup}
 
@@ -912,7 +991,7 @@ LAUNCHER_CHECKS = {'wallpaper': launcher_wallpaper,
                    'wallpaper-upper': upper_wallpaper_launcher, 'tg50-clie': tg50_launcher,
                    'iiix': iiix_launcher, 'iii': iii_launcher, 'iiix-hires': iiix_hires_launcher, 'dana': dana_launcher,
                    'pilot': pilot_launcher, 'palmpilot': palmpilot_launcher,
-                   'e3-stock': e3_launcher, 'zire31': zire31_launcher, 'revo': revo_desktop}
+                   'e3-stock': e3_launcher, 'zire31': zire31_launcher, 'z22': z22_launcher, 'revo': revo_desktop}
 
 
 def tg50_date_time_prefs(rows):
@@ -1220,9 +1299,22 @@ def iiix_hires_reset(core, root, hard):
     return iiix_reset(HalfCore(core), root, hard)
 
 
+def z22_reset(core, root, hard):
+    core.send('reset-hard' if hard else 'reset')
+    if hard:
+        def erase_prompt(rows):
+            return rows is not None and len(rows) == 160 and rows[94][320:323] == bytes((119, 119, 119)) and any(
+                rows[y][4*x] > 170 and rows[y][4*x+1] < 40 for y in range(100, 112) for x in range(116, 130))
+        core.wait_frame(root / 'erase-prompt.png', erase_prompt, 180)
+        core.key(root, 'up', hold_ms=600)
+    else:
+        core.wait_frame(root / 'reset-started.png', lambda rows: not z22_launcher(rows), 60)
+    z22_setup(core, root)
+
+
 RESET_RECIPES = {'dana': dana_reset, 'tg50': tg50_reset, 'iiix': iiix_reset, 'iii': iii_reset, 'iiix-hires': iiix_hires_reset,
                  'pilot': pilot_reset, 'palmpilot': palmpilot_reset,
-                 'e3': e3_reset, 'e2-denvfs': e2_denvfs_reset, 'revo': revo_reset}
+                 'e3': e3_reset, 'z22': z22_reset, 'e2-denvfs': e2_denvfs_reset, 'revo': revo_reset}
 
 
 def reset_recipe(device, variant=None):

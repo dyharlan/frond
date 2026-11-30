@@ -2,7 +2,7 @@
 """Real-firmware device checks. Missing private inputs are reported as skips.
 
 The Zire 72 also runs its existing rejection, setup, storage and peripheral suite,
-including the FROND_ZIRE_* opt-ins. Other profiles take --nor and optional --nand;
+including the FROND_ZIRE_* opt-ins. The Z22 takes --boot-nand. Other profiles take --nor and optional --nand;
 --launcher adds measured setup and a fresh-process saved-session check.
 """
 import argparse
@@ -146,6 +146,7 @@ def synthetic_suite(args):
 
 def suite(args):
     variant = getattr(args, 'firmware_variant', None)
+    primary = getattr(args, 'boot_nand', None) or args.nor
     if args.device == 'palm-zire-72' and args.nor is None:
         if args.sha256 and ZIRE_NOR.is_file() and sha(ZIRE_NOR) != args.sha256:
             raise ValueError('NOR does not match the requested SHA-256')
@@ -161,15 +162,15 @@ def suite(args):
     def session_args(path):
         return [path, '--device', args.device, '--engine', getattr(args, 'engine', 'exact')]
 
-    @unittest.skipUnless(args.nor and args.nor.is_file() and core_for(args.device).is_file(),
-                         'private NOR or built core missing; pass --nor')
+    @unittest.skipUnless(primary and primary.is_file() and core_for(args.device).is_file(),
+                         'private firmware or built core missing; pass --nor or --boot-nand')
     class DeviceRomTest(unittest.TestCase):
         @classmethod
         def setUpClass(cls):
-            cls.inputs = [p for p in (args.nor, args.nand) if p is not None]
+            cls.inputs = [p for p in (primary, args.nand) if p is not None]
             cls.hashes = {str(p): sha(p) for p in cls.inputs}
             if args.sha256:
-                assert cls.hashes[str(args.nor)] == args.sha256, 'NOR does not match the inventoried hash'
+                assert cls.hashes[str(primary)] == args.sha256, 'Firmware does not match the inventoried hash'
             cls.root = args.evidence or Path(tempfile.mkdtemp(prefix=f'device-rom-{args.device}-', dir=ROOT / 'build'))
             cls.root.mkdir(parents=True, exist_ok=True)
             (cls.root / 'inputs.json').write_text(json.dumps(cls.hashes, indent=2) + '\n')
@@ -179,7 +180,7 @@ def suite(args):
                 (cls.root / 'expected-faults.json').write_bytes(args.fault_contract_bytes)
                 (cls.root / 'expected-faults-identity.json').write_text(json.dumps(
                     {'source': str(args.expected_faults), 'sha256': cls.contract_hash}, indent=2) + '\n')
-            cls.image = ['--device', args.device, args.nor, '--engine', getattr(args, 'engine', 'exact')]
+            cls.image = ['--device', args.device, primary, '--engine', getattr(args, 'engine', 'exact')]
             if args.nand:
                 cls.image += ['--nand', args.nand]
 
@@ -217,7 +218,7 @@ def suite(args):
             """root/launcher.session, copied from the boot-once launcher fixture with its setup log and frames."""
             session = cls.root / 'launcher.session'
             if not session.exists():
-                fixture = launcher_fixture(args.device, args.nor, args.nand,
+                fixture = launcher_fixture(args.device, primary, args.nand,
                                            getattr(args, 'engine', 'exact'), variant)
                 fixture.copy_logs(cls.root)
                 fixture.copy_to(session)
@@ -365,9 +366,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device', required=True, choices=[p['name'] for p in PROFILES if p['device_type'] >= 0])
     parser.add_argument('--synthetic-rejection', action='store_true', help='test TG50 malformed inputs without private firmware')
-    parser.add_argument('--nor', '--rom', dest='nor', type=Path, help='NOR, or the ROM of a 68k device')
+    firmware = parser.add_mutually_exclusive_group()
+    firmware.add_argument('--nor', '--rom', dest='nor', type=Path, help='NOR, or the ROM of a 68k device')
+    firmware.add_argument('--boot-nand', type=Path, help='the Palm Z22 raw boot NAND')
     parser.add_argument('--nand', type=Path)
-    parser.add_argument('--sha256', help='expected NOR SHA-256 from the private inventory')
+    parser.add_argument('--sha256', help='expected boot firmware SHA-256 from the private inventory')
     parser.add_argument('--engine', choices=('exact', 'fast'), default='exact')
     parser.add_argument('--variant', help='require this measured firmware variant; otherwise detect from the NOR')
     parser.add_argument('--launcher', action='store_true')
@@ -379,6 +382,10 @@ def main():
     parser.add_argument('--keyboard-session', type=Path, help='Dana 1.5 ready session for guest keyboard checks')
     parser.add_argument('--keyboard-probe', type=Path, help='FrondKeyboardProbe.prc for --keyboard-session')
     args = parser.parse_args()
+    if args.device == 'palm-z22' and (args.nor or args.nand):
+        parser.error('the Palm Z22 takes a single --boot-nand image')
+    if args.boot_nand and args.device != 'palm-z22':
+        parser.error('--boot-nand is for the Palm Z22')
     if args.device in DEVICES_68K and args.engine == 'fast':
         parser.error('the Fast engine is not available for 68k devices')
     if args.boot_timeout <= 0:
@@ -401,14 +408,15 @@ def main():
                 raise ValueError('--resets requires --launcher')
             reset_recipe(args.device, args.firmware_variant)
         if args.expected_faults:
-            if args.synthetic_rejection or not args.nor or not args.nor.is_file() or not core_for(args.device).is_file():
-                raise ValueError('expected-faults qualification requires the original NOR and built core')
+            primary = args.boot_nand or args.nor
+            if args.synthetic_rejection or not primary or not primary.is_file() or not core_for(args.device).is_file():
+                raise ValueError('expected-faults qualification requires the original firmware and built core')
             if not (OBJ / 'test-device-session').is_file():
                 raise ValueError('build device-session-probe before expected-faults qualification')
             args.fault_contract_bytes = args.expected_faults.read_bytes()
             args.fault_contract_hash = hashlib.sha256(args.fault_contract_bytes).hexdigest()
             args.fault_contract = parse_contract(args.fault_contract_bytes, device=args.device,
-                actual_sha256=sha(args.nor), pinned_sha256=args.sha256,
+                actual_sha256=sha(primary), pinned_sha256=args.sha256,
                 launcher=args.launcher, resets=args.resets)
         if args.synthetic_rejection:
             selected = synthetic_suite(args)

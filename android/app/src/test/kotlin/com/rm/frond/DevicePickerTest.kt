@@ -20,7 +20,7 @@ class DevicePickerTest {
     }
 
     @Test fun oldestFirst() {
-        assertEquals(listOf("palm-zire-31", "palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx"), ids("Palm OS 5"))
+        assertEquals(listOf("palm-zire-31", "palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx", "palm-z22"), ids("Palm OS 5"))
         assertEquals(listOf("tapwave-zodiac-1", "tapwave-zodiac-2"), ids("Tapwave"))
         assertEquals(listOf("sony-clie-t415", "sony-clie-tg50"), ids("Sony CLIÉ"))
         assertEquals(listOf("alphasmart-dana", "alphasmart-dana-wireless"), ids("AlphaSmart"))

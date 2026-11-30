@@ -21,7 +21,7 @@ enum class DeviceControlIcon { home, calendar, contacts, web, up, down, left, ri
                                calendarGrid, menu, phoneEnd };
 enum class DeviceControlStyle { tx, e2, zire72, m515, iiix, tg50, zodiac, ipaq210, rx1950, h4350, m125, v, m100, m500,
                                 iiie, iiixe, vx, m105, c500, iiic, m505, m130, m520, t415, iii, treo650, zire31, pilot, n710c,
-                                nx70v, pilotPersonal, pilotEarly };
+                                nx70v, pilotPersonal, pilotEarly, palmZ22 };
 // Parts of a strip that can be hidden: the TG50's and h4350's keyboards and the TG50's side tab. A device with two
 // arrangements, like the Zodiac, puts its keys under the screen (below) or in panels either side of
 // it (around), and only the current arrangement's keys are shown.
@@ -634,6 +634,19 @@ inline const DeviceControlProfile& deviceControls(DeviceArt art, bool gamepad) {
     };
     static const DeviceControlProfile zire31Profile{320,112,zire31,std::size(zire31),{114,8,92,96},30,{140,42,40,28},
                                                     DeviceControlStyle::zire31,0.3f,2};
+    // Palm Z22: silver app keys flank the wide five-way. The power cap sits at the left edge.
+    static const DeviceButton palmZ22[] = {
+        {keyIdPower, {2,2,16,38}, "Power", DeviceControlIcon::power, 8},
+        {keyIdHard1, {23,22,87,60}, "Calendar", DeviceControlIcon::calendar, 30},
+        {keyIdHard2, {210,22,87,60}, "Contacts", DeviceControlIcon::contacts, 30},
+        {keyIdUp, {148,11,24,13}, "Up", DeviceControlIcon::up},
+        {keyIdDown, {148,81,24,12}, "Down", DeviceControlIcon::down},
+        {keyIdLeft, {102,43,18,18}, "Left", DeviceControlIcon::left},
+        {keyIdRight, {200,43,18,18}, "Right", DeviceControlIcon::right},
+        {keyIdSelect, {123,26,74,52}, "Select", DeviceControlIcon::select},
+    };
+    static const DeviceControlProfile palmZ22Profile{320,108,palmZ22,std::size(palmZ22),{99,8,122,88},44,{123,26,74,52},
+                                                     DeviceControlStyle::palmZ22,0.5f,2};
     // Pilot Professional on a 160-wide screen, 2 units per pixel: four round dark keys in round
     // collars (Date Book, Address, To Do, Memo Pad) either side of two flat scroll bars, one
     // over the other. The teal power key sits outside the screen's width on the real one, so
@@ -793,6 +806,7 @@ inline const DeviceControlProfile& deviceControls(DeviceArt art, bool gamepad) {
         case DeviceArt::t415: return t415Profile;
         case DeviceArt::treo650: return treo650Profile;
         case DeviceArt::zire31: return zire31Profile;
+        case DeviceArt::palmZ22: return palmZ22Profile;
         case DeviceArt::pilotProfessional: return pilotProfile;
         case DeviceArt::pilotPersonal: return pilotPersonalProfile;
         case DeviceArt::pilot1000:
@@ -1553,7 +1567,7 @@ void drawZaurusControls(SDL_Renderer* renderer, const ZaurusLayout& layout, cons
 // rectangles only place the artwork.
 enum class SilkscreenIcon { home, menu, favorites, find, clock, brightness, letters, numbers, calc, contrast, hotSync, pilotApplications };
 // E2 and Zire 72: two Graffiti areas between full-height lines; the 68k Palms: one rounded box.
-enum class SilkscreenStyle { e2, zire72, m515, iiix, m125, v, iiic, t415, m500, iii, zire31, pilot, pilotEarly };
+enum class SilkscreenStyle { e2, zire72, m515, iiix, m125, v, iiic, t415, m500, iii, zire31, pilot, pilotEarly, palmZ22 };
 struct SilkscreenButton {
     SDL_Rect bounds;
     const char* label;
@@ -1699,6 +1713,19 @@ inline const DeviceSilkscreen& deviceSilkscreen(DeviceArt art) {
     };
     static const DeviceSilkscreen zire31Silkscreen{320,128,zire31,std::size(zire31),{54,4,124,112},{178,4,88,112},
                                                    SilkscreenStyle::zire31,2};
+    // Palm Z22's aslk rectangles, doubled from Palm coordinates with row 160 as the origin.
+    static const SilkscreenButton palmZ22[] = {
+        {{4,10,40,40}, "Home", SilkscreenIcon::home},
+        {{4,68,40,40}, "Menu", SilkscreenIcon::menu},
+        {{272,10,40,40}, "HotSync", SilkscreenIcon::hotSync},
+        {{272,68,40,40}, "Find", SilkscreenIcon::find},
+        {{52,10,30,30}, "Clock", SilkscreenIcon::clock},
+        {{244,10,20,30}, "Display", SilkscreenIcon::contrast},
+        {{48,96,30,36}, "Letter keyboard", SilkscreenIcon::letters},
+        {{236,96,30,36}, "Number keyboard", SilkscreenIcon::numbers},
+    };
+    static const DeviceSilkscreen palmZ22Silkscreen{320,136,palmZ22,std::size(palmZ22),{50,16,126,118},{176,16,96,118},
+                                                    SilkscreenStyle::palmZ22,2};
     // Pilot Professional: the ROM's pen button list (at 0x1da8e) has the IIIx's rectangles, with
     // Applications in place of Home. The keyboard areas are the IIIx's too.
     static const SilkscreenButton pilot[] = {
@@ -1757,6 +1784,7 @@ inline const DeviceSilkscreen& deviceSilkscreen(DeviceArt art) {
         case DeviceArt::m500: case DeviceArt::c500: return m500Silkscreen;
         case DeviceArt::t415: return t415Silkscreen;
         case DeviceArt::zire31: return zire31Silkscreen;
+        case DeviceArt::palmZ22: return palmZ22Silkscreen;
         case DeviceArt::pilotProfessional:
         case DeviceArt::pilotPersonal: return pilotSilkscreen;
         case DeviceArt::pilot1000:

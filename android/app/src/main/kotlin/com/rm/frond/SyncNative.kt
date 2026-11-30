@@ -32,10 +32,10 @@ internal enum class SyncProtocol(val label: String, val startCommand: String) {
     PSION("Sync", "psion-sync");
 
     companion object {
-        // HotSync on a Palm OS device with a cradle HotSync or infrared (IR HotSync), ActiveSync on the rx1950. The
+        // HotSync on a Palm OS device over USB, serial or infrared, ActiveSync on the rx1950. The
         // Dana's ROM has no IR connection for HotSync, so it has neither. A Psion syncs its Contacts and Agenda over the PLP link.
         fun forDevice(device: Device): SyncProtocol? = when {
-            cradleHotSync(device) || device.palmOs && device.infrared && !device.isDana() -> HOT_SYNC
+            cradleHotSync(device) || usbHotSync(device) || device.palmOs && device.infrared && !device.isDana() -> HOT_SYNC
             device.rx1950 && device.usb -> ACTIVE_SYNC
             device.epoc -> PSION
             else -> null
@@ -44,7 +44,9 @@ internal enum class SyncProtocol(val label: String, val startCommand: String) {
         // HotSync over the serial or USB cradle, started with the HotSync button.
         fun cradleHotSync(device: Device): Boolean = device.palmOs && device.hotSyncButton && (device.serialPort || device.usb)
 
-        // Whether the bar's sync button works: a device with infrared only syncs from the guest.
+        fun usbHotSync(device: Device): Boolean = device.usb && (cradleHotSync(device) || device.nandBoot)
+
+        // Whether the device can start a sync from the bar.
         fun startsFromBar(device: Device): Boolean = cradleHotSync(device) || forDevice(device).let { it == ACTIVE_SYNC || it == PSION }
 
         // The kind an assignment records for the device.

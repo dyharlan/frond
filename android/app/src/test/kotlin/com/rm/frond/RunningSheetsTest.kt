@@ -125,6 +125,13 @@ class RunningSheetsTest {
         assertTrue(CardRow.FILES in RunningSheets.cardRows(stick, SdCard.State.EJECTED, false, false))
     }
 
+    @Test fun z22UsbHotSyncStartsFromThePalm() {
+        val z22 = checkNotNull(Device.byId("palm-z22"))
+        assertTrue(SyncProtocol.usbHotSync(z22))
+        assertFalse(SyncProtocol.cradleHotSync(z22))
+        assertFalse(SyncProtocol.startsFromBar(z22))
+    }
+
     @Test fun headphoneAndWriteProtectControlsFollowTheBoard() {
         val armPalms = setOf("palm-tx", "palm-e2", "palm-e2-franken", "palm-zire-31", "palm-zire-72")
         for (device in Device.entries) {

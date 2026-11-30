@@ -43,10 +43,21 @@ def zire_nor(size=ZIRE_SIZE, small=AZ72, big=AZ72, big_length=None, small_at=0, 
     return data
 
 
-def session(path, device, *, nor=None, nand=0, display=6, ram=32 << 20, sd=False):
+def z22_nand(path):
+    with path.open('wb') as stream:
+        stream.truncate(34603008)
+        for offset, marker in ((0, bytes.fromhex('18 f0 9f e5')), (0x40, b'sectIPL1'),
+                               (0x58, b'TIGA'), (0x1a0, bytes.fromhex('04 00 00 4c')),
+                               (0x5a4, bytes.fromhex('0c 00 00 4e')), (0x14a10, b'sectSPL1')):
+            stream.seek(offset)
+            stream.write(marker)
+
+
+def session(path, device, *, nor=None, nand=0, display=6, ram=32 << 20, sd=False,
+            memory=b'RAM', state=b'STATE'):
     nor = header() if nor is None else nor
     # A hand-built v6 envelope, independent of the C++ writer: the device is a 32-byte name field.
-    memory, state, card = b'RAM', b'STATE', bytes(32 << 20) if sd else b''
+    card = bytes(32 << 20) if sd else b''
     fields = [display, ram, 0, len(nor), nand, len(memory), len(state), len(card)]
     compressor = zlib.compressobj()
     with path.open('wb') as stream:
@@ -96,7 +107,11 @@ class DeviceInputTest(unittest.TestCase):
             with self.subTest(scale=scale):
                 self.rejected([self.nor, '--device', 'palm-tx', '--window-scale', scale,
                                '--smooth-lcd'], 'explicit --nand')
-        for scale in ('0', '1.1', '2.25', 'nan', 'inf', '1.25oops'):
+        for scale in ('2.5', '3', '3.5', '4'):
+            with self.subTest(scale=scale):
+                self.rejected([self.nor, '--device', 'palm-z22', '--window-scale', scale],
+                              'expected a raw Palm Z22 NAND image')
+        for scale in ('0', '1.1', '2.25', '4.5', 'nan', 'inf', '1.25oops'):
             with self.subTest(scale=scale):
                 self.rejected([self.nor, '--window-scale', scale], 'invalid window scale')
 
@@ -115,7 +130,7 @@ class DeviceInputTest(unittest.TestCase):
         self.assertEqual([p['name'] for p in data['profiles'] if p['status'] == 'zire72-desktop'], ['palm-zire-72'])
         self.assertEqual([p['name'] for p in data['profiles']],
                          ['palm-tx', 'palm-e2', 'palm-e2-franken', 'repalm',
-                          'palm-zire-31', 'palm-zire-72', 'sony-clie-tg50',
+                          'palm-zire-31', 'palm-z22', 'palm-zire-72', 'sony-clie-tg50',
                           'pilot-professional', 'pilot-personal', 'pilot-1000', 'pilot-5000',
                           'pilot-2mb-upgrade', 'pilot-original-2mb-upgrade', 'palm-iii', 'palm-iiix', 'palm-iiie', 'palm-iiixe', 'palm-v', 'palm-vx',
                           'palm-m100', 'palm-m105', 'palm-m125', 'palm-m500', 'ibm-workpad-c500',
@@ -130,8 +145,12 @@ class DeviceInputTest(unittest.TestCase):
         self.assertEqual((zire['ram_min_bytes'], zire['ram_max_bytes'], zire['default_display_mode'],
                           zire['display_mode_mask']), (32 << 20, 32 << 20, 5, 1 << 5))
         self.assertEqual({p['cohort'] for p in data['profiles']},
-                         {'tx-nor-nand', 'e2-nor-nand', 'patched-e2', 'paravirtual', 'zire31-nor', 'zire72-nor', 'tg50-nor', 'reserved',
+                         {'tx-nor-nand', 'e2-nor-nand', 'patched-e2', 'paravirtual', 'zire31-nor', 'z22-nand', 'zire72-nor', 'tg50-nor', 'reserved',
                           'ez68k-rom', 'vz68k-rom', 'zodiac-nor', 'rx1950-nand', 'spitz-nand', 'epoc-rom'})
+        z22 = by_name['palm-z22']
+        self.assertEqual((z22['cohort'], z22['status'], z22['nor_bytes'], z22['raw_nand_bytes'],
+                          z22['available'], z22['explicit_raw_nand']),
+                         ('z22-nand', 'experimental-desktop', None, 34603008, True, True))
         self.assertEqual(data['profiles'][2]['status'], 'experimental-desktop')
         self.assertEqual(data['profiles'][3]['status'], 'inherited-unverified')
         iiix = by_name['palm-iiix']
@@ -287,6 +306,51 @@ class DeviceInputTest(unittest.TestCase):
         struct.pack_into('<I', data, 0x20084, AZ72)
         rom.write_bytes(data)
         self.rejected([rom], 'invalid NOR layout')
+
+    def test_palm_z22_nand_identity(self):
+        rom = self.root / 'z22.raw'
+        z22_nand(rom)
+        result = self.rejected([rom, '--ram-size', '32'], 'unsupported RAM size')
+        self.assertIn('device: palm-z22 (raw NAND, 34603008 bytes)', result.stderr)
+        self.rejected([rom, '--device', 'palm-e2'], 'does not match Palm Z22 NAND')
+        self.rejected([rom, '--device', 'palm-zire-31'], 'does not match Palm Z22 NAND')
+        self.rejected([rom, '--nand', self.nand], 'give the Palm Z22 NAND image as the main input file')
+        self.rejected([self.e2, '--nand', rom], 'this NAND is for Palm Z22')
+        self.rejected([self.e2, '--device', 'palm-z22'], 'expected a raw Palm Z22 NAND image')
+        with rom.open('r+b') as stream:
+            stream.seek(0x14a10)
+            stream.write(b'!')
+        self.rejected([rom, '--device', 'palm-z22'], 'expected a raw Palm Z22 NAND image')
+
+        path = session(self.root / 'z22-no-nand', 'palm-z22', nor=b'', ram=16 << 20,
+                       display=1, memory=b'')
+        self.rejected([path], 'invalid NAND size')
+        path = session(self.root / 'z22-wrong-nand', 'palm-z22', nor=b'', ram=16 << 20,
+                       display=1, memory=b'', nand=34603008)
+        self.rejected([path], 'session NAND does not match its device profile')
+        self.rejected([path, '--device', 'palm-e2'], "doesn't match the session's device palm-z22")
+
+    def test_palm_z22_halt_uses_normal_cleanup(self):
+        rom = self.root / 'z22-undefined.raw'
+        z22_nand(rom)
+        with rom.open('r+b') as stream:
+            stream.seek(0x20)
+            stream.write(struct.pack('<I', 0x60))
+            stream.seek(0x60)
+            stream.write(struct.pack('<I', 0xee1fbf10))  # Unmodelled CP15 test-register form.
+        env = {**os.environ, 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy'}
+        with subprocess.Popen([str(CORE), str(rom), '--engine', 'exact', '--no-sound'],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, env=env) as process:
+            try:
+                result = process.wait(timeout=20)
+                output = process.stdout.read()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        self.assertEqual(result, 1, output)
+        self.assertIn('Invalid instr 0xee1fbf10', output)
+        self.assertIn('Palm Z22: the machine stopped:', output)
 
     def test_zire72_passes_validation_and_starts(self):
         rom = self.root / 'zire'

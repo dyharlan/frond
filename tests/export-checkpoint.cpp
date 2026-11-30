@@ -13,8 +13,11 @@ class TimeoutSoc : public SocPXA {
  public:
     using SocPXA::SocPXA;
     int suspended = 0;
-    bool scriptedPreflight = false, preflightReady = false;
+    bool scriptedPreflight = false, preflightReady = false, useZ22Export = false;
     unsigned preflightCalls = 0;
+    DeviceType5 GetDeviceType() override {
+        return useZ22Export ? deviceTypePalmZ22 : SocPXA::GetDeviceType();
+    }
     bool PrepareM68kSupport() override {
         return scriptedPreflight || SocPXA::PrepareM68kSupport();
     }
@@ -162,5 +165,25 @@ int main() {
     }
     assert(soc.GetTime() == preparedTime && cpuGetRegExternal(cpu, 0) == failedCalls + 2);
     assert(ram[9000] == uint8_t(failedCalls + 2) && ram[9001] == preparedRam[9001]);
-    puts("PASS: live preflight progress survives not-ready; export timeout/success restore the prepared guest");
+    // Select the Z22 export boundary for the scripted prepare, then use the fixture's own board on restore.
+    soc.useZ22Export = true;
+    soc.preflightReady = false;
+    { GuestExport exportGuest(soc); assert(!exportGuest.Ready()); }
+    soc.useZ22Export = false;
+    assert(soc.GetTime() > preparedTime);
+    const auto z22Time = soc.GetTime();
+    const uint32_t z22Reg = cpuGetRegExternal(cpu, 0);
+    const uint8_t z22Ram = ram[9000];
+    const auto z22Nand = static_cast<uint8_t*>(soc.GetNandData().data)[123];
+    soc.preflightReady = true;
+    {
+        soc.useZ22Export = true;
+        GuestExport exportGuest(soc);
+        soc.useZ22Export = false;
+        assert(exportGuest.Ready() && soc.GetTime() > z22Time);
+        assert(ram[9000] != z22Ram && static_cast<uint8_t*>(soc.GetNandData().data)[123] != z22Nand);
+    }
+    assert(soc.GetTime() == z22Time && cpuGetRegExternal(cpu, 0) == z22Reg);
+    assert(ram[9000] == z22Ram && static_cast<uint8_t*>(soc.GetNandData().data)[123] == z22Nand);
+    puts("PASS: not-ready keeps progress and an export restores its device's checkpoint");
 }

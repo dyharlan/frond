@@ -8,7 +8,7 @@
 #include <exception>
 #include <memory>
 #include "native_boundary.h"
-#include "soc_IMX1.h"
+#include "pace_patch.h"
 #include "tg50_pace_session.h"
 #include <map>
 
@@ -96,14 +96,14 @@ struct ScratchState {
 
 // A Zodiac guest call's frame: the machine's registers on the PACE site it starts from, the 68k state there and
 // the host-side 68k registers' owner before it (pace.h external memory).
-struct ZodiacFrame {
+struct RomPaceFrame {
     uint32_t registers[16], cpsr, state, paceStatePtr;
     bool paceLive;
     uint8_t m68k[0x4c];
 };
 
-static bool zodiacPaceAccess(void* context, uint32_t address, void* data, uint32_t size, bool write) {
-    auto* soc = static_cast<SocIMX1*>(context);
+static bool romPaceAccess(void* context, uint32_t address, void* data, uint32_t size, bool write) {
+    auto* soc = static_cast<RomPace*>(context);
     return write ? soc->WriteGuest(address, data, size) : soc->ReadGuest(address, data, size);
 }
 
@@ -117,22 +117,19 @@ struct SyscallDispatch {
     bool failed{false};
     std::unique_ptr<Tg50Pace::Session> tg50;
     std::exception_ptr tg50CallbackError;
-    // The Zodiac runs its ROM PACE in the i.MX1 machine: calls go through SocIMX1 and the 68k helpers in
-    // pace.h read its memory. paceLive: those helpers' registers are the current call's or callback's.
-    SocIMX1* zodiac{nullptr};
-    ZodiacFrame zodiacFrames[MAX_NEST_LEVEL];
-    bool zodiacPaceLive{false};
-    std::map<uint32_t, M68kTrapHandler> zodiacStubs;
+    // The helpers use the machine's live ROM PACE state while servicing a call or callback.
+    RomPace* romPace{nullptr};
+    RomPaceFrame romPaceFrames[MAX_NEST_LEVEL];
+    bool romPaceLive{false};
+    std::map<uint32_t, M68kTrapHandler> romPaceStubs;
 };
 
-// The pace.h helpers go to the Zodiac's memory only while its guest work needs them: a recovery scope, a call
-// or a callback registration. Everywhere else they stay on the PXA's own memory, so a PACE exception or a PXA
-// guest call never reaches the Zodiac, and a Zodiac that goes away leaves nothing behind.
-static void zodiacPaceOn(struct SyscallDispatch* sd) { paceSetExternalMemory(zodiacPaceAccess, sd->zodiac); }
-static void zodiacPaceOffWhenIdle(struct SyscallDispatch* sd) {
+// The shared 68k helpers borrow the machine's memory during a transaction or a call.
+static void romPaceOn(struct SyscallDispatch* sd) { paceSetExternalMemory(romPaceAccess, sd->romPace); }
+static void romPaceOffWhenIdle(struct SyscallDispatch* sd) {
     if (sd->recoverable || sd->nestLevel) return;
-    sd->zodiacPaceLive = false;
-    paceReleaseExternalMemory(sd->zodiac);
+    sd->romPaceLive = false;
+    paceReleaseExternalMemory(sd->romPace);
 }
 
 struct SyscallDispatch* initSyscallDispatch(SoC* soc) {
@@ -141,14 +138,19 @@ struct SyscallDispatch* initSyscallDispatch(SoC* soc) {
     sd->soc = soc;
     for (auto& scratchState : sd->scratchStates) scratchState.cpu = soc->GetCpu();
     // A PXA SoC calls this mid-construction, before its device is set, so its type can't be asked for.
-    sd->zodiac = dynamic_cast<SocIMX1*>(soc);
+    sd->romPace = dynamic_cast<RomPace*>(soc);
 
     return sd;
 }
 
+void destroySyscallDispatch(struct SyscallDispatch* sd) {
+    syscallDispatchEndRecovery(sd);
+    delete sd;
+}
+
 void syscallDispatchBeginRecovery(struct SyscallDispatch* sd) {
     if (sd->nestLevel || sd->recoverable) ERR("nested injected-call recovery scope");
-    if (sd->zodiac) zodiacPaceOn(sd);
+    if (sd->romPace) romPaceOn(sd);
     if (sd->soc->GetDeviceType() == DeviceType5::deviceTypeTG50)
         sd->tg50 = std::make_unique<Tg50Pace::Session>(*sd->soc);
     sd->recoverable = true;
@@ -174,11 +176,11 @@ void syscallDispatchEndRecovery(struct SyscallDispatch* sd) {
     if (sd->tg50) sd->tg50->AbortHandlers();
     sd->tg50.reset();
     sd->tg50CallbackError = nullptr;
-    if (sd->zodiac) {
-        sd->zodiacStubs.clear();
-        sd->zodiac->SetTrap0Hook(nullptr);
-        sd->zodiacPaceLive = false;
-        paceReleaseExternalMemory(sd->zodiac);
+    if (sd->romPace) {
+        sd->romPaceStubs.clear();
+        sd->romPace->SetTrap0Hook(nullptr);
+        sd->romPaceLive = false;
+        paceReleaseExternalMemory(sd->romPace);
     } else
         cpuClearNativeRuntime(sd->soc->GetCpu());
     sd->recoverable = false;
@@ -188,7 +190,7 @@ void syscallDispatchEndRecovery(struct SyscallDispatch* sd) {
 }
 
 static void injectedCallTimeout(struct SyscallDispatch* sd) {
-    if (sd->recoverable || sd->zodiac) {
+    if (sd->recoverable || sd->romPace) {
         sd->failed = true;
         throw InjectedCallError();
     }
@@ -200,9 +202,9 @@ bool syscallDispatchInProgress(struct SyscallDispatch* sd) { return sd->nestLeve
 bool syscallDispatchM68kSupport(struct SyscallDispatch* sd) { return sd->soc->PrepareM68kSupport(); }
 
 bool syscallDispatchPrepare(struct SyscallDispatch* sd, SyscallPrepareMode mode) {
-    if (sd->zodiac) {
+    if (sd->romPace) {
         if (sd->nestLevel || !syscallDispatchM68kSupport(sd)) return false;
-        auto* soc = sd->zodiac;
+        auto* soc = sd->romPace;
         uint32_t registers[16];
         // Already stopped at the app's EvtGetEvent (a call before this one).
         bool ready = soc->GuestCallPending() && soc->GuestRegisters(registers) &&
@@ -211,17 +213,17 @@ bool syscallDispatchPrepare(struct SyscallDispatch* sd, SyscallPrepareMode mode)
         // A 68k app waiting for events with no timeout never gets back to EvtGetEvent by itself: after
         // the first tenth of the budget it's woken as soon as the guest idles, as below.
         const uint64_t budget = PREPARE_INJECTED_CALL_TIMEOUT_SEC * PREPARE_INJECTED_CALL_IPS;
-        if (!ready) ready = soc->RunToPaceSyscall(SYSCALL_68K_EVT_GET_EVENT, budget / 10, PREPARE_INJECTED_CALL_IPS);
+        if (!ready) ready = sd->soc->RunToPaceSyscall(SYSCALL_68K_EVT_GET_EVENT, budget / 10, PREPARE_INJECTED_CALL_IPS);
         if (!ready && mode == SYSCALL_PREPARE_WAKE && soc->WakeIdle())
-            ready = soc->RunToPaceSyscall(SYSCALL_68K_EVT_GET_EVENT, budget, PREPARE_INJECTED_CALL_IPS);
+            ready = sd->soc->RunToPaceSyscall(SYSCALL_68K_EVT_GET_EVENT, budget, PREPARE_INJECTED_CALL_IPS);
         else if (!ready)
-            ready = soc->RunToPaceSyscall(SYSCALL_68K_EVT_GET_EVENT, budget - budget / 10, PREPARE_INJECTED_CALL_IPS) ||
+            ready = sd->soc->RunToPaceSyscall(SYSCALL_68K_EVT_GET_EVENT, budget - budget / 10, PREPARE_INJECTED_CALL_IPS) ||
                     (mode == SYSCALL_PREPARE_WAKE && soc->WakeIdle() &&
-                     soc->RunToPaceSyscall(SYSCALL_68K_EVT_GET_EVENT, budget, PREPARE_INJECTED_CALL_IPS));
-        // Inside a recovery scope the helpers stay on the Zodiac; with none (a look that opens no
+                     sd->soc->RunToPaceSyscall(SYSCALL_68K_EVT_GET_EVENT, budget, PREPARE_INJECTED_CALL_IPS));
+        // Inside a recovery scope the helpers stay on this machine; with none (a look that opens no
         // transaction) they go back, as nothing would turn them off later.
-        if (ready && sd->recoverable) zodiacPaceOn(sd);
-        else zodiacPaceOffWhenIdle(sd);
+        if (ready && sd->recoverable) romPaceOn(sd);
+        else romPaceOffWhenIdle(sd);
         return ready;
     }
     if (sd->soc->GetDeviceType() == DeviceType5::deviceTypeTG50) {
@@ -270,9 +272,9 @@ bool syscallDispatch_strncpy_toHost(struct SyscallDispatch* sd, void* dest, uint
     struct ArmCpu* cpu = sd->soc->GetCpu();
     syscallDispatchValidateMemory(sd, src, maxLen, false);
     memset(dest, 0, maxLen);
-    if (sd->zodiac) {
+    if (sd->romPace) {
         for (size_t i = 0; i < maxLen; i++) {
-            if (!sd->zodiac->ReadGuest(src + i, static_cast<char*>(dest) + i, 1)) return false;
+            if (!sd->romPace->ReadGuest(src + i, static_cast<char*>(dest) + i, 1)) return false;
             if (static_cast<char*>(dest)[i] == '\0') break;
         }
         return true;
@@ -294,7 +296,7 @@ bool syscallDispatch_memcpy_fromHost(struct SyscallDispatch* sd, uint32_t dest, 
     struct ArmCpu* cpu = sd->soc->GetCpu();
     MemcpyResult memcpyResult;
     syscallDispatchValidateMemory(sd, dest, size);
-    if (sd->zodiac) return size > UINT32_MAX ? false : sd->zodiac->WriteGuest(dest, src, uint32_t(size));
+    if (sd->romPace) return size > UINT32_MAX ? false : sd->romPace->WriteGuest(dest, src, uint32_t(size));
     if (sd->tg50) {
         if (!cpuNativeBuffer(cpu, dest, const_cast<void*>(src), size, true, false)) {
             sd->failed = true;
@@ -313,7 +315,7 @@ bool syscallDispatch_memcpy_toHost(struct SyscallDispatch* sd, void* dest, uint3
     struct ArmCpu* cpu = sd->soc->GetCpu();
     MemcpyResult memcpyResult;
     syscallDispatchValidateMemory(sd, src, size, false);
-    if (sd->zodiac) return size > UINT32_MAX ? false : sd->zodiac->ReadGuest(src, dest, uint32_t(size));
+    if (sd->romPace) return size > UINT32_MAX ? false : sd->romPace->ReadGuest(src, dest, uint32_t(size));
     if (sd->tg50) {
         if (!cpuNativeBuffer(cpu, src, dest, size, false, false)) {
             sd->failed = true;
@@ -334,7 +336,7 @@ static size_t pushState(struct SyscallDispatch* sd, ScratchState::Type type) {
         sd->tg50->BeforeCall();
     }
     if (sd->nestLevel >= MAX_NEST_LEVEL) {
-        if (sd->zodiac) throw std::runtime_error("Zodiac injected call nesting limit exceeded");
+        if (sd->romPace) throw std::runtime_error("ROM PACE injected call nesting limit exceeded");
         if (sd->tg50) {
             sd->failed = true;
             sd->tg50->Fail();
@@ -343,23 +345,23 @@ static size_t pushState(struct SyscallDispatch* sd, ScratchState::Type type) {
         ERR("unable to dispatch syscall: max nest level reached\n");
     }
 
-    if (sd->zodiac) {
+    if (sd->romPace) {
         // From the syscall site, or the TRAP #0 site in a callback: r0 is the 68k state on both.
-        auto& frame = sd->zodiacFrames[sd->nestLevel];
-        auto* soc = sd->zodiac;
-        zodiacPaceOn(sd);
-        if (sd->zodiacPaceLive && !paceSave68kState()) throw std::runtime_error("Zodiac: could not write the 68k state");
-        frame.paceLive = sd->zodiacPaceLive;
+        auto& frame = sd->romPaceFrames[sd->nestLevel];
+        auto* soc = sd->romPace;
+        romPaceOn(sd);
+        if (sd->romPaceLive && !paceSave68kState()) throw std::runtime_error("ROM PACE: could not write the 68k state");
+        frame.paceLive = sd->romPaceLive;
         frame.paceStatePtr = paceGetStatePtr();
         if (!soc->GuestCallPending() || !soc->GuestRegisters(frame.registers, &frame.cpsr) ||
             (frame.registers[15] != soc->PaceSites().syscallSite && frame.registers[15] != soc->PaceSites().trap0Site))
-            throw std::runtime_error("Zodiac: a guest call needs the guest on a PACE site");
+            throw std::runtime_error("ROM PACE: a guest call needs the guest on a PACE site");
         frame.state = frame.registers[0];
         if (!soc->ReadGuest(frame.state, frame.m68k, sizeof(frame.m68k)))
-            throw std::runtime_error("Zodiac: could not read the 68k state");
+            throw std::runtime_error("ROM PACE: could not read the 68k state");
         paceSetStatePtr(frame.state);
-        if (!paceLoad68kState()) throw std::runtime_error("Zodiac: could not read the 68k state");
-        sd->zodiacPaceLive = true;
+        if (!paceLoad68kState()) throw std::runtime_error("ROM PACE: could not read the 68k state");
+        sd->romPaceLive = true;
         return sd->nestLevel++;
     }
     const uint32_t nestLevel = sd->nestLevel++;
@@ -378,19 +380,19 @@ static void popState(struct SyscallDispatch* sd, size_t nestLevel) {
         ERR("bad nest level\n");
     }
 
-    if (sd->zodiac) {
+    if (sd->romPace) {
         // The 68k state and registers as they were, and the helpers back on the frame's owner.
-        const auto& frame = sd->zodiacFrames[nestLevel];
-        auto* soc = sd->zodiac;
+        const auto& frame = sd->romPaceFrames[nestLevel];
+        auto* soc = sd->romPace;
         bool ok = soc->WriteGuest(frame.state, frame.m68k, sizeof(frame.m68k));
         for (unsigned r = 0; ok && r < 15; ++r) ok = soc->SetGuestRegister(r, frame.registers[r]);
         ok = ok && soc->SetGuestRegister(16, frame.cpsr) && soc->SetGuestRegister(15, frame.registers[15]);
         paceSetStatePtr(frame.paceStatePtr);
-        sd->zodiacPaceLive = frame.paceLive;
+        sd->romPaceLive = frame.paceLive;
         if (ok && frame.paceLive) ok = paceLoad68kState();
         sd->nestLevel--;
-        zodiacPaceOffWhenIdle(sd);
-        if (!ok) throw std::runtime_error("Zodiac: could not put the guest back after a call");
+        romPaceOffWhenIdle(sd);
+        if (!ok) throw std::runtime_error("ROM PACE: could not put the guest back after a call");
         return;
     }
     sd->scratchStates[nestLevel].Restore();
@@ -404,38 +406,38 @@ void syscallDispatchRegisterM68kStub(struct SyscallDispatch* sd, uint32_t trampo
             throw std::runtime_error("TG50 callback needs an active guest transaction");
         sd->tg50->Register(trampoline, argumentBytes);
     }
-    if (sd->zodiac) {
-        // The stub runs from the ROM PACE's TRAP #0 frame (SocIMX1::SetTrap0Hook), with the helpers on the
+    if (sd->romPace) {
+        // The stub runs from the ROM PACE's TRAP #0 frame, with the helpers on the
         // 68k state there. The guest goes on at an RTS in the ROM, past the bl, so the ROM PACE returns
         // itself: a native caller's return address is a magic one only its RTS knows.
-        sd->zodiacStubs[trampoline] = [=](struct ArmCpu* cpu, uint32_t) -> bool {
+        sd->romPaceStubs[trampoline] = [=](struct ArmCpu* cpu, uint32_t) -> bool {
             const uint32_t sp = paceGetAreg(7);
             stub(cpu, sp + 4, [=]() { sd->deadMansSwitch = true; });
             paceSetAreg(7, sp);
-            paceSetPC(sd->zodiac->PaceSites().rts68k);
+            paceSetPC(sd->romPace->PaceSites().rts68k);
             return true;
         };
-        zodiacPaceOn(sd);
+        romPaceOn(sd);
         paceSet16(trampoline, INSTRUCTION_M68K_TRAP0);
-        zodiacPaceOffWhenIdle(sd);
-        sd->zodiac->SetTrap0Hook([sd]() -> bool {
-            auto* soc = sd->zodiac;
+        romPaceOffWhenIdle(sd);
+        sd->romPace->SetTrap0Hook([sd]() -> bool {
+            auto* soc = sd->romPace;
             uint32_t registers[16], pc;
             if (!soc->GuestRegisters(registers) || !soc->ReadGuest(registers[0] + 0x44, &pc, 4)) return false;
-            const auto stub = sd->zodiacStubs.find(pc - 2);
+            const auto stub = sd->romPaceStubs.find(pc - 2);
             uint8_t opcode[2];
-            if (stub == sd->zodiacStubs.end() || !soc->ReadGuest(pc - 2, opcode, 2) ||
+            if (stub == sd->romPaceStubs.end() || !soc->ReadGuest(pc - 2, opcode, 2) ||
                 (opcode[0] << 8 | opcode[1]) != INSTRUCTION_M68K_TRAP0) return false;
             const uint32_t ownerState = paceGetStatePtr();
-            const bool ownerLive = sd->zodiacPaceLive;
+            const bool ownerLive = sd->romPaceLive;
             paceSetStatePtr(registers[0]);
-            if (!paceLoad68kState()) throw std::runtime_error("Zodiac: could not read the callback's 68k state");
-            sd->zodiacPaceLive = true;
+            if (!paceLoad68kState()) throw std::runtime_error("ROM PACE: could not read the callback's 68k state");
+            sd->romPaceLive = true;
             stub->second(nullptr, pc - 2);
             if (!paceSave68kState() || !soc->SkipTrap0Callout())
-                throw std::runtime_error("Zodiac: could not return from a callback");
+                throw std::runtime_error("ROM PACE: could not return from a callback");
             paceSetStatePtr(ownerState);
-            sd->zodiacPaceLive = ownerLive;
+            sd->romPaceLive = ownerLive;
             return true;
         });
         return;
@@ -472,9 +474,9 @@ void syscallDispatchRegisterM68kStub(struct SyscallDispatch* sd, uint32_t trampo
 }
 
 void syscallDispatchUnregisterM68kStub(struct SyscallDispatch* sd, uint32_t trampoline) {
-    if (sd->zodiac) {
-        sd->zodiacStubs.erase(trampoline);
-        if (sd->zodiacStubs.empty()) sd->zodiac->SetTrap0Hook(nullptr);
+    if (sd->romPace) {
+        sd->romPaceStubs.erase(trampoline);
+        if (sd->romPaceStubs.empty()) sd->romPace->SetTrap0Hook(nullptr);
         return;
     }
     if (sd->tg50) {
@@ -541,7 +543,7 @@ static bool executeInjectedCall(struct SyscallDispatch* sd, uint32_t flags) {
 }
 
 static void rejectTg50NativeCall(struct SyscallDispatch* sd) {
-    if (sd->zodiac) throw std::runtime_error("Zodiac native ARM calls aren't available");
+    if (sd->romPace) throw std::runtime_error("ROM PACE native ARM calls aren't available");
     if (sd->soc->GetDeviceType() != DeviceType5::deviceTypeTG50) return;
     if (sd->tg50) sd->tg50->Fail();
     sd->failed = true;
@@ -559,24 +561,24 @@ static void executeInjectedSyscall(struct SyscallDispatch* sd, uint32_t flags, u
 
 static void executeInjectedSyscall68k(struct SyscallDispatch* sd, uint32_t flags,
                                       uint16_t syscall) {
-    if (sd->zodiac) {
+    if (sd->romPace) {
         // Through the ROM's dispatcher from the frame's site, with the arguments pushed on the 68k stack.
-        auto* soc = sd->zodiac;
-        const uint32_t state = sd->zodiacFrames[sd->nestLevel - 1].state;
+        auto* soc = sd->romPace;
+        const uint32_t state = sd->romPaceFrames[sd->nestLevel - 1].state;
         if (!paceSave68kState() || !soc->SetGuestRegister(0, state) || !soc->SetGuestRegister(1, syscall) ||
-            !soc->SetGuestRegister(14, zodiacInjectedReturn) ||
+            !soc->SetGuestRegister(14, RomPace::injectedReturn) ||
             !soc->SetGuestRegister(15, soc->PaceSites().calloutSyscall))
-            throw std::runtime_error("Zodiac: could not start a guest call");
+            throw std::runtime_error("ROM PACE: could not start a guest call");
         const bool deadMansSwitchSaved = sd->deadMansSwitch;
         while (true) {
             sd->deadMansSwitch = false;
-            if (soc->ExecuteInjected(INJECTED_CALL_TIMEOUT_SEC * INJECTED_CALL_IPS, INJECTED_CALL_IPS)) break;
+            if (sd->soc->ExecuteInjected(INJECTED_CALL_TIMEOUT_SEC * INJECTED_CALL_IPS, INJECTED_CALL_IPS)) break;
             if (sd->deadMansSwitch) continue;
             injectedCallTimeout(sd);
         }
         sd->deadMansSwitch = deadMansSwitchSaved;
         paceSetStatePtr(state);
-        if (!paceLoad68kState()) throw std::runtime_error("Zodiac: could not read the 68k state after a call");
+        if (!paceLoad68kState()) throw std::runtime_error("ROM PACE: could not read the 68k state after a call");
         return;
     }
     struct ArmCpu* cpu = sd->soc->GetCpu();
