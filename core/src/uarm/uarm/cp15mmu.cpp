@@ -347,6 +347,8 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
 #endif
                     mmuControlWrite(cp15->mmu, cacheOn, (tmp & 0x00000001UL) && !(val & 0x00000001UL));
                     if (clearCostHints) cpuCostHintClear(cp15->cpu);
+                    // C, W, Z and I read back as written, so a guest's read-modify-write keeps the caches on.
+                    cp15->control = (cp15->control & ~0x0000180CUL) | (val & 0x0000180CUL);
                     if (tmp & 0x00000001UL) {  // M bit
 
                         cp15->mmuSwitchCy = 2;

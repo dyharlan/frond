@@ -244,6 +244,16 @@ void test(bool fast) {
         check(!open(m) && reg(m, 5) == kOld, e, "no window when C went off before M");
     }
     {
+        // c1 reads back C, W, Z and I as written, so writing the read value back keeps the D-cache on
+        // and M off then opens the window.
+        Machine m = makeMachine(fast);
+        run(m, join({kMmuOn, kStore, {0xee11bf10 /* mrc p15,0,r11,c1,c0,0 */, 0xee01bf10 /* mcr r11 back */,
+                                      kNop, kNop}}));
+        check((reg(m, 11) & 0x180c) == 0x100c, e, "c1 reads back C, W and I");
+        run(m, join({kMmuOff, {kLoad}}));
+        check(open(m) && reg(m, 5) == kStored, e, "c1 read-modify-write keeps the D-cache on");
+    }
+    {
         // Saved inside the window, loaded into a new machine.
         Machine m = openWindow(fast);
         Savestate<ChunkType> state;
