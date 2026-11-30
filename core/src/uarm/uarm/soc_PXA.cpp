@@ -2180,13 +2180,15 @@ bool SocPXA::SetIrHostHooks(const IrHostHooks* hooks) {
 void SocPXA::AttachKeyboard(bool value) {
     if (value && (IrHostAttached() || serialHostHooks.context)) return;
     if (GetDeviceType()!=DeviceType5::deviceTypeTX && !deviceProfileIsE2Board5(GetDeviceType()) &&
-        GetDeviceType()!=DeviceType5::deviceTypeZire72 && GetDeviceType()!=deviceTypeTG50) return;
+        GetDeviceType()!=DeviceType5::deviceTypeZire72 && GetDeviceType()!=deviceTypeZire31 &&
+        GetDeviceType()!=deviceTypeTG50) return;
     irKeyboard.Attach(value);
     RescheduleCB(this,RESCHEDULE_TASK_UART);
 }
 bool SocPXA::KeyboardKey(uint8_t code,bool down) {
     const bool accepted=(GetDeviceType()==DeviceType5::deviceTypeTX || deviceProfileIsE2Board5(GetDeviceType()) ||
-                         GetDeviceType()==DeviceType5::deviceTypeZire72 || GetDeviceType()==deviceTypeTG50) &&
+                         GetDeviceType()==DeviceType5::deviceTypeZire72 || GetDeviceType()==deviceTypeZire31 ||
+                         GetDeviceType()==deviceTypeTG50) &&
         (!down || (pxaUartIrReceiveEnabled(irUart) &&
                    (GetDeviceType()!=deviceTypeTG50 || IrPowerEnabled()))) && irKeyboard.Key(code,down);
     if (accepted) RescheduleCB(this,RESCHEDULE_TASK_UART);
