@@ -624,7 +624,11 @@ uint64_t palmEpochSeconds() {
     return epoch + (clockSoc ? (clockSoc->GetTime()-clockStart)/1000000000ull : 0);
 }
 // The Zaurus RTC counts Unix seconds: the same guest-timed clock, local time taken as UTC.
-uint32_t benchUnixNow() { return uint32_t(palmEpochSeconds()-2082844800ull); }
+// The Zaurus RTC's Unix time; a Palm epoch time before 1970 reads as 1970.
+uint32_t benchUnixNow() {
+    const uint64_t palm=palmEpochSeconds();
+    return palm<2082844800ull ? 0 : uint32_t(palm-2082844800ull);
+}
 
 int main(int argc, char** argv) {
     // Fast compiles where asked for, so runs repeat. BENCH_JIT_ASYNC=1 compiles on the compile

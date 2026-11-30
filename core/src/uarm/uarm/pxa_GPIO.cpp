@@ -66,6 +66,7 @@ struct PxaGpio {
 
 static uint32_t pxaGpioPrvReadLevels(const PxaGpio* gpio, unsigned bank) {
     uint32_t levels = gpio->levels[bank];
+    // The driven pin only shows in reads: the kernel polls it, so it never reaches levels or raises edges.
     if (gpio->drivenRead && gpio->drivenPin / 32 == bank) {
         const uint32_t bit = 1u << (gpio->drivenPin % 32);
         levels = gpio->drivenRead(gpio->drivenContext) ? levels | bit : levels & ~bit;
@@ -476,6 +477,7 @@ bool pxaGpioPeekLevel(const PxaGpio* gpio, uint32_t pa, uint32_t* value) {
     if (at != 0x100 && (at > 8 || (at & 3))) return false;
     const unsigned bank = at == 0x100 ? 3 : at >> 2;
     if (gpio->polledInputRead && gpio->polledInputPin / 32 == bank) return false;
+    // The driven pin follows time, not scheduler events, and a peek gives the whole word, so its bank is refused.
     if (gpio->drivenRead && gpio->drivenPin / 32 == bank) return false;
     *value = gpio->levels[bank];
     return true;

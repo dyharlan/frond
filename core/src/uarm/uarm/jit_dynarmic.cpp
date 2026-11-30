@@ -2764,7 +2764,7 @@ static uint32_t jitPrvHot() {
 
 void jitSetHot(FrondJit *j, uint32_t hot) {
     const char *v = getenv("FROND_JIT_HOT");
-    if ((v && *v) || j->hot == 1 || !hot) return;
+    if ((v && *v) || j->singleStep || j->hot == 1 || !hot) return;
     j->hot = hot;
     jitPrvEach(j, [&](Env &e) { e.hot = hot; });
 }
