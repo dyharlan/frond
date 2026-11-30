@@ -65,6 +65,11 @@ class SocPalmZ22 final : public SoC, public RomPace {
     bool KeyboardAttached() const override { return irKeyboard.Attached(); }
     void AttachKeyboard(bool value) override;
     bool KeyboardKey(uint8_t code, bool down) override;
+    // Lets go of every held key, so focus loss or a session start doesn't leave one down.
+    void ReleaseKeyboard() override {
+        irKeyboard.ReleaseAll();
+        KickKeyboard();
+    }
     UsbDevicePort GetUsbPort() { return machine->usbPort(); }
     void SetUsbCable(bool attached);
     bool UsbCableAttached() const { return machine->usbVbus(); }
@@ -97,6 +102,8 @@ class SocPalmZ22 final : public SoC, public RomPace {
     void UpdateToneOutput();
     void ReplacePeripheralHosts();
     void KickKeyboard();
+    void SaveKeyboard(StateContainerWriter& file);
+    static bool LoadKeyboard(const uint8_t* data, size_t size, IrKeyboard& keyboard, std::string& why);
     void ServicePeripheralHosts();
     void SchedulePeripheralHosts(uint64_t earliest);
     void ReleaseInput();
