@@ -37,7 +37,8 @@ struct SocPalmZ22::InfraredPort final : HostInfraredPort {
 
     uint64_t Time() override { return soc.GetTime(); }
     bool SetHooks(const SerialHostHooks* next) override {
-        if (next && soc.halted) return false;
+        // Not while the infrared keyboard has the port or still has bytes for the guest.
+        if (next && (soc.halted || soc.irKeyboard.Attached() || soc.irKeyboard.Pending())) return false;
         hooks = next ? *next : SerialHostHooks{};
         soc.machine->hostUartNextNs[1] = next ? Time() : UINT64_MAX;
         Kick();
