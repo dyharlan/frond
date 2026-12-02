@@ -4,9 +4,9 @@ Frond is a PDA emulator for Linux and Android, for running apps and games and wr
 
 It runs Palm OS, Windows Mobile, Psion EPOC and Sharp Zaurus Linux devices so far, with sound, cards, infrared, Bluetooth, sync, networking and saved sessions. The table below shows each one and what it has.
 
-It's built on [CloudpilotEmu](https://github.com/cloudpilot-emu/cloudpilot-emu) and [uARM](https://github.com/uARM-Palm/uARM), but expands on them by supporting new devices, increasing speed of emulation, and offering more options for simulating attached hardware/integrated peripherals. You need your own firmware for each device, none is included.
+Frond started as a fork of [CloudpilotEmu](https://github.com/cloudpilot-emu/cloudpilot-emu) (and [uARM](https://github.com/uARM-Palm/uARM)) but has since grown much larger in scope. Frond now emulates many devices beyond Palm OS, sports a customized version of the Dynarmic JIT, simulates a wide variety of peripherals and attached devices, provides a unified syncronization manager for PIM/application management, and more.
 
-You can run multiple devices on one computer (Linux only for now) - or multiple phones - and link them together over virtual infrared or Bluetooth, connect to the internet with a virtual modem or simulated WIFI connection, install an IR keyboard driver and work on your screenplay, etc. This project is fueled by nostalgia and I want to play with the things I remember, as I remember them, while also trying things I knew of back then but never saw in person.
+You need your own firmware for each device, none is included.
 
 Let me know what works, what doesn't, and what you'd like in #frond [on my discord](https://discord.gg/9Wun47jGC6) - or open an issue here.
 
@@ -250,4 +250,4 @@ Frond started as a solo project but grew almost right away and has turned into a
 
 Thank you to [palmtoplover777](https://github.com/dyharlan) especially as they have been a constant source of ideas, inspiration, hints, clues, and bug reports that have kept the project progressing. The Zodiac emulator would not have happened without their essential contributions.
 
-Thank you as well to [Gadgetoid](https://github.com/Gadgetoid) for their help with YMF768 fidelity work.
+Thanks as well to the authors of the [CERF](https://cerf.cx/) and [WindEmu](https://github.com/Treeki/WindEmu), and to [Gadgetoid](https://github.com/Gadgetoid), author of [sh3-emu](https://github.com/Gadgetoid/sh3-emu). Their work has been immensely helpful.
