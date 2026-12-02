@@ -142,7 +142,7 @@ protected:
     // State
     BlockOfCode& code;
     ExceptionHandler exception_handler;
-    tsl::robin_map<IR::LocationDescriptor, BlockDescriptor> block_descriptors;
+    tsl::robin_map<IR::LocationDescriptor, BlockDescriptor, IR::BlockKeyHash> block_descriptors;
     tsl::robin_map<IR::LocationDescriptor, PatchInformation> patch_information;
 
 private:

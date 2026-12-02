@@ -60,6 +60,11 @@ struct icache {
     uint32_t permGen;
     bool xscale;
     bool arm920, arm920Enabled, arm920RoundRobin;
+    // ARM710T: no I-cache of its own (the CPU's unified cache is a cost model only), so every fetch
+    // translates and reads memory. Shares the continuation and decode memo fields with the ARM920T.
+    bool arm710;
+    void (*arm710FetchHook)(void* ctx, uint32_t va, bool cacheable);
+    void* arm710FetchHookCtx;
     uint32_t arm920ContinuationPc, arm920Continuation[2];
     uint8_t arm920ContinuationFault[2];
     uint8_t arm920ContinuationCount;

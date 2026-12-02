@@ -24,11 +24,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from palm_boot import DEVICES_68K, FRONTEND_DEVICES, png_rows, setup_device
 from firmware_variants import firmware_variant
 
-# out/frond runs the ARM devices only.
+# out/frond runs the ARM devices only, and these are its Palm OS ones (the Revo has tests/revo-control.py).
 # The Zodiac has no setup recipe, as nothing is injected into it: it runs from a saved session, or cold from
 # its ROM with no setup (with out/frond-zodiac-developer and FROND_ZODIAC_STATE, a bring-up state).
 DEVICES = {name: device for name, device in FRONTEND_DEVICES.items()
-           if name not in DEVICES_68K and (device['setup'] or device['cohort'] == 'zodiac-nor')}
+           if name not in DEVICES_68K and device['os'] != 'epoc' and (device['setup'] or device['cohort'] == 'zodiac-nor')}
 
 
 class RunError(Exception):
@@ -103,6 +103,7 @@ def parser():
     origin = p.add_mutually_exclusive_group(required=True)
     origin.add_argument('--session', type=Path, help='restore a saved session: a machine folder (sessions/NAME/) or a .frond file; the file also brings the card files beside it')
     origin.add_argument('--nor', type=Path, help='cold boot from this NOR without saved RAM/CPU')
+    origin.add_argument('--boot-nand', type=Path, help='cold boot from this Palm Z22 NAND image')
     p.add_argument('--nand', type=Path, help='NAND paired with --nor (required for TX, optional for E2, absent on Zire)')
     p.add_argument('--output', type=Path, required=True, help='new private result directory')
     p.add_argument('--install', type=Path, action='append', default=[], help='PRC/PDB; repeat in install order')
@@ -349,6 +350,10 @@ def run(args):
     root = process = connection = None
     try:
         device = DEVICES[args.device]
+        nand_boot = device['cohort'] == 'z22-nand'
+        if not args.session and nand_boot != bool(args.boot_nand):
+            raise RunError('argument', 'Choose the Palm Z22 NAND image with --boot-nand'
+                           if nand_boot else '--boot-nand is for the Palm Z22')
         if args.nand and not args.nor or args.nor and device['explicit_raw_nand'] and not args.nand:
             raise RunError('argument', '--nor and --nand must be supplied together')
         if args.nand and not device['nand']:
@@ -361,7 +366,9 @@ def run(args):
         output = args.output.resolve()
         if any(c in str(output) for c in ('\n', '\r', '\0')):
             raise RunError('argument', 'Output paths cannot contain newline/NUL')
-        origins = [args.session.resolve()] if args.session else [args.nor.resolve(), *([args.nand.resolve()] if args.nand else [])]
+        primary = args.session or args.nor or args.boot_nand
+        primary_name = 'input-nand.bin' if nand_boot else 'input-nor.bin'
+        origins = [primary.resolve(), *([args.nand.resolve()] if args.nand else [])]
         paths = [args.core.resolve(), *origins, *[p.resolve() for p in args.install]]
         install_start = 1 + len(origins)
         if args.sd_insert:
@@ -371,11 +378,12 @@ def run(args):
         for path in paths:
             if not (path.is_file() or path.is_dir() and args.session and path == origins[0]):
                 raise RunError('input', f'Input file does not exist: {path}')
-        variant = firmware_variant(origins[0], device) if not args.session else None
-        if not args.session and (origins[0].stat().st_size != (variant['nor_bytes'] if variant else device['nor']) or
+        variant = firmware_variant(origins[0], device) if not args.session and not nand_boot else None
+        primary_size = device['nand'] if nand_boot else variant['nor_bytes'] if variant else device['nor']
+        if not args.session and (origins[0].stat().st_size != primary_size or
                                  args.nand and origins[1].stat().st_size != device['nand']):
             raise RunError('input', 'Cold boot requires 16 MiB TX NOR and 132 MiB raw NAND'
-                           if args.device == 'palm-tx' else f'Wrong NOR/NAND size for {args.device}')
+                           if args.device == 'palm-tx' else f'Wrong firmware size for {args.device}')
         if not os.access(paths[0], os.X_OK):
             raise RunError('input', 'Core is not executable')
         for path in args.install:
@@ -400,7 +408,7 @@ def run(args):
             if index == 0:
                 copy = root / 'core'
             elif index < install_start:
-                copy = machine if args.session else root / ('input-nor.bin' if index == 1 else 'input-nand.bin')
+                copy = machine if args.session else root / (primary_name if index == 1 else 'input-nand.bin')
             elif install_start <= index < install_start + len(args.install):
                 copy = root / f'install-{index - install_start + 1:03d}{path.suffix.lower()}'
                 installs.append(copy)
@@ -435,7 +443,7 @@ def run(args):
                 listener.listen(1)
                 boot = [str(machine), *(['--device', args.device]
                     if args.device != 'palm-tx' else [])] if args.session else [
-                    '--device', args.device, str(root / 'input-nor.bin'),
+                    '--device', args.device, str(root / primary_name),
                     *(['--nand', str(root / 'input-nand.bin')] if args.nand else [])]
                 command = (['heavy', 'emulator'] if shutil.which('heavy') else []) + [
                     str(root / 'core'), *boot, '--desktop-socket', address]

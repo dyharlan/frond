@@ -19,6 +19,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OBJ = Path(os.environ.get('FROND_OBJ') or ROOT / 'build/out')
@@ -331,7 +332,7 @@ def fat_files(target, dest):
     return found
 
 
-def check_image(image, work, label):
+def check_image(image, work, label, starts=(HDD1_START, HDD2_START, HDD3_START)):
     """e2fsck and fsck.fat on each partition; returns the trees for comparing."""
     trees = {}
     with open(image, 'rb') as f:
@@ -339,7 +340,8 @@ def check_image(image, work, label):
     if mbr[510:] != b'\x55\xaa':
         sys.exit(f'{label}: no MBR signature')
     size = image.stat().st_size // SECTOR
-    for name, (start, end) in (('hdd1', (HDD1_START, HDD2_START)), ('hdd2', (HDD2_START, HDD3_START))):
+    hdd1_start, hdd2_start, hdd3_start = starts
+    for name, (start, end) in (('hdd1', (hdd1_start, hdd2_start)), ('hdd2', (hdd2_start, hdd3_start))):
         part = work / f'{label}-{name}.img'
         extract(image, start, end, part)
         result = run(tool('e2fsck'), '-fn', part, ok=(0, 1, 2, 4, 8))
@@ -352,12 +354,12 @@ def check_image(image, work, label):
                                            if ':' in line and not line.startswith(skip))
         part.unlink()
     part = work / f'{label}-hdd3.img'
-    extract(image, HDD3_START, size, part)
+    extract(image, hdd3_start, size, part)
     result = run(tool('fsck.fat'), '-n', part, ok=(0, 1, 2))
     if result.returncode:
         sys.exit(f'{label} hdd3: fsck.fat -n found problems:\n{result.stdout.decode()}{result.stderr.decode()}')
     part.unlink()
-    target = f'{image}@@{HDD3_START * SECTOR}'
+    target = f'{image}@@{hdd3_start * SECTOR}'
     trees['hdd3'] = (mdir_listing(target), fat_files(target, work / f'{label}-files'))
     return trees, mbr
 
@@ -510,6 +512,70 @@ def gzip_boundaries(binary, work):
     print(f'{tested} gzip members ending at the refill boundaries read back whole')
 
 
+def check_sibling_images(binary, work):
+    def pack(entries):
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode='w:gz') as tar:
+            tar.drop = ()
+            for name, data in entries.items():
+                if data is None:
+                    add(tar, name, 'dir', mode=0o755)
+                else:
+                    add(tar, name, data=data)
+        return raw.getvalue()
+
+    bookmark = b'[InternetShortcut]\\r\\nURL=https://example.org/\\r\\n'
+    seed = pack({'hdd2/.sys': None, 'hdd3/Documents/Bookmark.url': bookmark})
+    system_files = {
+        'hdd1sys/hdimage2.tgz': seed,
+        'hdd1sys/hdlist1.dat': b'root system list\\n',
+        'hdd2sys/contlist.dat': b'installed content\\n',
+        'hdd2sys/hdlist2.dat': b'system list\\n',
+        'hdd2sys/hdlist3.dat': b'documents list\\n',
+    }
+    hdd1_entries = {'hdd1/.sys': None}
+    hdd1_entries.update({'hdd1/.sys/' + name.split('/')[1]: data
+                         for name, data in system_files.items() if name.startswith('hdd1sys/')})
+    hdd1_tar = write(work / 'sibling-hdd1.tgz', pack(hdd1_entries))
+
+    sys_zip = work / 'sibling-syspart.zip'
+    with zipfile.ZipFile(sys_zip, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in system_files.items():
+            archive.writestr(name, data)
+        archive.writestr('Readme.txt', 'Synthetic recovery archive')
+
+    starts = 63, 20_160, 40_320
+    for model, sectors, archive in (
+            ('c3100', 7_999_488, hdd1_tar),
+            ('c3200', 12_000_240, sys_zip)):
+        img = work / f'{model}.img'
+        builder(binary, '--device', f'sharp-zaurus-sl-{model}', '--hdd1', archive, '--output', img)
+        assert img.stat().st_size == sectors * SECTOR
+        assert img.stat().st_blocks * SECTOR < 64 << 20, 'sibling image is not sparse'
+        trees, mbr = check_image(img, work, model, starts)
+        for i, (start, end, kind) in enumerate(zip(starts, (*starts[1:], sectors), (0x83, 0x83, 0x0c))):
+            assert struct.unpack_from('<xxxxBxxxII', mbr, 446 + 16 * i) == (kind, start, end - start)
+        for name, data in system_files.items():
+            partition, filename = name.split('/')
+            disk = trees[partition.removesuffix('sys')]
+            if model == 'c3100' and partition == 'hdd2sys':
+                assert f'/.sys/{filename}' not in disk
+                continue
+            assert disk[f'/.sys/{filename}']['sha256'] == hashlib.sha256(data).hexdigest()
+        assert trees['hdd3'][1]['Documents/Bookmark.url'][2] == hashlib.sha256(bookmark).hexdigest()
+        img.unlink()
+        print(f'{model}: stock MBR and capacities, system files and FAT contents, all filesystems clean')
+
+    img = work / 'bad-sibling.img'
+    result = builder(binary, '--device', 'sharp-zaurus-sl-c3200', '--hdd1', sys_zip, '--size-gb', '5',
+                     '--output', img, ok=(1,))
+    assert b'6 to 32 GB' in result.stderr and not img.exists()
+    with zipfile.ZipFile(sys_zip, 'w') as archive:
+        archive.writestr('hdd1sys/hdimage2.tgz', seed)
+    result = builder(binary, '--device', 'sharp-zaurus-sl-c3200', '--hdd1', sys_zip, '--output', img, ok=(1,))
+    assert b'SYSPART ZIP needs "hdd1sys/hdlist1.dat"' in result.stderr and not img.exists()
+
+
 def main():
     binary = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else OBJ / 'test-zaurus-cf-builder'
     for name in ('e2fsck', 'debugfs', 'dumpe2fs', 'fsck.fat', 'mke2fs', 'mformat', 'mcopy', 'mdir'):
@@ -578,6 +644,7 @@ def main():
     plain.unlink()
     print('an uncompressed archive on a 10 GB card gives the same trees, fsck clean')
 
+    check_sibling_images(binary, work)
     gzip_boundaries(binary, work)
     run(binary, 'stream', archive, rom_file)
     cancelled = work / 'cancelled.img'

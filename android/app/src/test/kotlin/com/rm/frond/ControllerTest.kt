@@ -7,6 +7,84 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ControllerTest {
+    @get:org.junit.Rule val tmp = org.junit.rules.TemporaryFolder()
+
+    @Test
+    fun aMachineWithoutAMapTakesItsDeviceTypesMapOnce() {
+        val json = org.json.JSONObject().put("name", "Zodiac")
+        var asked = 0
+        val (text, changed) = ControllerMap.migrateMap(json) { asked++; "19:up" }
+        assertEquals("19:up", text)
+        assertTrue(changed)
+        assertEquals("19:up", json.getString(ControllerMap.MACHINE_KEY))
+        // Once it has its own, the type's map is never read again, even if it changes.
+        val (again, changedAgain) = ControllerMap.migrateMap(json) { asked++; "20:down" }
+        assertEquals("19:up", again)
+        assertFalse(changedAgain)
+        assertEquals(1, asked)
+    }
+
+    @Test
+    fun aMachineWithNoTypeMapKeepsTheDefaults() {
+        val json = org.json.JSONObject()
+        val (text, changed) = ControllerMap.migrateMap(json) { null }
+        assertEquals(null, text)
+        assertFalse(changed)
+        assertFalse(json.has(ControllerMap.MACHINE_KEY))
+        assertEquals(ControllerMap.defaults(Device.TX).keys, ControllerMap.decode(text, Device.TX).keys)
+    }
+
+    private fun context(root: java.io.File) = object : android.content.ContextWrapper(null) {
+        override fun getFilesDir() = root
+    }
+
+    private fun machine(context: android.content.Context, id: String) {
+        val dir = Sessions.machine(context, id).apply { mkdirs() }
+        java.io.File(dir, "$id.json").writeText(
+            org.json.JSONObject().put("name", id).put("device", Device.TX.id).put("created", 1L).put("used", 1L)
+                .put("settings", org.json.JSONObject()).toString())
+    }
+
+    @Test
+    fun twoMachinesOfOneDeviceKeepTheirOwnMaps() {
+        val context = context(tmp.newFolder("files"))
+        machine(context, "first")
+        machine(context, "second")
+        assertEquals("19:up", Sessions.controllerMap(context, "first") { "19:up" })
+        assertEquals("19:up", Sessions.controllerMap(context, "second") { "19:up" })
+        val changed = ControllerMap.defaults(Device.TX).assign(PalmButton.APP2, KeyEvent.KEYCODE_BUTTON_B).encode()
+        Sessions.setControllerMap(context, "first", changed)
+        // The other machine and a later type map don't touch it.
+        assertEquals("19:up", Sessions.controllerMap(context, "second") { null })
+        assertEquals(PalmButton.APP2, ControllerMap.decode(Sessions.controllerMap(context, "first") { "20:down" }, Device.TX).keys[KeyEvent.KEYCODE_BUTTON_B])
+    }
+
+    @Test
+    fun aDuplicateStartsWithTheMapOfItsSource() {
+        val context = context(tmp.newFolder("files"))
+        machine(context, "source")
+        val changed = ControllerMap.defaults(Device.TX).assign(PalmButton.APP2, KeyEvent.KEYCODE_BUTTON_B).encode()
+        Sessions.controllerMap(context, "source") { "19:up" }
+        Sessions.setControllerMap(context, "source", changed)
+        val source = Sessions.read(context, "source")!!
+        assertEquals(null, Sessions.duplicate(context, source))
+        val copy = Sessions.list(context).single { it.id != "source" }
+        assertEquals(changed, Sessions.controllerMap(context, copy.id) { null })
+        // Changing the copy leaves the source alone.
+        Sessions.setControllerMap(context, copy.id, "19:down")
+        assertEquals(changed, Sessions.controllerMap(context, "source") { null })
+    }
+
+    @Test
+    fun settingsListsEachMachineByDeviceThenName() {
+        val dir = java.io.File("unused")
+        fun session(name: String, device: Device?, old: Boolean = false) = Session(name, name, device, 0L, 0L, dir, old)
+        val list = controllerMachines(listOf(session("b", Device.E2), session("Old", Device.TX, old = true),
+            session("a", Device.E2), session("Tx", Device.TX), session("Gone", null)))
+        val e2 = Device.shown.indexOf(Device.E2) < Device.shown.indexOf(Device.TX)
+        assertEquals(if (e2) listOf("a", "b", "Tx") else listOf("Tx", "a", "b"), list.map { it.name })
+    }
+
     @Test
     fun defaultsForTheTx() {
         val map = ControllerMap.defaults(Device.TX)

@@ -39,7 +39,7 @@ OUT = ROOT / 'build/smoke'
 PALM = palm_boot.palm_images() / 'Palm'
 SDK = Path.home() / 'Projects/palm/palm-os-sdk/sdk-5r3'
 
-# nor, nand: read-only firmware under PALM. setup: function in tools/palm_boot.py that takes a cold boot to
+# nor or boot_nand, and optional nand: read-only firmware under PALM. setup takes a cold boot to
 # the launcher. app: database name launched from the launcher, taps: pen taps inside it, area: the part of
 # the screen (x0, y0, x1, y1) the app and the taps change. reminder: a check in tools/palm_boot.py for a
 # one-time setup reminder that comes due once the session is old enough, dismissed with OK before the steps.
@@ -57,6 +57,11 @@ SMOKE = {
                        if os.environ.get('FROND_TEST_E2_DENVFS_NOR') else None,
                        'nand': None, 'setup': 'e2_denvfs_setup', 'app': 'Date Book',
                        'taps': [(31, 306)], 'area': (0, 0, 320, 320), 'optional': True},
+    'palm-zire-31': {'nor': 'Zire-31/Palm-Zire-31-nor.bin', 'nand': None, 'setup': 'zire31_setup',
+                     'app': 'Calculator', 'taps': [(30, 100)], 'area': (0, 0, 160, 160)},
+    'palm-z22': {'boot_nand': 'Z22/Palm-Z22-nand.bin', 'setup': 'z22_setup',
+                 'app': 'Calendar-PDat', 'taps': [(15, 153)], 'area': (0, 0, 160, 160),
+                 'media': 'none', 'audio': 'speaker-focused'},
     'palm-zire-72': {'nor': 'Zire-72/Palm-Zire72-nor.bin', 'nand': None, 'setup': 'zire_setup',
                      'app': 'Calculator', 'taps': [(60, 200)], 'area': (0, 0, 320, 320),
                      'reminder': 'zire_reminder'},
@@ -107,7 +112,10 @@ class Run:
         if session:
             boot = [str(session)] + (['--device', cfg.get('device', device)] if device != 'palm-tx' else [])
         else:
-            boot = ['--device', cfg.get('device', device), str(PALM / cfg['nor'])] + (['--nand', str(PALM / cfg['nand'])] if cfg['nand'] else [])
+            primary = cfg.get('boot_nand') or cfg['nor']
+            boot = ['--device', cfg.get('device', device), str(PALM / primary)]
+            if cfg.get('nand'):
+                boot += ['--nand', str(PALM / cfg['nand'])]
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         # Fast compiles in sync mode, so a run repeats; FROND_JIT_SYNC=0 tries the compile thread.
         env.setdefault('FROND_JIT_SYNC', '1')
@@ -298,7 +306,7 @@ def missing(device, action):
         return 'set FROND_TEST_E2_DENVFS_NOR to the 6 MiB E2 de-NVFS NOR'
     if not os.environ.get('FROND_DEVICE_IMAGES') and not cfg.get('optional'):
         return 'set FROND_DEVICE_IMAGES to the firmware folder (deviceimages/palm)'
-    for name in (cfg['nor'], cfg['nand']):
+    for name in (cfg.get('boot_nand') or cfg.get('nor'), cfg.get('nand')):
         if name and not (PALM / name).is_file():
             return f'firmware {PALM / name} is missing'
     return None
@@ -376,30 +384,31 @@ def smoke(device, probes):
         finally:
             run.close()
 
-    else:
+    elif cfg.get('media') == 'memory-stick-focused-qualification':
         steps.append('Memory Stick not exercised (covered by focused storage qualification)')
 
     # Sound, captured from SDL's disk audio driver.
-    pcm = work / 'audio.raw'
-    run = Run(device, work, session, sound=pcm)
-    try:
-        if cfg.get('audio', 'sndstream') == 'sony-general':
-            sony_beeper(run, work)
-        else:
-            run.install_and_launch(probes['audio'], 'Frond audio probe')
-        end = time.monotonic() + 40
-        while True:
-            time.sleep(2)
-            try:
-                peak = pcm_check(pcm)
-                break
-            except Fail:
-                if time.monotonic() > end:
-                    raise
-        source = 'Sony General beeper' if cfg.get('audio') == 'sony-general' else 'sound'
-        steps.append(f'{source} (peak {peak})')
-    finally:
-        run.close()
+    if cfg.get('audio') != 'speaker-focused':
+        pcm = work / 'audio.raw'
+        run = Run(device, work, session, sound=pcm)
+        try:
+            if cfg.get('audio', 'sndstream') == 'sony-general':
+                sony_beeper(run, work)
+            else:
+                run.install_and_launch(probes['audio'], 'Frond audio probe')
+            end = time.monotonic() + 40
+            while True:
+                time.sleep(2)
+                try:
+                    peak = pcm_check(pcm)
+                    break
+                except Fail:
+                    if time.monotonic() > end:
+                        raise
+            source = 'Sony General beeper' if cfg.get('audio') == 'sony-general' else 'sound'
+            steps.append(f'{source} (peak {peak})')
+        finally:
+            run.close()
 
     # An app, a tap in it, save, then reload in a new process. A running app may not answer guest-ready.
     run = Run(device, work, session)

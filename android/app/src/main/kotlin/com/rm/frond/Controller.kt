@@ -193,11 +193,13 @@ data class ControllerMap(
     }
 
     companion object {
-        // Maps live in their own file, read again on every call, because Home and the session are separate
-        // processes. Maps saved in "settings" before that are read until a map is saved here.
+        // Each machine keeps its map in its metadata (Sessions.controllerMap). Maps were once kept per
+        // device type in their own file, and in "settings" before that; a machine with no map of its own
+        // takes its device type's from there the first time it's read (migrateMap).
         private const val FILE = "controllers"
         private const val LEGACY_FILE = "settings"
         private fun prefKey(device: Device) = "controller.${device.id}"
+        const val MACHINE_KEY = "controllerMap"
 
         // Suits a standard gamepad and handhelds like the Retroid Pocket: d-pad and A for the 5-way,
         // L1, X, Y and R1 for the four app buttons left to right, Start for Home and Select for Menu.
@@ -301,19 +303,37 @@ data class ControllerMap(
         @Suppress("DEPRECATION")
         private fun prefs(context: Context, file: String) = context.getSharedPreferences(file, Context.MODE_MULTI_PROCESS)
 
-        fun load(context: Context, device: Device): ControllerMap {
-            val text = prefs(context, FILE).getString(prefKey(device), null)
-                ?: prefs(context, LEGACY_FILE).getString(prefKey(device), null)
+        // The map a device type had before maps were per machine, if any.
+        private fun typeMap(context: Context, devices: List<Device>): String? = devices.distinct().firstNotNullOfOrNull { device ->
+            prefs(context, FILE).getString(prefKey(device), null) ?: prefs(context, LEGACY_FILE).getString(prefKey(device), null)
+        }
+
+        // A machine's saved map text from its metadata. With none, `typeMap` is copied in once and
+        // kept, so later changes to the type's map (or another machine's) don't reach this one.
+        // Returns the text and whether `json` changed.
+        fun migrateMap(json: org.json.JSONObject, typeMap: () -> String?): Pair<String?, Boolean> {
+            if (json.has(MACHINE_KEY)) return json.optString(MACHINE_KEY) to false
+            val text = typeMap() ?: return null to false
+            json.put(MACHINE_KEY, text)
+            return text to true
+        }
+
+        // `machine` is the session id; null (no saved machine) gives the defaults. `shown` is the device
+        // the machine was added as, `device` the one its firmware runs, whose buttons and defaults apply.
+        fun load(context: Context, machine: String?, device: Device, shown: Device = device): ControllerMap {
+            machine ?: return defaults(device)
+            val text = Sessions.controllerMap(context, machine) { typeMap(context, listOf(shown, device)) }
             return decode(text, device)
         }
 
-        fun save(context: Context, device: Device, map: ControllerMap) {
-            prefs(context, FILE).edit().putString(prefKey(device), map.encode()).commit()
+        fun save(context: Context, machine: String?, map: ControllerMap) {
+            machine ?: return
+            Sessions.setControllerMap(context, machine, map.encode())
         }
 
-        fun reset(context: Context, device: Device) {
-            // Saved as the defaults so an older map in "settings" doesn't come back.
-            prefs(context, FILE).edit().putString(prefKey(device), defaults(device).encode()).commit()
+        fun reset(context: Context, machine: String?, device: Device) {
+            // Saved as the defaults so the device type's older map isn't taken again.
+            save(context, machine, defaults(device))
         }
 
         // A stick pushed past half travel counts as a key per direction. These numbers are past Android's
@@ -542,3 +562,9 @@ class RightStickAxes {
             (event.device?.getMotionRange(axis, event.source)?.min ?: return false) < 0f
     }
 }
+
+// The machines Settings lists for their controls: every saved machine of a shown device, in Device.shown
+// order, then by name.
+internal fun controllerMachines(sessions: List<Session>): List<Session> = sessions
+    .filter { !it.old && it.device != null && it.device in Device.shown }
+    .sortedWith(compareBy({ Device.shown.indexOf(it.device) }, { it.name.lowercase() }))

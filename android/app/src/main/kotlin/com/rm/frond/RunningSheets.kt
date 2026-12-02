@@ -1,7 +1,7 @@
 package com.rm.frond
 
 // The bottom sheets over the running Palm: which ones a device gets and the rows in them, apart from the drawing in
-// ui/RunningSheets.kt. A 68k device lists only the hardware it has; the others grey out what isn't done yet.
+// ui/RunningSheets.kt. A 68k device or a Psion lists only the hardware it has; the others grey out what isn't done yet.
 object RunningSheets {
     enum class Sheet { APPLICATIONS, CARD, DISPLAY, CONNECTIONS, CONTROLS }
 
@@ -112,7 +112,7 @@ object RunningSheets {
     fun displayRows(device: Device): List<DisplayRow> {
         val rows = mutableListOf(DisplayRow.SIZE, DisplayRow.SMOOTH)
         if (device.lcdContrast) rows += DisplayRow.CONTRAST
-        if (device.id == "sony-clie-tg50") rows += DisplayRow.SHOW_KEYBOARD
+        if (device.keyboardChoice) rows += DisplayRow.SHOW_KEYBOARD
         if (device.jogControls) rows += DisplayRow.JOG
         rows += DisplayRow.SPEED
         if (device.camera) rows += DisplayRow.CAMERA
@@ -122,8 +122,8 @@ object RunningSheets {
     fun audioRows(device: Device): List<AudioRow> {
         val rows = mutableListOf(AudioRow.SOUND)
         if (device.headphonesSupported) rows += AudioRow.HEADPHONES
-        if (!device.runs68k || device.microphone) rows += AudioRow.MICROPHONE
-        if (!device.runs68k) rows += AudioRow.AUDIO_PREVIEW
+        if (!device.listsPresentOnly || device.microphone) rows += AudioRow.MICROPHONE
+        if (!device.listsPresentOnly) rows += AudioRow.AUDIO_PREVIEW
         if (device.vibrate) rows += AudioRow.RUMBLE
         if (device.voiceKey) rows += AudioRow.RECORD_KEY
         return rows
@@ -152,12 +152,12 @@ object RunningSheets {
     fun connectionRows(
         device: Device, usb: NetRelay.Phase, debuggerShown: Boolean,
     ): List<ConnRow> {
-        val m68k = device.runs68k
+        val presentOnly = device.listsPresentOnly
         val rows = mutableListOf(ConnRow.BEAM)
-        if (!m68k || device.bluetooth) rows += ConnRow.BLUETOOTH
+        if (!presentOnly || device.bluetooth) rows += ConnRow.BLUETOOTH
         if (!device.serialAbsent) rows += ConnRow.SERIAL
         if (device.zaurus) rows += ConnRow.ZAURUS_USB
-        else if (!m68k || device.usb) rows += ConnRow.USB
+        else if (!presentOnly || device.usb) rows += ConnRow.USB
         if (device.usb && !device.usbNetwork && usb == NetRelay.Phase.DISCONNECTED) rows += ConnRow.USB_RETRY
         if (PrintJob.rowShown(device)) rows += ConnRow.USB_PORT
         if (device.builtInWifi) rows += ConnRow.WIFI_MODULE
@@ -167,6 +167,10 @@ object RunningSheets {
         return rows
     }
 
+    // The folder a Psion backup goes into: the machine's name and the time as yyyyMMdd-HHmmss.
+    fun psionBackupName(machine: String, stamp: String) =
+        "${machine.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "Psion" }} backup $stamp"
+
     // Beaming needs the infrared port and the keyboard off it.
-    fun beamUsable(device: Device, keyboard: Boolean?) = device.infrared && keyboard == false
+    fun beamUsable(device: Device, keyboard: Boolean?) = device.infrared && (!device.infraredKeyboard || keyboard == false)
 }

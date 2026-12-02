@@ -29,12 +29,13 @@ class ZaurusPcLinkDialog : public QDialog {
     void showListing(const QString& listing);
     void updateButtons();
     QString pathFor(const QString& name) const;
+    QString cardName(const QString& name) const;
 
     DesktopClient& client;
     QTimer timer;
     Connection connection{Connection::disconnected};
     Job job{Job::none};
-    bool haveListing{false};
+    bool haveListing{false}, removable{false};
     QString folder, requestedFolder;
     QLabel *path, *status;
     QListWidget* entries;

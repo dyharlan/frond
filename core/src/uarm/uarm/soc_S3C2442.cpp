@@ -19,6 +19,7 @@
 #include "rx1950_nand_image.h"
 #include "rx1950_power.h"
 #include "sdcard.h"
+#include "s3c_nand_store.h"
 #include "vSD.h"
 
 namespace {
@@ -55,36 +56,6 @@ bool rx1950IsCebl(const uint8_t* data, size_t size) {
 bool rx1950IsCeos(const uint8_t* data, size_t size) {
     return data && size == rx1950Ceos5.bytes && crc::CRC32(data, size) == rx1950Ceos5.crc32;
 }
-
-// The machine's NAND pages kept in the uARM NAND, whose file sessions keep crash safe (journal, then a
-// rename over the old one). Writes mark the chip dirty and its dirty page bits (4224-byte units) as its own
-// program and erase do, so IsNandDirty and GetNandDirtyPages see them.
-struct SocS3C2442::NandPages : S3cNand::Store {
-    NAND* chip;
-    explicit NandPages(NAND* chip) : chip(chip) {}
-    bool readPage(uint32_t page, uint8_t* out) override { return nandReadRawPage(chip, page, out); }
-    bool writePage(uint32_t page, const uint8_t* in) override {
-        if (!nandWriteRawPage(chip, page, in)) return false;
-        markDirty(page, 1);
-        return true;
-    }
-    bool eraseBlock(uint32_t firstPage, uint32_t count) override {
-        uint8_t ones[S3cNand::pageSize];
-        std::memset(ones, 0xff, sizeof ones);
-        for (uint32_t p = 0; p < count; ++p)
-            if (!nandWriteRawPage(chip, firstPage + p, ones)) return false;
-        markDirty(firstPage, count);
-        return true;
-    }
-    void markDirty(uint32_t firstPage, uint32_t count) {
-        const Buffer bits = nandGetDirtyPages(chip);
-        auto* words = static_cast<uint32_t*>(bits.data);
-        const size_t first = size_t(firstPage) * S3cNand::pageSize / 4224;
-        const size_t last = (size_t(firstPage + count) * S3cNand::pageSize - 1) / 4224;
-        for (size_t unit = first; unit <= last && unit / 32 < bits.size / 4; ++unit) words[unit / 32] |= 1u << (unit % 32);
-        nandSetDirty(chip, true);
-    }
-};
 
 // FROND_RX1950_UART_TRACE: every byte UART0 and UART2 send and take from a host, to stderr.
 namespace {
@@ -394,85 +365,7 @@ void SocS3C2442::ScheduleHost(uint64_t late) {
     machine->hostNextNs = next;
 }
 
-namespace {
-    const bool usbTrace = std::getenv("FROND_RX1950_USB_TRACE");
-    UsbPacketResult usbTraced(S3c2442Machine& m, const char* what, unsigned ep, UsbPacketResult r, unsigned size) {
-        if (usbTrace)
-            std::fprintf(stderr, "usbh %.6f %s ep%u size %u -> %d (csr0 %02x int %02x/%02x INTMSK %08x SRCPND %08x)\n",
-                         m.nanoseconds() / 1e9, what, ep, size, int(r), m.usbDevice.ep0Csr, m.usbDevice.regs[2],
-                         m.usbDevice.regs[(0x15c - 0x140) / 4], m.intc.intmsk, m.intc.srcpnd);
-        return r;
-    }
-}
-
-UsbDevicePort SocS3C2442::GetUsbPort() {
-    using R = UsbPacketResult;
-    auto m = [](void* p) -> S3c2442Machine& { return *static_cast<SocS3C2442*>(p)->machine; };
-    static const UsbDevicePort::Operations ops{
-        [](void* p) {
-            auto& machine = *static_cast<SocS3C2442*>(p)->machine;
-            if (!machine.usbListening()) return false;
-            machine.usbDevice.busReset();
-            machine.usbHostChanged();
-            usbTraced(machine, "reset", 0, UsbPacketResult::Ack, 0);
-            return true;
-        },
-        [](void*) { return false; },  // no start-of-frame model
-        [](void* p) { return static_cast<SocS3C2442*>(p)->machine->usbListening(); },
-        [](void* p) { return static_cast<SocS3C2442*>(p)->machine->usbListening(); },
-        [](void*) { return false; },
-        [](void* p) { return static_cast<SocS3C2442*>(p)->machine->usbEnableCount(); },
-        [](void* p) { return static_cast<SocS3C2442*>(p)->machine->usbDevice.address(); },
-        [](void* p, void (*notify)(void*), void* context) {
-            auto& soc = *static_cast<SocS3C2442*>(p);
-            soc.usbNotify = notify;
-            soc.usbNotifyContext = context;
-        },
-        [](void* p, const uint8_t* data) {
-            auto& machine = *static_cast<SocS3C2442*>(p)->machine;
-            const auto r = machine.usbDevice.setup(data);
-            machine.usbHostChanged();
-            return usbTraced(machine, "setup", 0, r, 8);
-        },
-        [](void* p, const uint8_t* data, unsigned size) {
-            auto& machine = *static_cast<SocS3C2442*>(p)->machine;
-            const auto r = machine.usbDevice.out(0, data, size);
-            machine.usbHostChanged();
-            return usbTraced(machine, "out", 0, r, size);
-        },
-        [](void* p, uint8_t* data, unsigned* size) {
-            auto& machine = *static_cast<SocS3C2442*>(p)->machine;
-            const auto r = machine.usbDevice.in(0, data, size, true);
-            machine.usbHostChanged();
-            return usbTraced(machine, "in", 0, r, size ? *size : 0);
-        },
-        [](void* p, uint8_t ep, const uint8_t* data, unsigned size) {
-            ep &= 0x7f;
-            if (!ep) return R::Unsupported;
-            auto& machine = *static_cast<SocS3C2442*>(p)->machine;
-            const auto r = machine.usbDevice.out(ep, data, size);
-            machine.usbHostChanged();
-            return r;
-        },
-        [](void* p, uint8_t ep, uint8_t* data, unsigned* size) {
-            ep &= 0x7f;
-            if (!ep) return R::Unsupported;
-            auto& machine = *static_cast<SocS3C2442*>(p)->machine;
-            const auto r = machine.usbDevice.in(ep, data, size, true);
-            machine.usbHostChanged();
-            return r;
-        },
-        [](void* p, uint8_t ep, unsigned* size) {
-            ep &= 0x7f;
-            return ep ? static_cast<SocS3C2442*>(p)->machine->usbDevice.in(ep, nullptr, size, false) : R::Unsupported;
-        },
-        [](void* p, uint8_t ep, unsigned) {
-            ep &= 0x7f;
-            return !ep || static_cast<SocS3C2442*>(p)->machine->usbDevice.outReady(ep);
-        }};
-    (void)m;
-    return {this, ops};
-}
+UsbDevicePort SocS3C2442::GetUsbPort() { return machine->usbPort(); }
 
 std::shared_ptr<frondSync::ActiveSyncSession> SocS3C2442::StartActiveSync(bool listApplications) {
     StopSerialActiveSync();
@@ -572,7 +465,7 @@ SocS3C2442* SocS3C2442::Create(const uint8_t* cebl, size_t size, uint8_t* flash,
         error = "the NAND isn't the rx1950's 64 MB";
         return nullptr;
     }
-    soc->pages = std::make_unique<NandPages>(soc->nand);
+    soc->pages = std::make_unique<S3cNandFileStore>(soc->nand);
     soc->machine->nand.setStore(soc->pages.get());
 
     soc->machine->resetLoader = [s = soc.get()] { s->BootLoader(); };
@@ -598,7 +491,6 @@ SocS3C2442* SocS3C2442::Create(const uint8_t* cebl, size_t size, uint8_t* flash,
     soc->machine->uartSink = [s = soc.get()](unsigned channel, uint8_t byte) { s->UartSent(channel, byte); };
     // A guest access to the USB controller can bring the host's next tick forward: due now, after this instruction.
     soc->machine->usbNotify = [s = soc.get()] {
-        if (s->usbNotify) s->usbNotify(s->usbNotifyContext);
         s->ScheduleHost(s->machine->nanoseconds());
     };
     soc->machine->hostService = [s = soc.get()] { s->HostService(); };

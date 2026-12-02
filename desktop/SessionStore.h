@@ -1,6 +1,8 @@
 #ifndef FROND_SESSION_STORE_H
 #define FROND_SESSION_STORE_H
 
+#include "spitz_nand.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QCoreApplication>
@@ -124,6 +126,8 @@ struct Preferences {
     QString usbPort{"off"};
     // Dana Wireless: the built-in Wi-Fi module's radio.
     bool wifiModule{true};
+    // Psion Revo Plus: the Diamond Mako model (US locale) instead of the Revo Plus (UK).
+    bool mako{false};
     frondDana::Preferences danaView;
     // ARM devices: a MIPS readout in the corner of the Palm.
     bool showMips{false};
@@ -226,6 +230,7 @@ inline bool readPreferences(const QString& path, Preferences* result) {
     const auto port = object.value("usbPort").toString();
     result->usbPort = port == "printer" || port == "wifi" ? port : object.value("usbPrinter").toBool(false) ? "printer" : "off";
     result->wifiModule = object.value("wifiModule").toBool(true);
+    result->mako = object.value("psionModel").toString() == QLatin1String("mako");
     if (object.value("infrared").isString()) {
         result->infrared = object.value("infrared").toString();
         result->serial = object.value("serial").toString("off");
@@ -262,6 +267,7 @@ inline QString writePreferences(const QString& path, const Preferences& prefs) {
     if (prefs.usbPort != "off") object.insert("usbPort", prefs.usbPort);
     if (prefs.usbPort == "printer") object.insert("usbPrinter", true);
     if (!prefs.wifiModule) object.insert("wifiModule", false);
+    if (prefs.mako) object.insert("psionModel", "mako");
     if (prefs.contrastSet) object.insert("contrast", std::clamp(prefs.contrast, 0, 100));
     if (prefs.peripheralsSet) {
         object.insert("infrared", prefs.infrared);
@@ -364,26 +370,38 @@ inline bool zaurusFileName(const QString& name) {
            name == zaurusExternalCf || name == zaurusExternalCfSlot;
 }
 
-inline bool validZaurusNand(QFile& nand) {
-    constexpr int blocks = 1024, headerBytes = 16, blockBytes = 528 * 32;
-    constexpr qint64 rawBytes = blocks * blockBytes, backupBytes = rawBytes + (blocks + 1) * headerBytes;
-    if (!nand.open(QIODevice::ReadOnly)) return false;
+inline bool validZaurusNand(QFile& nand, frondFirmware::Device device) {
+    constexpr int blocks = 1024, headerBytes = 16;
+    const bool small = device == frondFirmware::Device::zaurus;
+    const qint64 rawBytes = small ? spitzNandRawSize : spitzLargeNandRawSize;
+    const qint64 backupBytes = small ? spitzNandDbkSize : spitzLargeNandDbkSize;
+    if (!nand.open(QIODevice::ReadOnly) || (nand.size() != rawBytes && nand.size() != backupBytes)) return false;
+    if (!small) {
+        const size_t prefixSize = spitzNandBootPrefixSize(nand.size());
+        const auto prefix = nand.read(prefixSize);
+        SpitzNandInfo info;
+        if (!spitzReadNandInfoFromPrefix(reinterpret_cast<const uint8_t*>(prefix.constData()), prefix.size(),
+                                        nand.size(), info) || int(spitzNandDevice(info.model)) != int(device)) return false;
+    }
     if (nand.size() == rawBytes) return true;
-    if (nand.size() != backupBytes) return false;
+    const int blockBytes = rawBytes / blocks;
+    const int mainBytes = blockBytes / 33 * 32;
+    if (!nand.seek(0)) return false;
     const auto header = nand.read(headerBytes);
-    if (header.size() != headerBytes || !header.startsWith("[I]JFFS2TOP:") || le32(header, 12) != 0x6a0000)
-        return false;
+    if (header.size() != headerBytes || !header.startsWith("[I]JFFS2TOP:") ||
+        le32(header, 12) != (small ? 0x6a0000u : 0x680000u)) return false;
     for (int block = 0; block < blocks; ++block) {
         if (!nand.seek(headerBytes + qint64(block) * (headerBytes + blockBytes))) return false;
         const auto record = nand.read(8);
-        if (record.size() != 8 || le32(record, 0) != quint32(block * 32 * 512)) return false;
+        if (record.size() != 8 || le32(record, 0) != quint32(block * mainBytes)) return false;
         const auto tag = QByteArrayView(record).sliced(4);
         if (tag != "[GL]" && tag != "[GP]" && tag != "[E] ") return false;
     }
     return true;
 }
 
-inline QString checkZaurusCompanions(const QString& dir, bool saved) {
+inline QString checkZaurusCompanions(const QString& dir, bool saved,
+                                     frondFirmware::Device device = frondFirmware::Device::zaurus) {
     const auto plainFile = [](const QFileInfo& file) { return file.isFile() && !file.isSymLink(); };
     for (const auto* name : {zaurusCf, zaurusCfId, zaurusCfCommit, zaurusNand, zaurusProm, zaurusExternalCf, zaurusExternalCfSlot}) {
         const QFileInfo file(dir + '/' + name);
@@ -391,10 +409,11 @@ inline QString checkZaurusCompanions(const QString& dir, bool saved) {
             return QStringLiteral("That Zaurus machine has an invalid storage file.");
     }
     const QFileInfo cf(dir + '/' + zaurusCf);
-    if (!plainFile(cf) || cf.size() < 512 || cf.size() % 512 || cf.size() > (1ll << 37))
+    const bool hasMicrodrive = frondFirmware::hasZaurusMicrodrive(device);
+    if (hasMicrodrive && (!plainFile(cf) || cf.size() < 512 || cf.size() % 512 || cf.size() > (1ll << 37)))
         return QStringLiteral("The Zaurus machine's internal CF image is missing or invalid.");
     QFile nand(dir + '/' + zaurusNand);
-    if (nand.exists() ? !validZaurusNand(nand) : !saved)
+    if (nand.exists() ? !validZaurusNand(nand, device) : !saved)
         return QStringLiteral("The Zaurus machine's NAND backup is missing or invalid.");
     const QFileInfo prom(dir + '/' + zaurusProm);
     if (prom.exists() && prom.size() != 8ll * 1024 * 1024)
@@ -406,7 +425,9 @@ inline QString checkZaurusCompanions(const QString& dir, bool saved) {
         return bytes.size() == 32 && QByteArray::fromHex(bytes).toHex() == bytes;
     };
     const auto id = dir + '/' + zaurusCfId, commit = dir + '/' + zaurusCfCommit;
-    if (saved && !QFileInfo::exists(id))
+    if (!hasMicrodrive && (cf.exists() || QFileInfo::exists(id) || QFileInfo::exists(commit)))
+        return QStringLiteral("The SL-C1000 has no internal CF.");
+    if (hasMicrodrive && saved && !QFileInfo::exists(id))
         return QStringLiteral("Open this Zaurus machine and save it once before copying it.");
     if ((QFileInfo::exists(id) && !validId(id)) || (QFileInfo::exists(commit) && !validId(commit)))
         return QStringLiteral("The Zaurus machine's internal CF identity is invalid.");
@@ -432,7 +453,8 @@ inline QString checkImportedSiblings(const QString& dir, const QString& frond, b
     if (!file.open(QIODevice::ReadOnly)) return QStringLiteral("Couldn't read that file.");
     const auto head = file.read(8 + 32);
     if (head.size() < 8) return QStringLiteral("Couldn't read that file.");
-    const bool zaurus = head.size() == 40 && QString::fromLatin1(head.mid(8).constData()) == "sharp-zaurus-sl-c3000";
+    const bool zaurus = head.size() == 40 && frondFirmware::isZaurus(
+        frondFirmware::deviceFromId(QString::fromLatin1(head.mid(8).constData())));
     if (QFileInfo::exists(dir + '/' + zaurusExternalCf) && !zaurus) return mismatch;
     const auto version = le32(head, 4);
     if (version != 7 && version != 8 && version != 9) return {};
@@ -1135,7 +1157,7 @@ inline QString copyPackable(const QString& fromDir, const QString& toDir, const 
         return QStringLiteral("This session has independent cards. Open it and export a portable folder.");
     const bool zaurus = frondFirmware::isZaurus(frondFirmware::deviceFromId(readHeader(frond).device));
     if (zaurus) {
-        if (const auto error = checkZaurusCompanions(fromDir, true); !error.isEmpty()) return error;
+        if (const auto error = checkZaurusCompanions(fromDir, true, frondFirmware::deviceFromId(readHeader(frond).device)); !error.isEmpty()) return error;
     }
     const QString failed = QStringLiteral("Couldn't save the session.");
     if (!QDir().mkpath(toDir)) return failed;
@@ -1399,7 +1421,7 @@ inline QString duplicate(const QString& folder, const Info& info, QString* newNa
     const auto fromDir = machineDirOf(info.path);
     const bool zaurus = frondFirmware::isZaurus(frondFirmware::deviceFromId(info.device));
     if (zaurus) {
-        if (const auto error = checkZaurusCompanions(fromDir, info.saved); !error.isEmpty()) return error;
+        if (const auto error = checkZaurusCompanions(fromDir, info.saved, frondFirmware::deviceFromId(info.device)); !error.isEmpty()) return error;
     }
     const QString failed = QStringLiteral("Couldn't duplicate the session.");
     if (!QDir().mkpath(folder)) return failed;
@@ -1691,7 +1713,7 @@ inline QString importFolder(const QString& folder, const QString& from, QString*
     if (zaurus) {
         if (!tryLockSession(sourceLock, frond) && (sourceLock.error() != QLockFile::PermissionError || coreRunning(frond)))
             return QStringLiteral("That session is open in another Frond.");
-        if (const auto error = checkZaurusCompanions(from, true); !error.isEmpty()) return error;
+        if (const auto error = checkZaurusCompanions(from, true, frondFirmware::deviceFromId(header.device)); !error.isEmpty()) return error;
     }
     if (!QDir().mkpath(folder)) return QStringLiteral("Couldn't save the session.");
     if (wrapped.wrapped) {
@@ -1760,7 +1782,7 @@ inline QString importArchive(const QString& folder, const QString& from, QString
         if (name == "session.frond" && ++sessions > 1) return invalid;
         const quint64 limit = name == zaurusCf ? (1ull << 37)
                             : name == zaurusCfId || name == zaurusCfCommit ? 32
-                            : name == zaurusNand ? 528ull * 32 * 1024 + 16 * (1024 + 1)
+                            : name == zaurusNand ? spitzLargeNandDbkSize
                             : name == zaurusProm ? 8ull << 20
                             : name.endsWith(".frond") ? 512ull << 20
                             : name.endsWith(".json") ? 1ull << 20

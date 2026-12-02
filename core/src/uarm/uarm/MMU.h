@@ -29,6 +29,9 @@ void mmuReset(struct ArmMmu *mmu);
 MMUTranslateResult mmuTranslate(struct ArmMmu *mmu, uint32_t va, bool priviledged, bool write);
 
 bool mmuIsOn(struct ArmMmu *mmu);
+// The Z22 SPL uses ARM920T cache controls outside the documented boot sequence.
+void mmuSetArm920Z22BootCompatibility(ArmMmu*, bool);
+bool mmuArm920Z22BootCompatibility(const ArmMmu*);
 
 MMUTranslateResult mmuTranslateInspect(ArmMmu*, uint32_t, bool write);
 // Moves on with every TLB flush, which every mapping change (TTB, MMU on or off, TLB
@@ -101,6 +104,8 @@ bool mmuStaleDcacheOpen(const struct ArmMmu *mmu);
 uint32_t mmuStaleTranslate(struct ArmMmu *mmu, uint32_t va);
 // ARM920 TTBR and M changes preserve guest TLB entries until guest maintenance.
 void mmuSetTTPArm920(struct ArmMmu *mmu, uint32_t ttp);
+// The ARM7 MMU of the ARM710T: fine tables and tiny pages are reserved and fault.
+void mmuSetArm710(struct ArmMmu *mmu);
 
 void mmuSetS(struct ArmMmu *mmu, bool on);
 void mmuSetR(struct ArmMmu *mmu, bool on);

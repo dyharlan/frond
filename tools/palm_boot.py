@@ -15,10 +15,12 @@ from pathlib import Path
 
 PROFILES = json.loads((Path(__file__).with_name('device-profiles.json')).read_text())['profiles']
 def profile_devices(profiles, eligibility):
+    """Profiles by name where eligibility (a profile key, or a test on the profile) holds."""
+    keep = eligibility if callable(eligibility) else lambda p: p[eligibility]
     return {
         p['name']: dict(p, nor=p['nor_bytes'], nand=p['raw_nand_bytes'],
                        input_height=p['height'] + p['silkscreen_height'])
-        for p in profiles if p[eligibility]
+        for p in profiles if keep(p)
     }
 
 
@@ -34,12 +36,16 @@ DEVICES = runner_devices(PROFILES)
 FRONTEND_DEVICES = frontend_devices(PROFILES)
 # DragonBall devices, run by frond-68k.
 DEVICES_68K = profile_devices(PROFILES, 'runs_68k')
-ROM_DEVICES = {**DEVICES, **DEVICES_68K}
+# EPOC devices (the Psion Revo): run by frond from their ROM image, but not Palm OS runner devices.
+DEVICES_EPOC = profile_devices(PROFILES, lambda p: p['os'] == 'epoc' and p['device_type'] >= 0)
+ROM_DEVICES = {**DEVICES, **DEVICES_68K, **DEVICES_EPOC}
 
 
 def rom_device(device):
-    """The ARM or 68k profile entry; looked up each time so test fixtures added to DEVICES count."""
-    return DEVICES[device] if device in DEVICES else DEVICES_68K[device]
+    """The ARM, 68k or EPOC profile entry; looked up each time so test fixtures added to DEVICES count."""
+    if device in DEVICES:
+        return DEVICES[device]
+    return DEVICES_68K[device] if device in DEVICES_68K else DEVICES_EPOC[device]
 
 
 def palm_images():
@@ -304,6 +310,132 @@ def zire_setup(core, root):
                   ((293, 292), (28, 28), (160, 160)))
 
 
+def zire31_launcher(rows):
+    if rows is None or len(rows) != 160:
+        return False
+    # Purple divider below the category menu, with coloured wallpaper below the icons.
+    divider = sum(1 for r, g, b in zip(rows[13][::4], rows[13][1::4], rows[13][2::4])
+                  if b > r + 28 and g < r)
+    wallpaper = sum(1 for y in range(90, 160, 4) for x in range(0, 160, 4)
+                    if max(rows[y][4*x:4*x+3]) - min(rows[y][4*x:4*x+3]) > 15)
+    return divider > 140 and wallpaper > 450
+
+
+def zire31_setup(core, root):
+    def title(rows, left, right, light=False):
+        if rows is None or len(rows) != 160:
+            return False
+        r, g, b = rows[2][600:603]
+        bar = r == 156 if light else r == 99
+        ink = sum(1 for y in range(2, 15) for x in range(left, right)
+                  if (max(rows[y][4*x:4*x+3]) < 40 if light else min(rows[y][4*x:4*x+3]) > 230))
+        return bar and b > g + 40 and ink > 20
+
+    def target(rows, x, y):
+        return rows is not None and sum(
+            1 for dx in range(-5, 6) for dy in range(-5, 6)
+            if rows[y + dy][4 * (x + dx)] > 180 and rows[y + dy][4 * (x + dx) + 1] < 80) > 25
+
+    frame = root / 'boot-frame.png'
+    core.wait_frame(frame, lambda rows: title(rows, 0, 50), 120)
+    core.tap(root, 139, 151)
+    for x, y in ((146, 146), (14, 14), (80, 80)):
+        core.wait_frame(frame, lambda rows: target(rows, x, y), 30)
+        if x == 146:
+            (root / 'calibrate.png').write_bytes(frame.read_bytes())
+        core.tap(root, x, y)
+    # Set Location and Time, Configuration Completed, Install the CD.
+    for left, right, x in ((75, 116, 139), (116, 148, 22), (0, 55, 19)):
+        def form(rows):
+            if not title(rows, left, right, light=True):
+                return False
+            # The Setup wizard draws the CD in the lower half of its last form.
+            cd = rows[125][4 * 65:4 * 65 + 3]
+            return (min(cd) < 210) == (left == 0)
+        core.wait_frame(frame, form, 30)
+        core.tap(root, x, 151)
+    core.wait_frame(root / 'launcher.png', zire31_launcher, 60)
+
+
+def z22_launcher(rows):
+    if rows is None or len(rows) != 160:
+        return False
+    # The Launcher has a blue divider and pale blue wallpaper below the app grid.
+    divider = sum(1 for x in range(160) if rows[13][4*x:4*x+3] == bytes((0, 102, 204)))
+    wallpaper = sum(1 for y in range(68, 158, 3) for x in range(0, 160, 3)
+                    for r, g, b in [rows[y][4*x:4*x+3]] if r >= 175 and b > r + 18 and b > g + 10)
+    return divider > 140 and wallpaper > 1100
+
+
+Z22_CALIBRATION = ((146, 146), (12, 12), (81, 80))
+
+
+def z22_target(rows, x, y):
+    return rows is not None and len(rows) == 160 and sum(
+        1 for dx in range(-6, 7) for dy in range(-6, 7)
+        if rows[y + dy][4 * (x + dx)] >= 170 and
+        max(rows[y + dy][4 * (x + dx) + 1:4 * (x + dx) + 3]) < 60) > 35
+
+
+def z22_factory_setup(core, root, frame):
+    def pixel(rows, x, y, colour):
+        return rows is not None and len(rows) == 160 and rows[y][4*x:4*x+3] == bytes(colour)
+
+    def title_ink(rows, left, right):
+        return sum(1 for y in range(2, 14) for x in range(left, right)
+                   if max(rows[y][4*x:4*x+3]) < 50)
+
+    blue, grey = (0, 102, 204), (221, 221, 221)
+    welcome, form = (102, 102, 153), (153, 153, 204)
+    for x, y in Z22_CALIBRATION:
+        core.wait_frame(frame, lambda rows: z22_target(rows, x, y), 45)
+        core.tap(root, x, y)
+    core.wait_frame(frame, lambda rows: pixel(rows, 7, 16, grey) and pixel(rows, 2, 135, (85, 85, 85)), 45)
+    core.tap(root, 29, 18)
+    core.wait_frame(frame, lambda rows: pixel(rows, 7, 16, blue) and pixel(rows, 136, 152, grey), 30)
+    core.tap(root, 142, 152)
+
+    # Confirming the language reboots and loads the stock content. This can take a few minutes on Exact.
+    rows = core.wait_frame(frame, lambda rows: pixel(rows, 153, 8, welcome) and
+                           (pixel(rows, 8, 82, blue) or pixel(rows, 132, 149, grey)), 360)
+    if pixel(rows, 8, 82, blue):
+        core.tap(root, 21, 147)
+        core.wait_frame(frame, lambda rows: pixel(rows, 153, 8, welcome) and pixel(rows, 132, 149, grey), 30)
+    core.tap(root, 143, 152)
+    # Set Location and Time, Configuration Completed, then Install the CD.
+    core.wait_frame(frame, lambda rows: pixel(rows, 153, 8, form) and title_ink(rows, 66, 103) > 80
+                    and title_ink(rows, 115, 142) < 15, 30)
+    core.tap(root, 143, 152)
+    core.wait_frame(frame, lambda rows: pixel(rows, 153, 8, form) and title_ink(rows, 115, 142) > 35, 30)
+    core.tap(root, 22, 152)
+    core.wait_frame(frame, lambda rows: pixel(rows, 153, 8, form) and pixel(rows, 70, 126, welcome), 30)
+    core.tap(root, 19, 152)
+    core.wait_frame(root / 'launcher.png', z22_launcher, 60)
+
+
+def z22_setup(core, root):
+    def preferences(rows):
+        return rows is not None and len(rows) == 160 and rows[13][400:403] == bytes((0, 102, 204)) and (
+            rows[34][24:27] == bytes((0, 102, 204)) or rows[150][64:67] == bytes((221, 221, 221)))
+
+    frame = root / 'boot-frame.png'
+    rows = core.wait_frame(frame, lambda rows: z22_launcher(rows) or preferences(rows) or
+                           z22_target(rows, *Z22_CALIBRATION[0]), 300)
+    if z22_target(rows, *Z22_CALIBRATION[0]):
+        z22_factory_setup(core, root, frame)
+        return
+    if z22_launcher(rows):
+        return
+    # Date & Time opens as a Preferences form. Done returns to the Preferences list.
+    if rows[150][64:67] == bytes((221, 221, 221)):
+        core.tap(root, 19, 151)
+        rows = core.wait_frame(frame, lambda rows: z22_launcher(rows) or
+                              (preferences(rows) and rows[34][24:27] == bytes((0, 102, 204))), 60)
+    if not z22_launcher(rows):
+        core.tap(root, 12, 175)
+    core.wait_frame(root / 'launcher.png', z22_launcher, 60)
+
+
 def zire_reminder(rows):
     """The Zire's setup Reminder: a full-width blue title bar, a white body and OK, Snooze and Go To buttons.
 
@@ -554,9 +686,12 @@ def iiix_changed(core, frame, before):
     return core.wait_frame(frame, settled, 30)
 
 
-def iiix_calibrate(core, root, frame, first_timeout=30):
-    for number, (x, y) in enumerate(((10, 10), (149, 149), (79, 60))):
-        core.wait_frame(frame, lambda rows: iiix_target(rows, x, y), first_timeout if number == 0 else 30)
+IIIX_CALIBRATION = ((10, 10), (149, 149), (79, 60))
+
+
+def iiix_calibrate(core, root, frame, first_timeout=30, target=iiix_target, points=IIIX_CALIBRATION):
+    for number, (x, y) in enumerate(points):
+        core.wait_frame(frame, lambda rows: target(rows, x, y), first_timeout if number == 0 else 30)
         (root / f'calibrate-{number}.png').write_bytes(frame.read_bytes())
         core.tap(root, x, y)
 
@@ -633,6 +768,61 @@ def iii_setup(core, root):
     time.sleep(3)
     core.tap(root, 13, 178)
     core.wait_frame(root / 'launcher.png', iii_launcher, 60)
+
+
+def pilot_target(rows, x, y):
+    """The OS 2.0 arrows or the dotted cross used by OS 1.0."""
+    if iiix_target(rows, x, y):
+        return True
+    if rows is None or len(rows) != 160:
+        return False
+    return all(iiix_dark(rows, x + d, y) == (d % 2 == 0) and
+               iiix_dark(rows, x, y + d) == (d % 2 == 0) for d in range(-8, 9))
+
+
+def pilot_apps(rows, top):
+    """The framed app grid ends at the battery and clock row on line 141."""
+    if rows is None or len(rows) != 160:
+        return False
+    return (all(iiix_dark(rows, x, y) for y in (top, 141, 158) for x in range(4, 156)) and
+            all(iiix_dark(rows, x, y) for x in (0, 159) for y in range(top + 2, 157)) and
+            # The Welcome splash also has dark edges, but has no light strip below the clock.
+            sum(not iiix_dark(rows, x, 155) for x in range(4, 156)) > 100)
+
+
+def pilot_launcher(rows):
+    """OS 1.0 draws Applications over the current app."""
+    return pilot_apps(rows, 35)
+
+
+def palmpilot_launcher(rows):
+    """OS 2.0 opens a full-screen Applications grid."""
+    return pilot_apps(rows, 1)
+
+
+def pilot_form(rows):
+    """A form's title bar has an end. The Welcome splash is dark across the screen."""
+    return iiix_title(rows) and iii_tab(rows) < 160
+
+
+def pilot_setup(core, root, launcher=pilot_launcher, points=((10, 10), (150, 150), (80, 60))):
+    """Calibrate and open Applications from Preferences."""
+    frame = root / 'boot-frame.png'
+    first_target = lambda rows: pilot_target(rows, 10, 10)
+    preferences = lambda rows: pilot_form(rows) and iii_prefs(rows)
+    rows = core.wait_frame(frame, lambda rows: launcher(rows) or preferences(rows) or first_target(rows), 120)
+    if launcher(rows):
+        return
+    if first_target(rows):
+        iiix_calibrate(core, root, frame, target=pilot_target, points=points)
+        core.wait_frame(frame, preferences, 60)
+    (root / 'preferences.png').write_bytes(frame.read_bytes())
+    core.tap(root, 13, 178)
+    core.wait_frame(root / 'launcher.png', launcher, 60)
+
+
+def palmpilot_setup(core, root):
+    return pilot_setup(core, root, launcher=palmpilot_launcher, points=IIIX_CALIBRATION)
 
 
 def halve(rows):
@@ -728,6 +918,41 @@ def dana_reset(core, root, hard):
             core.wait_frame(root / 'reset-launcher.png', dana_launcher, 60)
 
 
+def revo_geometry(rows):
+    return rows is not None and len(rows) == 160 and all(len(row) == 480 * 4 for row in rows)
+
+
+def revo_desktop(rows):
+    """The Revo's System screen: the Documents tab down the left, the toolbar on the right with its title."""
+    if not revo_geometry(rows):
+        return False
+    # Red of each pixel; the LCD shows greys.
+    dark = lambda x, y: rows[y][4 * x] < 128
+    toolbar = sum(dark(x, y) for x in range(424, 480) for y in range(160))
+    tab = sum(dark(x, y) for x in range(0, 20) for y in range(160))
+    title = sum(dark(x, y) for x in range(430, 480) for y in range(0, 18))
+    return REVO_DESKTOP['tab'][0] <= tab <= REVO_DESKTOP['tab'][1] and \
+        REVO_DESKTOP['toolbar'][0] <= toolbar <= REVO_DESKTOP['toolbar'][1] and \
+        REVO_DESKTOP['title'][0] <= title <= REVO_DESKTOP['title'][1]
+
+
+# Dark pixel counts of the System screen's regions, measured from the 1.06 (390) English ROM's cold start.
+REVO_DESKTOP = {'tab': (400, 550), 'toolbar': (1750, 2250), 'title': (220, 265)}
+
+
+def revo_setup(core, root):
+    # A cold start shows the splash for about 28 s of guest time, then the System screen; no setup to tap through.
+    core.wait_frame(root / 'boot-frame.png', revo_desktop, 240)
+
+
+def revo_reset(core, root, hard):
+    # Soft: the reset button, a warm boot with C: kept. Hard: a cold start with DRAM cleared.
+    # frond prints nothing for either; both go through the splash screen before the desktop.
+    core.send('reset-hard' if hard else 'reset')
+    core.wait_frame(root / 'reset-splash.png', lambda rows: not revo_desktop(rows), 60)
+    core.wait_frame(root / 'reset-desktop.png', revo_desktop, 240)
+
+
 def variant_recipe(device, variant=None):
     if variant is None:
         return rom_device(device)['setup']
@@ -748,8 +973,9 @@ def setup_device(device, core, root, variant=None):
 
 
 SETUP_RECIPES = {'tx': tx_setup, 'e2': e2_setup, 'e2-denvfs': e2_denvfs_setup, 'e3': e3_setup,
-                 'zire': zire_setup, 'tg50': tg50_setup, 'iiix': iiix_setup, 'iiix-hires': iiix_hires_setup,
-                 'iii': iii_setup, 'dana': dana_setup}
+                 'zire': zire_setup, 'zire31': zire31_setup, 'z22': z22_setup, 'tg50': tg50_setup, 'iiix': iiix_setup, 'iiix-hires': iiix_hires_setup,
+                 'iii': iii_setup, 'pilot': pilot_setup, 'palmpilot': palmpilot_setup,
+                 'dana': dana_setup, 'revo': revo_setup}
 
 
 def launcher_check(device, variant=None):
@@ -764,7 +990,8 @@ LAUNCHER_CHECKS = {'wallpaper': launcher_wallpaper,
                    'e2-denvfs': e2_denvfs_launcher,
                    'wallpaper-upper': upper_wallpaper_launcher, 'tg50-clie': tg50_launcher,
                    'iiix': iiix_launcher, 'iii': iii_launcher, 'iiix-hires': iiix_hires_launcher, 'dana': dana_launcher,
-                   'e3-stock': e3_launcher}
+                   'pilot': pilot_launcher, 'palmpilot': palmpilot_launcher,
+                   'e3-stock': e3_launcher, 'zire31': zire31_launcher, 'z22': z22_launcher, 'revo': revo_desktop}
 
 
 def tg50_date_time_prefs(rows):
@@ -881,7 +1108,8 @@ def tg50_reset(core, root, hard):
          'marked_session_after': hashlib.sha256(session_file(root / 'marked.session').read_bytes()).hexdigest()}, indent=2) + '\n')
 
 
-def iiix_reset(core, root, hard, launcher=iiix_launcher, setup=iiix_setup):
+def iiix_reset(core, root, hard, launcher=iiix_launcher, setup=iiix_setup, target=iiix_target, datebook=None,
+               form=iiix_title):
     """A soft reset keeps the finished setup and comes back to the launcher (4.1 by way of Date &
     Time); a hard reset asks to erase, takes Up, and starts setup again. Then new input: Date Book on the first app key, and
     the silkscreen Applications button back to the launcher."""
@@ -892,22 +1120,22 @@ def iiix_reset(core, root, hard, launcher=iiix_launcher, setup=iiix_setup):
     core.send('reset-hard' if hard else 'reset', 'done', timeout=60)
     if hard:
         # The erase prompt is plain text with no title tab; Up confirms.
-        core.wait_frame(root / 'reset-erase.png', lambda rows: rows is not None and not iiix_title(rows) and
+        core.wait_frame(root / 'reset-erase.png', lambda rows: rows is not None and not iiix_title(rows) and not launcher(rows) and
                         sum(iiix_dark(rows, x, y) for x in range(160) for y in range(160)) > 200, 60)
         core.key(root, 'up', hold_ms=300)
         # Some ROMs (m105, m125, m130, m515) go straight to the digitizer screen; iiix_setup handles both.
         core.wait_frame(root / 'reset-setup.png',
-                        lambda rows: iiix_title(rows) or iiix_target(rows, 10, 10), 120)
+                        lambda rows: form(rows) or target(rows, 10, 10), 120)
         setup(core, root)
     else:
         # 4.1 opens Preferences at Date & Time after a soft reset; Applications leaves it.
-        rows = core.wait_frame(root / 'reset-launcher.png', lambda rows: launcher(rows) or iiix_title(rows), 120)
+        rows = core.wait_frame(root / 'reset-launcher.png', lambda rows: launcher(rows) or form(rows), 120)
         if not launcher(rows):
             (root / 'reset-prefs.png').write_bytes((root / 'reset-launcher.png').read_bytes())
             core.tap(root, 13, 178)
             core.wait_frame(root / 'reset-launcher.png', launcher, 60)
     core.key(root, 'hard1', hold_ms=300)
-    core.wait_frame(root / 'reset-input.png', lambda rows: iiix_title(rows) and not launcher(rows), 60)
+    core.wait_frame(root / 'reset-input.png', datebook or (lambda rows: iiix_title(rows) and not launcher(rows)), 60)
     core.tap(root, 13, 178)
     core.wait_frame(root / 'reset-continued.png', launcher, 60)
     assert hashlib.sha256(marked.read_bytes()).hexdigest() == marked_hash
@@ -919,6 +1147,22 @@ def iiix_reset(core, root, hard, launcher=iiix_launcher, setup=iiix_setup):
 def iii_reset(core, root, hard):
     """The Palm III resets like the IIIx; its launcher check tells the launcher from Preferences (3.0 setup)."""
     return iiix_reset(core, root, hard, launcher=iii_launcher, setup=iii_setup)
+
+
+def pilot_datebook(rows):
+    """The day view has dotted rules 11 pixels apart under the title."""
+    return iiix_title(rows) and all(
+        sum(iiix_dark(rows, x, y) for x in range(30, 158)) == 64 for y in range(39, 140, 11))
+
+
+def pilot_reset(core, root, hard):
+    return iiix_reset(core, root, hard, launcher=pilot_launcher, setup=pilot_setup,
+                      target=pilot_target, datebook=pilot_datebook, form=pilot_form)
+
+
+def palmpilot_reset(core, root, hard):
+    return iiix_reset(core, root, hard, launcher=palmpilot_launcher, setup=palmpilot_setup,
+                      target=pilot_target, datebook=pilot_datebook, form=pilot_form)
 
 
 def e3_formats(rows):
@@ -1055,8 +1299,22 @@ def iiix_hires_reset(core, root, hard):
     return iiix_reset(HalfCore(core), root, hard)
 
 
+def z22_reset(core, root, hard):
+    core.send('reset-hard' if hard else 'reset')
+    if hard:
+        def erase_prompt(rows):
+            return rows is not None and len(rows) == 160 and rows[94][320:323] == bytes((119, 119, 119)) and any(
+                rows[y][4*x] > 170 and rows[y][4*x+1] < 40 for y in range(100, 112) for x in range(116, 130))
+        core.wait_frame(root / 'erase-prompt.png', erase_prompt, 180)
+        core.key(root, 'up', hold_ms=600)
+    else:
+        core.wait_frame(root / 'reset-started.png', lambda rows: not z22_launcher(rows), 60)
+    z22_setup(core, root)
+
+
 RESET_RECIPES = {'dana': dana_reset, 'tg50': tg50_reset, 'iiix': iiix_reset, 'iii': iii_reset, 'iiix-hires': iiix_hires_reset,
-                 'e3': e3_reset, 'e2-denvfs': e2_denvfs_reset}
+                 'pilot': pilot_reset, 'palmpilot': palmpilot_reset,
+                 'e3': e3_reset, 'z22': z22_reset, 'e2-denvfs': e2_denvfs_reset, 'revo': revo_reset}
 
 
 def reset_recipe(device, variant=None):

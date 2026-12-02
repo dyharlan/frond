@@ -2,9 +2,51 @@ package com.rm.frond
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SerialChoiceTest {
+    @Test fun waitForAPeerIsSavedWithItsPortAndNetworkChoice() {
+        for (v in listOf("listen-local:5023", "listen-network:6000")) {
+            assertEquals(v, MachineSettings.from(JSONObject().put("serial", v)).serial)
+            assertEquals(v, MachineSettings.from(JSONObject().put("infrared", v)).infrared)
+        }
+        assertEquals(BeamMode.Listen(5023), InfraredChoice.listen("listen-local:5023"))
+        assertEquals(BeamMode.Listen(6000, allowNetwork = true), InfraredChoice.listen("listen-network:6000"))
+        for (v in listOf("listen:5023", "listen-local:0", "listen-local:70000", "tcp:5023", "off", "link:aa11"))
+            assertEquals(v, null, InfraredChoice.listen(v))
+    }
+
+    @Test fun waitForAPeerFollowsOffInBothPickers() {
+        val paired = listOf("aa11" to "Desk")
+        assertEquals(listOf("off", "listen-local:5023", "modem", "link:aa11"),
+            InfraredChoice.serialChoices("off", paired, true, listenPort = 5023).map { it.first })
+        // The row keeps the current port and network choice.
+        assertEquals("listen-network:7000" to "Wait for a peer",
+            InfraredChoice.serialChoices("listen-network:7000", paired, false, listenPort = 5023)[1])
+        assertEquals(listOf("off", "listen-local:5030", "phone", "printer", "link:aa11"),
+            InfraredChoice.infraredChoices("off", paired, true, listenPort = 5030).map { it.first })
+        // Without a port the pickers are as before.
+        assertEquals(listOf("off", "link:aa11"), InfraredChoice.serialChoices("off", paired, false).map { it.first })
+        assertEquals(5023, SerialRelay.defaultPort)
+        assertEquals(5030, IrRelay.defaultPort)
+    }
+
+    @Test fun theRelayKnowsTheCoreStillListens() {
+        assertTrue(tcpStillOn("tcp 127.0.0.1:41000 waiting", 41000))
+        assertTrue(tcpStillOn("tcp:41000 127.0.0.1:41000 connected", 41000))
+        assertFalse(tcpStillOn("tcp 127.0.0.1:41001 waiting", 41000))
+        assertFalse(tcpStillOn("off", 41000))
+        assertEquals(null, SerialRelay.coreLeftReason("tcp 127.0.0.1:41000 connected", 41000))
+        assertEquals(null, IrRelay.coreLeftReason("tcp:41000 127.0.0.1:41000 waiting", 41000))
+        assertEquals("port busy", SerialRelay.coreLeftReason("off port busy", 41000))
+        assertEquals("Serial: Wait for a peer", CoreLink.Status("listen-local:5023", title = "Serial").text)
+        val waiting = NetRelay.Status(BeamMode.Listen(5023), NetRelay.Phase.WAITING, listenAddresses = "127.0.0.1:5023")
+        assertTrue(com.rm.frond.ui.portText(CoreLink.Status("listen-local:5023", title = "Serial"), waiting).startsWith("Waiting for a peer at 127.0.0.1:5023"))
+        assertEquals("Modem", com.rm.frond.ui.portText(CoreLink.Status("modem", title = "Serial"), waiting))
+    }
+
     @Test fun settingRoundTripsAndDefaultsOff() {
         assertEquals("off", MachineSettings().serial)
         val s = MachineSettings(serial = "link:aa11", infrared = "link:bb22")
@@ -70,6 +112,30 @@ class SerialChoiceTest {
         // Serial Sync Manager stays on cradle HotSync devices.
         assertEquals("off", MachineSettings(serial = choice).forDevice(Device.TX, tg50).serial)
         assertEquals(choice, MachineSettings(serial = choice).forDevice(Device.TX, Device.E2).serial)
+    }
+
+    @Test fun networkHotSyncOnPilotUpgradeCards() {
+        for (id in listOf("pilot-1000", "pilot-5000", "pilot-personal", "pilot-professional")) {
+            assertEquals(id, false, requireNotNull(Device.byId(id)).supportsNetworkHotSync())
+        }
+        for (id in listOf("pilot-2mb-upgrade", "pilot-original-2mb-upgrade")) {
+            assertEquals(id, true, requireNotNull(Device.byId(id)).supportsNetworkHotSync())
+        }
+    }
+
+    @Test fun directPppAndKeyboardFollowTheRom() {
+        for (id in listOf("pilot-1000", "pilot-5000", "pilot-personal")) assertEquals(id, false, requireNotNull(Device.byId(id)).directPpp)
+        for (id in listOf("pilot-professional", "pilot-2mb-upgrade", "pilot-original-2mb-upgrade", "palm-iii")) {
+            assertEquals(id, true, requireNotNull(Device.byId(id)).directPpp)
+        }
+        for (id in listOf("pilot-2mb-upgrade", "pilot-original-2mb-upgrade")) assertEquals(id, true, requireNotNull(Device.byId(id)).serialKeyboard)
+    }
+
+    @Test fun pppFallsBackToOffOnAPilotWithoutNetLib() {
+        val iii = requireNotNull(Device.byId("palm-iii"))
+        val personal = requireNotNull(Device.byId("pilot-personal"))
+        assertEquals(InfraredChoice.OFF, MachineSettings(serial = InfraredChoice.PPP).forDevice(iii, personal).serial)
+        assertEquals(InfraredChoice.PPP, MachineSettings(serial = InfraredChoice.PPP).forDevice(personal, iii).serial)
     }
 
     @Test fun irHotSyncFollowsTheRomTheMachineLastRan() {
@@ -154,11 +220,11 @@ class SerialChoiceTest {
             ir = LinkWire.IrStatus("joined", "Desk", machine = "Palm TX", far = far)).text
         assertEquals("Serial: Desk, joined to Palm TX", joined("running"))
         assertEquals("Serial: Desk, port closed", joined("asleep"))
-        assertEquals("Serial: Desk, Palm paused", joined("paused"))
+        assertEquals("Serial: Desk, device paused", joined("paused"))
         assertEquals("Serial: waiting for a machine on Desk", LinkWire.channelText("Serial", LinkWire.IrStatus("waiting", "Desk")))
         assertEquals("Serial on Desk is in use by Palm E2", LinkWire.channelText("Serial", LinkWire.IrStatus("busy", "Desk", busyBy = "Palm E2")))
         // Infrared keeps its own words.
-        assertEquals("Infrared: Desk, Palm asleep", LinkWire.irText(LinkWire.IrStatus("joined", "Desk", far = "asleep")))
+        assertEquals("Infrared: Desk, device asleep", LinkWire.irText(LinkWire.IrStatus("joined", "Desk", far = "asleep")))
         assertEquals("Serial", SerialLink.status.value.title)
         assertEquals("Infrared", IrLink.status.value.title)
     }

@@ -15,6 +15,7 @@
 #include "PosixCompat.h"
 #include "UsbHostBridge.h"
 #include "ZaurusPcLinkFiles.h"
+#include "soc_PXA.h"
 #include "storage/Io.h"
 #include "sync/vendor/arduinojson/ArduinoJson.h"
 
@@ -163,7 +164,8 @@ std::string DirectoryJson(const std::vector<zaurusPcLink::Entry>& entries) {
 struct ZaurusPcLink::Impl {
     explicit Impl(std::string path) : controlPath(std::move(path)) {}
 
-    void Run(const std::string& command, const std::string& remote, const std::string& local) {
+    void Run(const std::string& command, const std::string& remote, const std::string& local,
+             std::optional<zaurusPcLink::RemovableVolumes> cards) {
         const auto waitUntil = Clock::now() + 75s;
         while (!cancelled && Clock::now() < waitUntil) {
             const auto status = endpoint->status.load();
@@ -173,7 +175,7 @@ struct ZaurusPcLink::Impl {
                 std::unique_ptr<zaurusPcLink::Client> client;
                 try {
                     connection.Connect(*endpoint);
-                    client = std::make_unique<zaurusPcLink::Client>(connection);
+                    client = std::make_unique<zaurusPcLink::Client>(connection, cards);
                 } catch (const TransportError&) {
                     // DHCP can finish while the stock guest is still starting the file service.
                 }
@@ -241,8 +243,10 @@ void ZaurusPcLink::Close() {
 ZaurusPcLink::Reply ZaurusPcLink::Command(UsbHostBridge& bridge, SocPXA& soc, const std::string& command,
                                          const std::string& argument) {
     if (impl->bridge && bridge.RouteGeneration() != impl->generation) Close();
+    const bool removable = soc.GetDeviceType() == deviceTypeAkita;
     if (command == "zaurus-pc-link-open") {
-        if (impl->bridge) return {true, "opened", {}};
+        const Reply opened{true, "opened", removable ? "removable" : ""};
+        if (impl->bridge) return opened;
         if (bridge.Host()) return {false, "busy", "The virtual USB cable is already in use."};
         auto endpoint = std::make_shared<Endpoint>();
         try {
@@ -259,7 +263,7 @@ ZaurusPcLink::Reply ZaurusPcLink::Command(UsbHostBridge& bridge, SocPXA& soc, co
         impl->bridge = &bridge;
         impl->generation = bridge.RouteGeneration();
         impl->endpoint = std::move(endpoint);
-        return {true, "opened", {}};
+        return opened;
     }
     if (!impl->bridge) return {false, "failed", "PC Link is closed."};
     if (command == "zaurus-pc-link-result") {
@@ -287,9 +291,11 @@ ZaurusPcLink::Reply ZaurusPcLink::Command(UsbHostBridge& bridge, SocPXA& soc, co
     impl->abort = false;
     impl->result.clear();
     impl->error.clear();
-    impl->job.Start([state = impl.get(), command, remote = std::move(remote), local = std::move(local)] {
+    std::optional<zaurusPcLink::RemovableVolumes> cards;
+    if (removable) cards = zaurusPcLink::RemovableVolumes{soc.SdInserted(), soc.CompactFlashInserted()};
+    impl->job.Start([state = impl.get(), command, remote = std::move(remote), local = std::move(local), cards] {
         try {
-            state->Run(command, remote, local);
+            state->Run(command, remote, local, cards);
         } catch (const std::exception& error) {
             state->error = error.what();
         }

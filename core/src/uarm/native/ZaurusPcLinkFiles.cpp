@@ -94,9 +94,28 @@ bool ValidName(std::string_view name) {
     });
 }
 
-std::string DiskPath(std::string_view relative, bool directory) {
-    std::string path = "\\" + std::string(disk);
-    if (relative.empty() && directory) return path;
+std::string_view AvailableCard(RemovableVolumes cards, std::string_view name) {
+    const auto matches = [name](std::string_view canonical) {
+        const auto fold = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
+        return std::equal(name.begin(), name.end(), canonical.begin(), canonical.end(),
+                          [&](unsigned char a, unsigned char b) { return fold(a) == fold(b); });
+    };
+    if (cards.sd && matches("SD_Card")) return "SD_Card";
+    if (cards.cf && matches("CF_Card")) return "CF_Card";
+    return {};
+}
+
+std::string DiskPath(std::string_view relative, bool directory, std::optional<RemovableVolumes> cards) {
+    std::string path;
+    if (cards) {
+        if (relative.empty() && directory) return path;
+        const auto slash = relative.find('/');
+        if (AvailableCard(*cards, relative.substr(0, slash)).empty() || (!directory && slash == std::string_view::npos))
+            throw std::runtime_error("Choose an inserted SD or CF card.");
+    } else {
+        path = "\\" + std::string(disk);
+        if (relative.empty() && directory) return path;
+    }
     if (relative.size() > 1024) throw std::runtime_error("The Zaurus path is too long.");
     for (;;) {
         const auto slash = relative.find('/');
@@ -192,7 +211,7 @@ struct Transaction {
 }  // namespace
 
 struct Client::Impl {
-    explicit Impl(Stream& stream) : stream(stream) {
+    Impl(Stream& stream, std::optional<RemovableVolumes> cards) : stream(stream), cards(cards) {
         Bytes names;
         PutNetbiosName(names, "ZAURUS", 0x20);
         PutNetbiosName(names, "FROND", 0);
@@ -243,7 +262,8 @@ struct Client::Impl {
     }
 
     std::vector<Entry> List(const std::string& remote) {
-        const auto path = DiskPath(remote, true);
+        const auto path = DiskPath(remote, true, cards);
+        const auto rootCards = remote.empty() ? cards : std::nullopt;
         std::vector<Entry> entries;
         uint16_t searchId = 0;
         bool first = true;
@@ -281,18 +301,19 @@ struct Client::Impl {
             const auto count = response.U16(0);
             const bool end = response.U16(2) != 0;
             if (count > 256 || (!count && !end)) InvalidReply();
-            ReadEntries(entries, ViewOf(reply.data), count);
+            ReadEntries(entries, ViewOf(reply.data), count, rootCards);
             if (end) return entries;
         }
         throw std::runtime_error("The Zaurus folder has too many files to list.");
     }
 
     void Send(const std::string& remote, FILE* source) {
-        const auto path = DiskPath(remote, false);
+        const auto path = DiskPath(remote, false, cards);
         char suffix[24];
         std::snprintf(suffix, sizeof(suffix), ".frond-%08x%08x", unsigned(std::random_device{}()), unsigned(std::random_device{}()));
         const auto slash = remote.rfind('/');
-        const auto staged = DiskPath(slash == std::string::npos ? suffix : remote.substr(0, slash + 1) + suffix, false);
+        const auto staged =
+            DiskPath(slash == std::string::npos ? suffix : remote.substr(0, slash + 1) + suffix, false, cards);
         const auto file = Open(staged, true);
         bool open = true;
         try {
@@ -317,7 +338,7 @@ struct Client::Impl {
     }
 
     void Receive(const std::string& remote, FILE* target) {
-        const auto file = Open(DiskPath(remote, false), false);
+        const auto file = Open(DiskPath(remote, false, cards), false);
         for (uint64_t position = 0; position < file.size;) {
             const uint16_t capacity = uint16_t(std::min<uint64_t>(TransferSize(), file.size - position));
             Bytes words = AndX();
@@ -441,16 +462,22 @@ struct Client::Impl {
         destination.insert(destination.end(), fragment.bytes, fragment.bytes + fragment.size);
     }
 
-    static void ReadEntries(std::vector<Entry>& entries, View data, uint16_t count) {
+    static void ReadEntries(std::vector<Entry>& entries, View data, uint16_t count,
+                            std::optional<RemovableVolumes> rootCards) {
         constexpr size_t nameOffset = 64;
         for (uint16_t i = 0; i < count; ++i) {
             const size_t next = data.U32(0), nameLength = data.U32(60);
             auto name = data.Slice(nameOffset, nameLength);
             if (name.size && name.bytes[name.size - 1] == 0) --name.size;
             auto utf8 = CodePage(std::string_view(reinterpret_cast<const char*>(name.bytes), name.size), true);
+            const bool directory = (data.U32(56) & 0x10) != 0;
+            if (rootCards) {
+                const auto card = AvailableCard(*rootCards, utf8);
+                utf8 = directory ? card : std::string_view{};
+            }
             if (ValidName(utf8)) {
                 if (entries.size() == 65536) throw std::runtime_error("The Zaurus folder has too many files to list.");
-                entries.push_back({std::move(utf8), (data.U32(56) & 0x10) != 0});
+                entries.push_back({std::move(utf8), directory});
             }
             if (i + 1 < count) {
                 if (next < nameOffset + nameLength || next >= data.size) InvalidReply();
@@ -537,12 +564,14 @@ struct Client::Impl {
     }
 
     Stream& stream;
+    std::optional<RemovableVolumes> cards;
     uint16_t bufferSize = maxBuffer;
     uint16_t uid = 0, tid = 0, mid = 0;
     uint32_t capabilities = 0;
 };
 
-Client::Client(Stream& stream) : impl(std::make_unique<Impl>(stream)) {}
+Client::Client(Stream& stream, std::optional<RemovableVolumes> cards)
+    : impl(std::make_unique<Impl>(stream, cards)) {}
 Client::~Client() = default;
 
 std::vector<Entry> Client::List(const std::string& remote) { return impl->List(remote); }

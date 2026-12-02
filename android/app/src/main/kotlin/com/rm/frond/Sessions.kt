@@ -237,7 +237,7 @@ object Sessions {
         activeImports.add(id)
         try {
             if (!staged.mkdirs()) throw IOException("Couldn't create the machine folder.")
-            ZaurusImages.stage(context.contentResolver, picks, staged, cancelled, progress)
+            ZaurusImages.stage(context.contentResolver, device, picks, staged, cancelled, progress)
             if (cancelled()) throw kotlinx.coroutines.CancellationException()
             for (name in listOf(ZaurusImages.NAND, ZaurusImages.CF, ZaurusImages.PROM)) {
                 val file = File(staged, name)
@@ -272,6 +272,7 @@ object Sessions {
                 if (error != null) return error
                 return try {
                     write(context, Session(id, name, device, System.currentTimeMillis(), System.currentTimeMillis(), dest, settings = s.settings))
+                    controllerMap(context, s.id) { null }?.let { setControllerMap(context, id, it) }
                     File(dest, COPY_PART).delete()
                     null
                 } catch (e: Exception) {
@@ -297,6 +298,26 @@ object Sessions {
         SessionMetadata.update(meta(context, id)) { json ->
             json.put("settings", change(MachineSettings.from(json.optJSONObject("settings"))).json())
         }
+    }
+
+    // The machine's controller map text (ControllerMap.encode), or null for the defaults. A machine
+    // without one takes `typeMap` once (ControllerMap.migrateMap). Null for a machine that's gone.
+    fun controllerMap(context: Context, id: String, typeMap: () -> String?): String? = try {
+        val file = meta(context, id)
+        if (id.isEmpty() || !file.isFile) null
+        else SessionMetadata.locked(file) {
+            val json = JSONObject(file.readText())
+            val (text, changed) = ControllerMap.migrateMap(json, typeMap)
+            if (changed) SessionMetadata.writeUnlocked(file, json)
+            text
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    fun setControllerMap(context: Context, id: String, text: String) {
+        if (id.isEmpty() || !meta(context, id).isFile) return
+        SessionMetadata.update(meta(context, id)) { it.put(ControllerMap.MACHINE_KEY, text) }
     }
 
     // For a machine folder or a file in one, the session file the core reads and saves there;
@@ -360,7 +381,8 @@ object Sessions {
     }
 
     private fun prepareZaurusCopy(s: Session): String? {
-        ZaurusImages.portableError(s.folder, s.saved)?.let { return it }
+        val device = requireNotNull(s.device)
+        ZaurusImages.portableError(s.folder, s.saved, device)?.let { return it }
         if (ZaurusCfSlot.read(s.folder) != null) {
             val settle = sdSettleOf(s.folder, cf = true)
             val cf = File(s.folder, settle.sibling)
@@ -528,7 +550,7 @@ object Sessions {
             } else staged
             device ?: return "That session is for a device Frond can't run here yet."
             if (device.zaurus) {
-                ZaurusImages.portableError(files, saved = true)?.let { return it }
+                ZaurusImages.portableError(files, saved = true, device = device)?.let { return it }
             } else if (ZaurusImages.companions.any { File(files, it).exists() }) {
                 return "That session contains Zaurus images for another device."
             }

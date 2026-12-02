@@ -40,7 +40,7 @@ void S3cUsbDevice::clearRun() {
     std::fill(std::begin(dmaRegs), std::end(dmaRegs), 0);
     ep0Csr = 0;
     activeAddress = uint8_t(reg(funcAddr) & 0x7f);
-    controlOpen = addressPending = setupIn = false;
+    controlOpen = addressPending = setupIn = setConfiguration = false;
 }
 
 bool S3cUsbDevice::irq() const {
@@ -123,6 +123,10 @@ S3cAccess S3cUsbDevice::write(uint32_t offset, uint32_t value) {
             } else if (ep < 5) {
                 auto& c = inCsr1[ep];
                 if (v & inFlush) { fifo[ep].clear(); c &= ~inReady; }
+                // Palm Z22's USBDrvr leaves INDEX on the bulk endpoint it just reset
+                // when it writes DATA_END for SET_CONFIGURATION.
+                if (setConfiguration && controlOpen && !(ep0Csr & (e0OutReady | e0SetupEnd)) && v == e0DataEnd)
+                    ep0Csr |= e0DataEnd;
                 if (!(v & inSentStall)) c &= ~inSentStall;
                 c = uint8_t((c & ~inSendStall) | (v & (inReady | inSendStall)));
                 (void)inClearToggle;  // data toggles aren't modelled: the host takes every packet once
@@ -163,13 +167,13 @@ void S3cUsbDevice::busReset() {
         inCsr1[e] = outCsr1[e] = 0;
         fifo[e].clear();
     }
-    controlOpen = addressPending = setupIn = false;
+    controlOpen = addressPending = setupIn = setConfiguration = false;
 }
 
 void S3cUsbDevice::busSuspend() { reg(usbInt) |= usbSuspend; }
 
 void S3cUsbDevice::statusDone() {
-    controlOpen = false;
+    controlOpen = setConfiguration = false;
     if (addressPending) {
         activeAddress = uint8_t(reg(funcAddr) & 0x7f);
         reg(funcAddr) &= 0x7f;
@@ -186,6 +190,7 @@ UsbPacketResult S3cUsbDevice::setup(const uint8_t* data) {
     ep0Csr = uint8_t((ep0Csr & e0SetupEnd) | e0OutReady | (ended ? e0SetupEnd : 0));
     controlOpen = true;
     setupIn = data[0] & 0x80;
+    setConfiguration = z22 && data[0] == 0 && data[1] == 9 && data[6] == 0 && data[7] == 0;
     ++setups;
     endpointInterrupt(0);
     return R::Ack;
@@ -198,7 +203,7 @@ UsbPacketResult S3cUsbDevice::out(unsigned ep, const uint8_t* data, unsigned siz
         // ASSUMPTION "USB EP0 SEND_STALL clears": the stall handshake ends the transfer and clears SEND_STALL.
         if (ep0Csr & e0SendStall) {
             ep0Csr = uint8_t((ep0Csr & ~e0SendStall) | e0SentStall);
-            controlOpen = false;
+            controlOpen = setConfiguration = false;
             endpointInterrupt(0);
             return R::Stall;
         }
@@ -259,7 +264,7 @@ UsbPacketResult S3cUsbDevice::in(unsigned ep, uint8_t* data, unsigned* size, boo
         if (ep0Csr & e0SendStall) {
             if (!take) return R::Stall;
             ep0Csr = uint8_t((ep0Csr & ~e0SendStall) | e0SentStall);
-            controlOpen = false;
+            controlOpen = setConfiguration = false;
             endpointInterrupt(0);
             return R::Stall;
         }

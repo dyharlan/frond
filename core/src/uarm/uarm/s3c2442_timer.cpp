@@ -21,6 +21,16 @@ uint64_t S3cPwm::divisor(unsigned timer) const {
 
 bool S3cPwm::autoReload(unsigned timer) const { return tcon & (1u << reloadBit(timer)); }
 
+int S3cPwm::outputDuty(unsigned timer) const {
+    const auto& t = timers[timer];
+    const unsigned control = tcon >> startBit[timer];
+    const bool inverted = control & 4;
+    if (!(control & 1) || !t.buffer) return inverted ? 1000 : 0;
+    // TOUT goes high at the compare. A compare above TCNTB is never reached.
+    const int duty = t.compare > t.buffer ? 0 : (uint64_t(t.compare) + 1) * 1000 / (uint64_t(t.buffer) + 1);
+    return inverted ? 1000 - duty : duty;
+}
+
 S3cAccess S3cPwm::read(uint32_t offset, uint32_t& value) {
     switch (offset) {
         case 0x00: value = tcfg0; return S3cAccess::ok;
@@ -105,6 +115,16 @@ void S3cPwm::advance(uint64_t pclkTicks, S3cIntc& intc) {
         }
         if (fired) intc.pulse(s3cIrq::timer0 + i);
     }
+}
+
+bool S3cPwm::countAfter(unsigned timer, uint64_t pclkTicks, uint32_t& value) const {
+    const auto& t = timers[timer];
+    const uint64_t d = divisor(timer);
+    if (!t.running || !d) return false;
+    const uint64_t n = (t.phase + pclkTicks) / d;
+    if (n > t.count) return false;
+    value = t.count - uint32_t(n);
+    return true;
 }
 
 uint64_t S3cPwm::ticksToEvent(uint32_t which) const {

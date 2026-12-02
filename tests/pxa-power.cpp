@@ -562,9 +562,125 @@ static void spitzUsbDevice() {
     assert(port.Listening());
 }
 
-static void spitzCodecControl() {
-    std::vector<uint8_t> rom(8u << 20, 0xff), nand(spitzNandRawSize, 0xff);
-    SocPXA soc(deviceTypeSpitz, 64u << 20, rom.data(), rom.size(), nand.data(), nand.size(), -1, 2, true);
+static void akitaBoard() {
+    constexpr uint32_t cfScoop = 0x10800000, driveScoop = 0x08800040;
+    constexpr uint32_t cfAttributes = 0x28000000, driveAttributes = 0x38000000;
+    constexpr uint32_t cken = 0x41300004, stUartClock = 1u << 5;
+    constexpr uint32_t data = 0x40301688, control = 0x40301690, status = 0x40301698;
+    constexpr uint32_t remoteIrq = 1u << 13;
+    constexpr uint8_t pullup = 1u << 5, shutdown = 1u << 6;
+    std::vector<uint8_t> rom(8u << 20, 0xff), nand(spitzLargeNandRawSize, 0xff);
+    SocPXA soc(deviceTypeAkita, 64u << 20, rom.data(), rom.size(), nand.data(), nand.size(), -1, 2, true);
+    auto initial = snapshot(soc);
+    auto* memory = cpuGetMem(soc.GetCpu());
+    uint32_t inactive = 0;
+    assert(!memAccess(memory, driveScoop, 4, false, &inactive));
+    assert(!memAccess(memory, driveAttributes, 4, false, &inactive));
+    assert(read(soc, cfScoop) == 0x100);
+    assert(read(soc, cfAttributes) == 0xffffffff);
+
+    auto& cf = sdCardStore(1);
+    cf.initialize(32, "akita-cf-fixture");
+    assert(soc.InsertCompactFlash(false));
+    write(soc, cfScoop + 0x0c, 0x82);
+    uint8_t cis = 0;
+    assert(memAccess(memory, cfAttributes, 1, false, &cis) && cis == 1);
+    soc.EjectCompactFlash();
+    cf.reset();
+
+    auto send = [&](uint8_t value, uint32_t flags) {
+        write(soc, data, value);
+        write(soc, control, 0x48 | flags);
+        return !(read(soc, status) & 2);
+    };
+    auto select = [&](uint8_t reg) {
+        assert(send(0x30, 1));
+        assert(send(reg, 0));
+    };
+    auto set = [&](uint8_t reg, uint8_t value) {
+        select(reg);
+        assert(send(value, 2));
+    };
+    auto get = [&](uint8_t reg) {
+        select(reg);
+        assert(send(0x31, 1));  // Repeated START.
+        write(soc, control, 0x4e);  // Read one byte with NAK and STOP.
+        const auto value = read(soc, data);
+        write(soc, status, 0x80);
+        return value;
+    };
+
+    assert(!send(0x32, 1));
+    write(soc, control, 0x50);
+    assert(get(0) == 0xf0 && get(1) == 0 && get(2) == 0xf0 && get(3) == 0xff);
+    assert(get(4) == 1);
+    set(4, 0xfe);
+    assert(get(4) == 0);
+    set(2, 0xc0);
+    set(0, 0xff);  // The port levels are read-only.
+    assert(get(0) == 0xc0 && get(2) == 0xc0);
+    write(soc, cken, read(soc, cken) | stUartClock);
+    set(1, pullup | shutdown);
+    assert(!(read(soc, GPIO) & remoteIrq) && !soc.IrPowerEnabled());
+    set(3, 0);
+    assert((read(soc, GPIO) & remoteIrq) && !soc.IrPowerEnabled());
+    assert(get(0) == (pullup | shutdown));  // Inversion applies to inputs.
+    set(3, shutdown);
+    assert(!soc.IrPowerEnabled());
+    assert(get(0) == (pullup | shutdown));
+    set(3, 0);
+    set(1, pullup);
+    assert(soc.IrPowerEnabled());
+
+    constexpr uint32_t ssp = 0x41700000, lcd = 0x44000000, lcdClock = 1u << 16;
+    constexpr uint32_t panelSelect = 1u << (53 - 32);
+    constexpr uint8_t backlightOn = 1u << 3;
+    write(soc, 0xa0000000, 0xeafffffe);
+    cpuSetReg(soc.GetCpu(), 15, 0xa0000000);
+    write(soc, GPIO + 0x10, panelSelect);
+    write(soc, GPIO + 0x28, panelSelect);
+    write(soc, ssp, 0x6a7);
+    write(soc, ssp + 0x10, (2 << 5) | 15);  // Timing generator backlight duty.
+    run(soc, 1);
+    write(soc, GPIO + 0x1c, panelSelect);
+    write(soc, cken, read(soc, cken) | lcdClock);
+    write(soc, lcd, 1);
+    assert(!soc.LcdEnabled());
+    set(1, pullup | backlightOn);
+    assert(soc.LcdEnabled());
+    set(3, backlightOn);
+    assert(!soc.LcdEnabled());
+    set(3, 0);
+    assert(soc.LcdEnabled());
+    write(soc, cken, read(soc, cken) & ~lcdClock);
+    set(1, pullup);
+
+    assert(!soc.SetSpitzRemoteKey(SpitzRemoteKey::play, true));
+    soc.SetSpitzRemote(true);
+    assert(!(read(soc, GPIO) & remoteIrq));
+    assert(soc.SetSpitzRemoteKey(SpitzRemoteKey::play, true));
+    assert(read(soc, GPIO) & remoteIrq);
+    assert(soc.SetSpitzRemoteKey(SpitzRemoteKey::play, false));
+    assert(!(read(soc, GPIO) & remoteIrq));
+
+    select(1);
+    auto pending = snapshot(soc);
+    assert(send(shutdown, 2));
+    assert(!soc.IrPowerEnabled() && get(1) == shutdown);
+    assert(soc.Load(pending.size(), pending.data()));
+    assert(soc.SpitzRemoteInserted() && soc.IrPowerEnabled());
+    assert(send(pullup | shutdown, 2));  // Resume the saved write transaction.
+    assert(get(1) == (pullup | shutdown) && !soc.IrPowerEnabled());
+    soc.SetSpitzRemote(false);
+    assert(soc.Load(initial.size(), initial.data()));
+    assert(get(1) == 0 && get(3) == 0xff && get(4) == 1 && !soc.IrPowerEnabled());
+    puts("PASS: Akita single CF socket, expander I2C, backlight, remote, IR and mid-transfer reopen");
+}
+
+static void spitzCodecControl(DeviceType5 type) {
+    const bool akita = type == deviceTypeAkita;
+    std::vector<uint8_t> rom(8u << 20, 0xff), nand(akita ? spitzLargeNandRawSize : spitzNandRawSize, 0xff);
+    SocPXA soc(type, 64u << 20, rom.data(), rom.size(), nand.data(), nand.size(), -1, 2, true);
     constexpr uint32_t data = 0x40301688, control = 0x40301690, status = 0x40301698;
     auto send = [&](uint8_t value, uint32_t flags) {
         write(soc, data, value);
@@ -684,9 +800,18 @@ static void spitzCodecControl() {
     assert(!soc.MicrophoneDemand().active && mic.pulls == 0);
     assert(read(soc, i2s + 0x80) == 0);
     write(soc, i2s + 4, 8);
-    constexpr uint32_t scoop2 = 0x08800040;
-    write(soc, scoop2 + 0x20, 0x200);
-    write(soc, scoop2 + 0x24, 0x200);
+    if (akita) {
+        assert(send(0x30, 1));
+        assert(send(1, 0));
+        assert(send(1u << 2, 2));  // MIC_BIAS
+        assert(send(0x30, 1));
+        assert(send(3, 0));
+        assert(send(0, 2));
+    } else {
+        constexpr uint32_t scoop2 = 0x08800040;
+        write(soc, scoop2 + 0x20, 0x200);
+        write(soc, scoop2 + 0x24, 0x200);
+    }
     assert(!soc.MicrophoneDemand().active);
     write(soc, i2s + 4, 0);
     assert(soc.MicrophoneDemand().active);
@@ -1193,11 +1318,15 @@ static void spitzWifiSocket() {
     puts("PASS: Spitz Wi-Fi socket power, IRQ, v4 reopen, v3 Ethernet and CF exclusivity");
 }
 
-int main() {
+int main(int argc, char** argv) {
+    akitaBoard();
+    spitzCodecControl(deviceTypeAkita);
+    if (argc == 2 && std::strcmp(argv[1], "--akita") == 0) return 0;
+
     spitzBoard();
     spitzLcdDisable();
     spitzUsbDevice();
-    spitzCodecControl();
+    spitzCodecControl(deviceTypeSpitz);
     spitzStorage();
     spitzWifiSocket();
     spitzKeyboardAndHinge();

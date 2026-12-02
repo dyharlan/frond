@@ -108,6 +108,9 @@
 namespace {
 
     constexpr uint32 SAVESTATE_VERSION = 3;
+    constexpr uint16 kWatchdogEnable = 0x0001;
+    constexpr uint16 kWatchdogInterrupt = 0x0002;
+    constexpr uint16 kWatchdogResetStatus = 0x0004;
     static const uint32 ADDRESS_MASK = 0x0000FFF0;
 
     double TimerTicksPerSecond(uint16 tmrControl, uint16 tmrPrescaler, int32 systemClockFrequency) {
@@ -702,6 +705,7 @@ void EmRegs328::Initialize(void) {
     systemCycles = gSession->GetSystemCycles();
     tmr1LastProcessedSystemCycles = systemCycles;
     tmr2LastProcessedSystemCycles = systemCycles;
+    watchdogEnabledOnBoard = gSession->GetDevice().HasGordonCard();
 
     UpdateTimers();
     powerOffCached = GetAsleep();
@@ -725,6 +729,14 @@ void EmRegs328::Reset(Bool hardwareReset) {
 
         Canonical(f68328Regs);
         ByteswapWords(&f68328Regs, sizeof(f68328Regs));
+
+        if (watchdogEnabledOnBoard) {
+            WRITE_REGISTER(wdControl, kWatchdogEnable | (watchdogReset ? kWatchdogResetStatus : 0));
+            WRITE_REGISTER(wdReference, 0xffff);
+            watchdogReset = false;
+            watchdogLastCycle = systemCycles;
+            watchdogNextCycle = systemCycles;
+        }
 
         fKeyBits = 0;
         fLastTmr1Status = 0;
@@ -781,6 +793,22 @@ void EmRegs328::Load(SavestateLoader<ChunkType>& savestate) {
     markScreenScheduled = true;
     screenMarked = false;
     systemCycles = gSession->GetSystemCycles();
+    if (watchdogEnabledOnBoard) {
+        watchdogLastCycle = systemCycles;
+        watchdogReset = false;
+        if (savestate.HasChunk(ChunkType::regs328Watchdog)) {
+            auto* watchdog = savestate.GetChunk(ChunkType::regs328Watchdog);
+            watchdogLastCycle = watchdog->GetDouble();
+            watchdogReset = watchdog->GetBool();
+            if (!watchdog->IsAtEnd() || !std::isfinite(watchdogLastCycle) ||
+                watchdogLastCycle < -double(UINT32_MAX) || watchdogLastCycle > systemCycles) {
+                savestate.NotifyError();
+                return;
+            }
+        }
+        // The session recomputes the CPU clock from the restored PLL before the first cycle.
+        watchdogNextCycle = systemCycles;
+    }
     UpdateTimers();
     powerOffCached = GetAsleep();
 
@@ -796,6 +824,14 @@ void EmRegs328::DoSave(T& savestate) {
 
     SaveChunkHelper helper(*chunk);
     DoSaveLoad(helper, SAVESTATE_VERSION);
+
+    if (watchdogEnabledOnBoard) {
+        auto* watchdog = savestate.GetChunk(ChunkType::regs328Watchdog);
+        if (watchdog) {
+            watchdog->PutDouble(watchdogLastCycle);
+            watchdog->PutBool(watchdogReset);
+        }
+    }
 }
 
 template <typename T>
@@ -948,10 +984,10 @@ void EmRegs328::SetSubBankHandlers(void) {
     INSTALL_HANDLER(StdRead, StdWrite, portKPullupEn);
     INSTALL_HANDLER(StdRead, StdWrite, portKSelect);
 
-    INSTALL_HANDLER(StdRead, StdWrite, portMDir);
+    INSTALL_HANDLER(StdRead, portMRtsWrite, portMDir);
     INSTALL_HANDLER(portXDataRead, portXDataWrite, portMData);
     INSTALL_HANDLER(StdRead, StdWrite, portMPullupEn);
-    INSTALL_HANDLER(StdRead, StdWrite, portMSelect);
+    INSTALL_HANDLER(StdRead, portMRtsWrite, portMSelect);
 
     INSTALL_HANDLER(StdRead, pwmcWrite, pwmControl);
     INSTALL_HANDLER(StdRead, pwmpWrite, pwmPeriod);
@@ -972,9 +1008,9 @@ void EmRegs328::SetSubBankHandlers(void) {
     INSTALL_HANDLER(tmrRegisterRead, NullWrite, tmr2Counter);
     INSTALL_HANDLER(tmr2StatusRead, tmr2StatusWrite, tmr2Status);
 
-    INSTALL_HANDLER(StdRead, StdWrite, wdControl);
-    INSTALL_HANDLER(StdRead, StdWrite, wdReference);
-    INSTALL_HANDLER(StdRead, wdCounterWrite, wdCounter);
+    INSTALL_HANDLER(watchdogRead, watchdogWrite, wdControl);
+    INSTALL_HANDLER(watchdogRead, watchdogWrite, wdReference);
+    INSTALL_HANDLER(watchdogRead, watchdogWrite, wdCounter);
 
     INSTALL_HANDLER(StdRead, StdWrite, spiSlave);
     INSTALL_HANDLER(StdRead, StdWrite, spiMasterData);
@@ -1052,6 +1088,11 @@ void EmRegs328::Cycle(uint64 systemCycles, Bool sleeping) {
     if (unlikely(afterLoad)) {
         DispatchPwmChange();
         afterLoad = false;
+    }
+
+    if (unlikely(systemCycles >= watchdogNextCycle)) {
+        this->systemCycles = systemCycles;
+        UpdateWatchdog();
     }
 
     if (unlikely(powerOffCached)) return;
@@ -1820,6 +1861,13 @@ void EmRegs328::portXDataWrite(emuptr address, int size, uint32 value) {
     // Respond to any changes in the line driver states.
 
     EmHAL::CompareLineDriverStates(driverStates);
+    if (port == 'M' || driverStates[kUARTSerial] != EmHAL::GetLineDriverState(kUARTSerial))
+        UARTStateChanged(false);
+}
+
+void EmRegs328::portMRtsWrite(emuptr address, int size, uint32 value) {
+    StdWrite(address, size, value);
+    UARTStateChanged(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -1914,17 +1962,32 @@ void EmRegs328::tmr2StatusWrite(emuptr address, int size, uint32 value) {
 }
 
 // ---------------------------------------------------------------------------
-//		� EmRegs328::wdCounterWrite
+//		� Watchdog access
 // ---------------------------------------------------------------------------
 
-void EmRegs328::wdCounterWrite(emuptr address, int size, uint32 value) {
-    UNUSED_PARAM(address)
-    UNUSED_PARAM(size)
-    UNUSED_PARAM(value)
+uint32 EmRegs328::watchdogRead(emuptr address, int size) {
+    UpdateWatchdog();
+    return StdRead(address, size);
+}
 
-    // Always set it to zero (a write to this register always resets it).
-
-    WRITE_REGISTER(wdCounter, 0);
+void EmRegs328::watchdogWrite(emuptr address, int size, uint32 value) {
+    UpdateWatchdog();
+    const uint16 oldControl = READ_REGISTER(wdControl);
+    if (address < db_addressof(wdCounter)) StdWrite(address, size, value);
+    if (address + size > db_addressof(wdCounter)) {
+        WRITE_REGISTER(wdCounter, 0);
+        if (watchdogEnabledOnBoard) {
+            watchdogLastCycle = systemCycles;
+            WRITE_REGISTER(intPendingLo, READ_REGISTER(intPendingLo) & ~hwr328IntLoWDT);
+            UpdateInterrupts();
+        }
+    }
+    if (watchdogEnabledOnBoard) {
+        const uint16 control = READ_REGISTER(wdControl);
+        WRITE_REGISTER(wdControl, control & (kWatchdogEnable | kWatchdogInterrupt |
+                                            (oldControl & kWatchdogResetStatus)));
+        UpdateWatchdog();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2034,11 +2097,18 @@ void EmRegs328::lcdRegisterWrite(emuptr address, int size, uint32 value) {
 }
 
 void EmRegs328::pllRegisterWrite(emuptr address, int size, uint32 value) {
+    const double oldClock = gSession->GetClocksPerSecond();
+    UpdateWatchdog();
     EmRegs328::StdWrite(address, size, value);
 
     gSystemState.MarkScreenDirty();
 
     EmHAL::onSystemClockChange.Dispatch();
+    if (watchdogEnabledOnBoard && oldClock > 0) {
+        const double scale = gSession->GetClocksPerSecond() / oldClock;
+        watchdogLastCycle = systemCycles - (systemCycles - watchdogLastCycle) * scale;
+        UpdateWatchdog();
+    }
     UpdateTimers();
     powerOffCached = GetAsleep();
 }
@@ -2433,7 +2503,12 @@ void EmRegs328::UARTStateChanged(Bool sendTxData) {
     EmUARTDragonball::State state(EmUARTDragonball::kUART_Dragonball);
 
     EmRegs328::MarshalUARTState(state);
-    fUART->StateChanged(state, sendTxData);
+    // PM1 is active-low RTS. The keyboard driver selects GPIO to drive it high during detection.
+    constexpr uint8 rtsPin = 0x02;
+    std::optional<bool> gpioRts;
+    if (READ_REGISTER(portMSelect) & rtsPin)
+        gpioRts = (READ_REGISTER(portMDir) & rtsPin) && !(READ_REGISTER(portMData) & rtsPin);
+    fUART->StateChanged(state, sendTxData, gpioRts);
     EmRegs328::UnmarshalUARTState(state);
 
     EmRegs328::UpdateUARTInterrupts(state);
@@ -2709,7 +2784,9 @@ int EmRegs328::GetPort(emuptr address) {
 void EmRegs328::ScaleCycles(uint32 factor) {
     tmr1LastProcessedSystemCycles *= factor;
     tmr2LastProcessedSystemCycles *= factor;
+    watchdogLastCycle *= factor;
     systemCycles = gSession->GetSystemCycles();
+    UpdateWatchdog();
     UpdateTimers();
     EmHALHandler::ScaleCycles(factor);
 }
@@ -2719,7 +2796,9 @@ void EmRegs328::FlushTimers(double scale) {
     if (scale != 1) {
         tmr1LastProcessedSystemCycles = systemCycles - (systemCycles - tmr1LastProcessedSystemCycles) * scale;
         tmr2LastProcessedSystemCycles = systemCycles - (systemCycles - tmr2LastProcessedSystemCycles) * scale;
+        watchdogLastCycle = systemCycles - (systemCycles - watchdogLastCycle) * scale;
     }
+    UpdateWatchdog();
     UpdateTimers();
     EmHALHandler::FlushTimers(scale);
 }
@@ -2727,8 +2806,40 @@ void EmRegs328::FlushTimers(double scale) {
 uint32 EmRegs328::CyclesToNextInterrupt(uint64 systemCycles) {
     this->systemCycles = systemCycles;
 
-    if (systemCycles >= nextTimerEventAfterCycle) return 1;
-    return std::min(nextTimerEventAfterCycle - systemCycles, (uint64)0xffffffff);
+    const uint64 nextEvent = std::min(nextTimerEventAfterCycle, watchdogNextCycle);
+    if (systemCycles >= nextEvent) return 1;
+    return std::min(nextEvent - systemCycles, (uint64)0xffffffff);
+}
+
+void EmRegs328::UpdateWatchdog() {
+    if (!watchdogEnabledOnBoard) return;
+    watchdogNextCycle = ~uint64(0);
+    const uint16 control = READ_REGISTER(wdControl);
+    const double clocksPerTick = gSession->GetClocksPerSecond() / 4096.0;
+    if (!(control & kWatchdogEnable) || watchdogReset || clocksPerTick <= 0) {
+        watchdogLastCycle = systemCycles;
+        return;
+    }
+
+    // The watchdog runs from the 32.768 kHz crystal divided by eight.
+    const uint64 ticks = uint64(std::max(0.0, systemCycles - watchdogLastCycle) / clocksPerTick);
+    const uint16 oldCount = READ_REGISTER(wdCounter);
+    const uint16 compare = READ_REGISTER(wdReference);
+    const uint16 remaining = compare - oldCount;
+    const uint16 count = oldCount + ticks;
+    if (ticks >= (remaining ? remaining : 65536u)) {
+        if (!(control & kWatchdogInterrupt)) {
+            watchdogReset = true;
+            gSession->ScheduleReset(EmSession::ResetType::soft);
+            return;
+        }
+        WRITE_REGISTER(intPendingLo, READ_REGISTER(intPendingLo) | hwr328IntLoWDT);
+        UpdateInterrupts();
+    }
+    WRITE_REGISTER(wdCounter, count);
+    watchdogLastCycle += ticks * clocksPerTick;
+    const uint16 next = compare - count;
+    watchdogNextCycle = uint64(std::ceil(watchdogLastCycle + (next ? next : 65536u) * clocksPerTick));
 }
 
 void EmRegs328::UpdateTimers() {

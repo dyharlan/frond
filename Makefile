@@ -75,6 +75,8 @@ test-desktop: export TEST_TIMEOUT = 3600
 test-zodiac-machine test-zodiac-fast-lean test-zodiac-ymf-ready: export TEST_TIMEOUT = 1800
 # Card store checks bound by the disk: 230 to 300 s alone on a busy hard drive.
 test-ms-logical-equivalence test-card-backing: export TEST_TIMEOUT = 900
+# The S3C2442 machine checks run about 4 minutes on their own, as a -O1 build.
+test-s3c2442-machine: export TEST_TIMEOUT = 900
 # Two Zodiacs in Exact for the InkStorm chat.
 test-zodiac-bluetooth: export TEST_TIMEOUT = 2400
 # The limit counts the wait for a `heavy emulator` slot, and the fixture builds that wait up to
@@ -285,6 +287,16 @@ test-sync-pim: $(COMMON_LIB)
 		-o $(OBJ_ROOT)/test-sync-pim
 	timeout 120 $(OBJ_ROOT)/test-sync-pim $(OBJ_ROOT)/sync-pim-scratch
 
+.PHONY: test-epoc-pim
+test: test-epoc-pim
+test-epoc-pim: $(COMMON_LIB)
+	mkdir -p $(OBJ_ROOT)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -D_GLIBCXX_ASSERTIONS -Icore/src/common -Icore/src/common/sync \
+		tests/epoc-pim.cpp core/src/common/sync/EpocStore.cpp core/src/common/sync/EpocPim.cpp \
+		core/src/common/sync/EpocAgenda.cpp \
+		core/src/common/sync/PsionSync.cpp $(COMMON_LIB) -lpthread -o $(OBJ_ROOT)/test-epoc-pim
+	timeout 120 $(OBJ_ROOT)/test-epoc-pim $(OBJ_ROOT)/epoc-pim-work
+
 .PHONY: test-sync-airsync
 test: test-sync-airsync
 test-sync-airsync: $(COMMON_LIB)
@@ -479,6 +491,17 @@ test-sony-candidate-art: prepare
 		tests/sony-candidate-art.cpp core/src/uarm/native/DeviceControls.cpp \
 		$(shell pkg-config --libs sdl2 SDL2_image) -o $(OBJ_ROOT)/test-sony-candidate-art
 	$(OBJ_ROOT)/test-sony-candidate-art $(SONY_CANDIDATE_ART_OUT)
+
+.PHONY: test-revo-art
+test: test-revo-art
+# REVO_ART_OUT=folder also writes preview PNGs there.
+test-revo-art: prepare
+	mkdir -p $(OBJ_ROOT)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra $(shell pkg-config --cflags sdl2 SDL2_image) \
+		-Icore/src/uarm/native -Icore/src/uarm/uarm -Icore/src/common \
+		tests/revo-art.cpp core/src/uarm/native/DeviceControls.cpp \
+		$(shell pkg-config --libs sdl2 SDL2_image) -o $(OBJ_ROOT)/test-revo-art
+	$(OBJ_ROOT)/test-revo-art $(REVO_ART_OUT)
 
 .PHONY: test-dana-view
 test: test-dana-view
@@ -713,6 +736,9 @@ desktop: out/frond
 	+cmake --build $(DESKTOP_BUILD) --target frond-desktop --parallel $(BUILD_JOBS)
 	cp $(DESKTOP_BUILD)/frond-desktop out/frond-desktop.new
 	mv -f out/frond-desktop.new out/frond-desktop
+# The Windows installer helpers, when the MinGW-w64 compiler is there; Run Windows installer needs them.
+	@if command -v $(WINDOWS_SHIM_CXX) >/dev/null 2>&1 && command -v $(WINDOWS_SHIM_WINDRES) >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory installer-shims; fi
 
 test-desktop: desktop
 	cmake -S desktop -B $(DESKTOP_BUILD) -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFROND_PREPARED_SOURCE=$(CURDIR)/core -DBUILD_TESTING=ON -DFROND_DEV_PATHS=$(DESKTOP_DEV_PATHS)
@@ -721,7 +747,7 @@ test-desktop: desktop
 
 # Packages leave out the checkout lookup for btvirt and the phone peer.
 deb: DESKTOP_DEV_PATHS := OFF
-deb: desktop out/frond-68k build/bluetooth-provider/emulator/btvirt bluetooth-opp-peer
+deb: installer-shims desktop out/frond-68k build/bluetooth-provider/emulator/btvirt bluetooth-opp-peer
 	python3 tools/package-deb.py
 
 # This Frond's Bluetooth radio. The pinned BlueZ source is fetched once with
@@ -734,7 +760,7 @@ build/bluetooth-provider/emulator/btvirt: tools/bluez-bdaddr.patch
 # core/ is copied fresh to $(PKG_ROOT)/arm64/source and mounted over core/, away from the host's objects.
 ARM64_JOBS ?= 10
 .PHONY: deb-arm64
-deb-arm64:
+deb-arm64: installer-shims
 # btvirt is cross built from the BlueZ checkout as it stands, so it must carry the current patch.
 	git -C $(BLUETOOTH_PROVIDER) diff --no-ext-diff --no-color HEAD | cmp -s - tools/bluez-bdaddr.patch || \
 		{ echo "$(BLUETOOTH_PROVIDER) doesn't carry tools/bluez-bdaddr.patch: run python3 tools/build-bluetooth-provider.py" >&2; exit 1; }
@@ -745,7 +771,7 @@ deb-arm64:
 	docker run --rm --user $$(id -u):$$(id -g) -e JOBS=$(ARM64_JOBS) \
 		-e SOURCE_DATE_EPOCH=$${SOURCE_DATE_EPOCH:-$$(git log -1 --format=%ct)} \
 		-v $(CURDIR):/src -v $(abspath $(PKG_ROOT))/arm64:/src/build/arm64 -v $(abspath $(PKG_ROOT))/arm64/source:/src/core \
-		-v "$$(realpath out):/frond-package-out" -w /src frond-arm64-cross tools/arm64/build.sh
+		-v "$$(realpath out):/frond-package-out" -v "$$(realpath $(WINDOWS_SHIM_OUT)):/installer-shims:ro" -e FROND_SHIMS=/installer-shims -w /src frond-arm64-cross tools/arm64/build.sh
 
 # AppImages for x86-64 and arm64, built in Docker on Debian 12 so they run on glibc 2.36 and newer
 # (tools/appimage/). Needs Docker and the BlueZ checkout from tools/build-bluetooth-provider.py --fetch.
@@ -761,13 +787,14 @@ define build-appimage
 	docker run --rm --user $$(id -u):$$(id -g) -e JOBS=$(APPIMAGE_JOBS) -e ARCH=$(1) \
 		-e SOURCE_DATE_EPOCH=$${SOURCE_DATE_EPOCH:-$$(git log -1 --format=%ct)} \
 		-v $(CURDIR):/src -v $(abspath $(PKG_ROOT))/appimage:/src/build/appimage \
-		-v $(abspath $(PKG_ROOT))/appimage/$(1)/source:/src/core -w /src frond-appimage-$(2) tools/appimage/build.sh
+		-v $(abspath $(PKG_ROOT))/appimage/$(1)/source:/src/core \
+		-v "$$(realpath $(WINDOWS_SHIM_OUT)):/installer-shims:ro" -e FROND_SHIMS=/installer-shims -w /src frond-appimage-$(2) tools/appimage/build.sh
 	SOURCE_DATE_EPOCH=$${SOURCE_DATE_EPOCH:-$$(git log -1 --format=%ct)} python3 tools/appimage/make-appimage.py --arch $(1)
 endef
 .PHONY: appimage appimage-arm64
-appimage:
+appimage: installer-shims
 	$(call build-appimage,x86_64,amd64)
-appimage-arm64:
+appimage-arm64: installer-shims
 	$(call build-appimage,aarch64,arm64)
 
 .PHONY: test-palm-sdio-wifi
@@ -999,6 +1026,25 @@ test-network-reliability: prepare
 		tests/network-dns.cpp core/src/uarm/uarm/HostNetwork.cpp \
 		-Wl,--wrap=getaddrinfo -Wl,--wrap=freeaddrinfo -pthread -o $(OBJ_ROOT)/test-network-dns
 	$(OBJ_ROOT)/test-network-dns
+
+.PHONY: test-zaurus-nand
+test: test-zaurus-nand
+test-zaurus-nand: out/frond
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' > $(OBJ_ROOT)/zaurus-nand-core.rsp
+	$(CXX) -std=c++17 -O1 -g -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tests/zaurus-nand.cpp @$(OBJ_ROOT)/zaurus-nand-core.rsp $(COMMON_LIB) \
+		$(CPU_TEST_LDLIBS) -o $(OBJ_ROOT)/test-zaurus-nand
+	$(OBJ_ROOT)/test-zaurus-nand
+
+ifneq ($(HOST_OS),windows)
+.PHONY: test-zaurus-pc-link
+test: test-zaurus-pc-link
+test-zaurus-pc-link: prepare
+	$(CXX) -std=c++17 -O1 -g -Icore/src/uarm/native \
+		tests/zaurus-pc-link.cpp core/src/uarm/native/ZaurusPcLinkFiles.cpp \
+		$(if $(filter macos,$(HOST_OS)),-liconv) -o $(OBJ_ROOT)/test-zaurus-pc-link
+	$(OBJ_ROOT)/test-zaurus-pc-link
+endif
 
 .PHONY: test-zaurus-package
 test-zaurus-package: out/frond
@@ -1464,6 +1510,16 @@ $(OBJ_ROOT)/test-arm920-fcse: out/frond tests/arm920-fcse.cpp
 test-arm920-fcse: $(OBJ_ROOT)/test-arm920-fcse
 	$(OBJ_ROOT)/test-arm920-fcse
 
+# The ARM710T on the interpreter: v4T decode, CP15, the page walk and its faults, the abort model, cost hooks.
+.PHONY: test-arm710-cpu
+test: test-arm710-cpu
+$(OBJ_ROOT)/test-arm710-cpu: out/frond tests/arm710-cpu.cpp
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' > $(OBJ_ROOT)/arm710-cpu-core.rsp
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tests/arm710-cpu.cpp @$(OBJ_ROOT)/arm710-cpu-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
+test-arm710-cpu: $(OBJ_ROOT)/test-arm710-cpu
+	$(OBJ_ROOT)/test-arm710-cpu
+
 # The ARM920T in Fast against Exact when page table entries change under translated code, with and without a flush.
 .PHONY: test-arm920-jit-tables
 test: test-arm920-jit-tables
@@ -1473,6 +1529,16 @@ $(OBJ_ROOT)/test-arm920-jit-tables: out/frond tests/arm920-jit-tables.cpp
 		tests/arm920-jit-tables.cpp @$(OBJ_ROOT)/arm920-jit-tables-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
 test-arm920-jit-tables: $(OBJ_ROOT)/test-arm920-jit-tables
 	$(OBJ_ROOT)/test-arm920-jit-tables
+
+# SL-C3000 Fast's TTB tags: user code at one VA in more processes than tags, and a reused TTB whose code page moved.
+.PHONY: test-jit-ttb-tags
+test: test-jit-ttb-tags
+$(OBJ_ROOT)/test-jit-ttb-tags: out/frond tests/jit-ttb-tags.cpp
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' > $(OBJ_ROOT)/jit-ttb-tags-core.rsp
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tests/jit-ttb-tags.cpp @$(OBJ_ROOT)/jit-ttb-tags-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
+test-jit-ttb-tags: $(OBJ_ROOT)/test-jit-ttb-tags
+	$(OBJ_ROOT)/test-jit-ttb-tags
 
 # Every option, command, environment variable, tool and target in the sources is in the developer reference.
 .PHONY: check-docs
@@ -3484,6 +3550,76 @@ test-acx100: prepare
 # The rx1950's bootloader and OS to the kernel's first serial lines, when the firmware is here.
 test-rx1950-boot: $(OBJ_ROOT)/rx1950-boot
 	python3 tests/rx1950-boot.py $(OBJ_ROOT)/rx1950-boot
+
+# The Windermere machine (the Psion Revo): its blocks and the boot probe, which runs a Revo ROM to EKern's
+# scheduler ticks. The core build has them too (SocRevo); the tools and tests take their own copies.
+WINDERMERE_SOURCES = core/src/uarm/uarm/soc_Windermere.cpp core/src/uarm/uarm/windermere_timers.cpp \
+	core/src/uarm/uarm/windermere_ssp.cpp core/src/uarm/uarm/windermere_lcd.cpp
+WINDERMERE_HEADERS = core/src/uarm/uarm/soc_Windermere.h core/src/uarm/uarm/windermere_machine.h \
+	core/src/uarm/uarm/revo_board.h core/src/uarm/uarm/revo_eeprom.h core/src/uarm/uarm/Microwire64x16.h \
+	core/src/uarm/uarm/revo_gauge.h core/src/uarm/uarm/revo_power.h core/src/uarm/uarm/SerialModem.h \
+	core/src/uarm/uarm/SerialPrinter.h core/src/uarm/uarm/revo_sound.h
+.PHONY: revo-boot-probe test-windermere-blocks test-windermere-machine
+revo-boot-probe: $(OBJ_ROOT)/revo-boot-probe
+$(OBJ_ROOT)/revo-boot-probe: out/frond tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp \
+		$(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' ! -name 'soc_Windermere*' ! -name 'windermere_*' ! -name 'soc_Revo*' > $(OBJ_ROOT)/revo-core.rsp
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tools/revo-boot-probe.cpp core/src/uarm/uarm/windermere_machine.cpp $(WINDERMERE_SOURCES) \
+		@$(OBJ_ROOT)/revo-core.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -lz -o $@
+
+# Each block's registers, timer underflows, the tick and its watchdog, the RTC, GPIO DDR sense, the ADC
+# replies, the EEPROM read through the pins, the codec FIFO and its interrupt, and the speaker's frames from the
+# codec and the buzzer.
+test: test-windermere-blocks
+test-windermere-blocks: prepare tests/windermere-blocks.cpp $(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm \
+		tests/windermere-blocks.cpp $(WINDERMERE_SOURCES) -o $(OBJ_ROOT)/test-windermere-blocks
+	$(OBJ_ROOT)/test-windermere-blocks
+
+# The machine with the Revo board and a hand-made ROM: LCD depths, palette and contrast, the keyboard
+# matrix, the On key, the pen and its readings, and standby.
+test: test-windermere-machine
+test-windermere-machine: $(OBJ_ROOT)/test-windermere-machine
+	$(OBJ_ROOT)/test-windermere-machine
+$(OBJ_ROOT)/test-windermere-machine: out/frond tests/windermere-machine.cpp core/src/uarm/uarm/windermere_machine.cpp \
+		$(WINDERMERE_SOURCES) $(WINDERMERE_HEADERS)
+	find $(UARM_OBJ) -name '*.o' ! -path '*/native/*' ! -name 'soc_Windermere*' ! -name 'windermere_*' ! -name 'soc_Revo*' > $(OBJ_ROOT)/revo-machine-test.rsp
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/uarm/uarm -Icore/src/uarm -Icore/src/common \
+		tests/windermere-machine.cpp core/src/uarm/uarm/windermere_machine.cpp $(WINDERMERE_SOURCES) \
+		@$(OBJ_ROOT)/revo-machine-test.rsp $(COMMON_LIB) $(CPU_TEST_LDLIBS) -o $@
+
+# The Psion link (PLP): frames and their CRC, the link's connect, acks, window and resends, NCP's channels and
+# the RFSV32 and RPCS clients, against exchanges recorded from the Revo's ROM.
+PLP_SOURCES = core/src/common/plp/PlpLink.cpp core/src/common/plp/PlpNcp.cpp core/src/common/plp/PlpServices.cpp
+PLP_HEADERS = core/src/common/plp/PlpLink.h core/src/common/plp/PlpNcp.h core/src/common/plp/PlpServices.h
+PLP_JOB_SOURCES = $(PLP_SOURCES) core/src/common/plp/PlpSis.cpp core/src/common/sync/PsionBackup.cpp
+PLP_JOB_HEADERS = $(PLP_HEADERS) core/src/common/plp/PlpSis.h core/src/common/sync/PsionBackup.h
+.PHONY: test-plp
+test: test-plp
+test-plp: prepare tests/plp-link.cpp $(PLP_SOURCES) $(PLP_HEADERS)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/common/plp \
+		tests/plp-link.cpp $(PLP_SOURCES) -o $(OBJ_ROOT)/test-plp
+	$(OBJ_ROOT)/test-plp
+
+# The Psion jobs (install, launch, backup and restore) against a Psion kept in memory (tests/plp-jobs.cpp).
+.PHONY: test-plp-jobs
+test: test-plp-jobs
+test-plp-jobs: prepare tests/plp-jobs.cpp $(PLP_JOB_SOURCES) $(PLP_JOB_HEADERS)
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -UNDEBUG -Icore/src/common -Icore/src/common/plp \
+		tests/plp-jobs.cpp $(PLP_JOB_SOURCES) -o $(OBJ_ROOT)/test-plp-jobs
+	$(OBJ_ROOT)/test-plp-jobs $(OBJ_ROOT)/plp-jobs-work
+
+# The saved state on the real Revo ROM (REVO_ROM, skipped without it): a Jotter note kept through a save and a
+# load in a fresh process, with the same digest as the run that went on.
+.PHONY: test-revo-session
+test-revo-session: $(OBJ_ROOT)/revo-boot-probe
+	python3 tests/revo-session.py
+
+# Revo runner commands on the control socket (tests/revo-control.py), REVO_ROM as for test-revo-session.
+.PHONY: test-revo-control
+test-revo-control: out/frond test-plp-jobs
+	PLP_JOBS=$(OBJ_ROOT)/test-plp-jobs python3 tests/revo-control.py
 
 .PHONY: test-linked-card-lock test-linked-card-lock-wine
 test-linked-card-lock:

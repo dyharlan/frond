@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #if defined(__ANDROID__) && defined(__aarch64__)
@@ -87,6 +88,9 @@ struct Stats {
     // and suspended pages whose blocks at their MVA a later flush dropped.
     uint64_t suspends = 0, resumes = 0, otherPidInstalls = 0, suspendedMvaDrops = 0;
     uint64_t guardExits = 0, guardAbsent = 0;
+    // PXA270 TTB tags (jitSetTtbTags): tags handed out, tags taken back from the least recently run TTB with
+    // their code pages dropped, the pages that took, and mapping checks of the incoming tag's pages.
+    uint64_t ttbAssigns = 0, ttbEvicts = 0, ttbEvictedPages = 0, ttbChecks = 0;
     // ARM920T Fast blocks: page table clears for PID changes and guest TLB invalidations alone (keepClears), the
     // entries they kept and dropped, the table line checks they made and the lines found changed.
     uint64_t keepClears = 0, keptPages = 0, keepDrops = 0, keepLineChecks = 0, keepLinesChanged = 0;
@@ -223,6 +227,9 @@ struct Stats {
                 (unsigned long long)keepStoreDrops);
         fprintf(stderr, "jit: guardExits %llu guardAbsent %llu\n",
                 (unsigned long long)guardExits, (unsigned long long)guardAbsent);
+        fprintf(stderr, "jit: ttbAssigns %llu ttbEvicts %llu ttbEvictedPages %llu ttbChecks %llu\n",
+                (unsigned long long)ttbAssigns, (unsigned long long)ttbEvicts, (unsigned long long)ttbEvictedPages,
+                (unsigned long long)ttbChecks);
         fprintf(stderr, "jit: suspends %llu resumes %llu otherPidInstalls %llu suspendedMvaDrops %llu\n",
                 (unsigned long long)suspends, (unsigned long long)resumes, (unsigned long long)otherPidInstalls,
                 (unsigned long long)suspendedMvaDrops);
@@ -437,6 +444,12 @@ bool EndsBlock(uint32_t w, uint32_t pc, bool thumb) {
 // as the board steps each half), since its board counts both; budgets there are clocks << 32, so a
 // run still stops once its clocks reach the budget. With no cost model there a Thumb pair is 2 clocks
 // too, so clocks are instructions and a budget can be given in instructions.
+// The models that run Fast blocks (cpuArm920SetJit): the ARM920T and the ARM710T.
+inline bool jitPrvFastBlocksModel(const ArmCpu *cpu) {
+    const ArmCpuModel m = cpuGetModel(cpu);
+    return m == ArmCpuModel::arm920t || m == ArmCpuModel::arm710t;
+}
+
 struct TickModel {
     bool on = false;
     uint8_t core = 0;
@@ -456,7 +469,7 @@ TickModel jitPrvTickModel(ArmCpu *cpu) {
     uint8_t core = 0;
     m.on = cpuJitCostCore(cpu, &core);
     m.core = core;
-    m.shift = cpuGetModel(cpu) == ArmCpuModel::arm920t ? 32 : 0;
+    m.shift = jitPrvFastBlocksModel(cpu) ? 32 : 0;
     return m;
 }
 
@@ -483,6 +496,7 @@ struct Snapshot final : public A32::CodeSnapshot {
     uint8_t permissionTag = 0;
     bool thumb = false;
     uint32_t pid = 0;  // ARM920T: the FCSE PID the words were fetched under
+    uint32_t codeKey = 0;  // Env::codeKey when fetched
     // ARM920T, fetched under a PID below 32 MB: each VA page's physical page and access then, for a check
     // at install when another PID runs and the slot isn't mapped (Env::CodeUnchanged).
     struct PageMap {
@@ -606,6 +620,39 @@ struct Env final : public A32::UserCallbacks {
     // kept by MVA. pidTags is the FrondJit's tag by PID >> 25, 0 for none yet; tag the one this JIT has now.
     const uint8_t *pidTags = nullptr;
     uint8_t tag = 0;
+    // PXA270 user level with TTB tags (jitSetTtbTags): Linux maps each process's code at the same VAs, so
+    // each run's TTB and iWMMXt permissions (CPAR & 3) pick a tag for the blocks' location (TtbTag), and
+    // code pages are kept by tag and VA page, as key tag << 20 | page (PageOf). codeKey is the current
+    // tag << 20, 0 without TTB tags. A run checks the mappings of its own tag's pages only, when the TLB
+    // was flushed or the TTB written since that tag's last check; the other tags' pages wait as they were.
+    // Their blocks can't run before then: every TTB write flushes (mmuSetTTP). Dropping a page drops the
+    // blocks at its VA under every tag, which is never wrong, only more than needed. Unwatched (ROM, flash)
+    // pages under a tag that isn't running stay until an I-cache invalidation; the SL-C3000 runs no user code there.
+    // A page found unmapped is suspended behind its tag's page guard instead of dropped (Linux unmaps code
+    // pages at exits and execs and faults them back in at the same physical page): its blocks stay, and the
+    // guard checks it again before any of them runs. Tag 0's runs aren't guarded, so tags start at 1.
+    bool ttbTags = false;
+    uint32_t codeKey = 0;
+    struct TtbTagSlot {
+        uint32_t ttb = 0;
+        uint8_t cpar = 0;
+        bool used = false, checked = false;
+        uint32_t checkedGen = 0;  // cpuJitMapGen at this tag's last mapping check
+        uint64_t lastRun = 0;
+    };
+    std::array<TtbTagSlot, kPidTags> ttbSlots{};
+    uint64_t ttbRuns = 0;
+    uint8_t lastTtbTag = 0;
+    // Each tag's code page keys, kept with code while ttbTags is set, so a check or a tag's eviction walks
+    // only that tag's pages.
+    std::array<std::unordered_set<uint32_t>, kPidTags> tagPages;
+    void ResetTtbTags() {
+        ttbSlots = {};
+        ttbRuns = 0;
+        lastTtbTag = 0;
+        for (auto &t : tagPages) t.clear();
+    }
+    static uint32_t PageOf(uint32_t key) { return key & 0xfffffu; }
     // ARM920T Fast blocks: the FrondJit's code page map for the MMU's fill watch (cpuJitSetFillWatch), with this
     // level's bit in it set for each page in code, and the watched fill count this level has taken (TakeFills).
     uint8_t *fillWatch = nullptr;
@@ -721,10 +768,18 @@ struct Env final : public A32::UserCallbacks {
     std::unordered_map<uint8_t *, std::vector<uint32_t>> byHost;
     std::vector<uint32_t> unwatched;
     uint32_t mapGen = 0, profileTtb = ~0u;
-    // Suspended FCSE code stays guarded under its PID tag until an entry or compile tries to use it.
-    static constexpr uint32_t guardEnd = 0x02000000;
-    static constexpr uint32_t guardPages = guardEnd >> 12;
+    // Suspended FCSE code stays guarded under its PID tag until an entry or compile tries to use it. With TTB
+    // tags the guard covers Linux's user code and libraries below 0x60000000 instead (ttbGuardEnd), allocated
+    // zeroed and untouched until a page is suspended.
+    static constexpr uint32_t pidGuardEnd = 0x02000000, ttbGuardEnd = 0x60000000;
+    uint32_t guardEnd = pidGuardEnd;
+    uint32_t guardPages = guardEnd >> 12;
     std::vector<uint8_t> guard;
+    struct FreeGuard {
+        void operator()(uint8_t *p) const { free(p); }
+    };
+    std::unique_ptr<uint8_t[], FreeGuard> ttbGuard;
+    uint8_t *guardBase = nullptr;  // guard's or ttbGuard's bytes, null without a guard
     uint32_t guardExitPage = ~0u;
     std::vector<uint32_t> scratchMoved, scratchFilled, scratchFillMoved;
     // ARM920T Fast blocks: a copy of each 64-byte line of page table words the code pages' walk memos read,
@@ -863,9 +918,10 @@ struct Env final : public A32::UserCallbacks {
         return false;
     }
 
-    void NoteCode(uint32_t va) { NoteCodeAt(CodePageOf(va), va & 0xfffu); }
+    void NoteCode(uint32_t va) { NoteCodeAt(CodePageOf(va) | codeKey, va & 0xfffu); }
 
-    // va: an address in the code page (an MVA page on the ARM920T) at the code's offset.
+    // va: an address in the code page (an MVA page on the ARM920T) at the code's offset. page: the code
+    // page's key (with TTB tags, the tag above the page).
     void NoteCodeAt(uint32_t page, uint32_t va) {
         auto it = code.find(page);
         if (it == code.end()) it = NotePage(page);
@@ -889,7 +945,7 @@ struct Env final : public A32::UserCallbacks {
 
     std::unordered_map<uint32_t, CodePage>::iterator NotePage(uint32_t page) {
         uint32_t access;
-        const uint32_t pa = CodePa(page, access);
+        const uint32_t pa = CodePa(PageOf(page), access);
         return NotePage(page, pa, access);
     }
 
@@ -897,7 +953,8 @@ struct Env final : public A32::UserCallbacks {
         uint8_t *lines = nullptr;
         uint8_t *host = pa == ~0u ? nullptr : cpuJitWatchCode(cpu, pa << 12, &lines);
         const auto it = code.emplace(page, CodePage{pa, host, lines, access}).first;
-        if (fillWatch) fillWatch[page] |= watchBit;
+        if (ttbTags) tagPages[page >> 20].insert(page);
+        if (fillWatch) fillWatch[PageOf(page)] |= watchBit;
         accessPages[access]++;
         stats.codePages++;
         if (watchTables) Recheck(page, it->second);
@@ -922,7 +979,7 @@ struct Env final : public A32::UserCallbacks {
     std::unordered_map<uint32_t, CodePage>::iterator NoteSuspended(std::unordered_map<uint32_t, CodePage>::iterator it,
                                                                    uint32_t page) {
         uint32_t access;
-        const uint32_t pa = CodePa(page, it->second, access);
+        const uint32_t pa = CodePa(PageOf(page), it->second, access);
         if (pa == ~0u || (pa == it->second.pa && access == it->second.access)) return it;
         Forget(page, false);
         it = NotePage(page);
@@ -931,7 +988,7 @@ struct Env final : public A32::UserCallbacks {
     }
 
     void Drop(uint32_t page) {
-        PcPages(page, [&](uint32_t p) { jit->InvalidateCacheRange(p << 12, 4096); });
+        PcPages(PageOf(page), [&](uint32_t p) { jit->InvalidateCacheRange(p << 12, 4096); });
         Forget(page);
     }
 
@@ -939,10 +996,11 @@ struct Env final : public A32::UserCallbacks {
     void Forget(uint32_t page, bool clearGuard = true) {
         const auto it = code.find(page);
         if (it == code.end()) return;
-        if (clearGuard && it->second.suspended) GuardByte(pidTags[page >> 13], page) = 0;
+        if (clearGuard && it->second.suspended) PageGuard(page) = 0;
         const auto n = accessPages.find(it->second.access);
         if (!--n->second) accessPages.erase(n);
-        if (fillWatch) fillWatch[page] &= ~watchBit;
+        if (fillWatch) fillWatch[PageOf(page)] &= ~watchBit;
+        if (ttbTags) tagPages[page >> 20].erase(page);
         code.erase(it);
     }
 
@@ -975,7 +1033,7 @@ struct Env final : public A32::UserCallbacks {
         for (uint32_t page : pages) {
             const auto c = code.find(page);
             if (c == code.end() || (byPhysical ? c->second.pa != key : c->second.host != host)) continue;
-            PcPages(page, [&](uint32_t p) {
+            PcPages(PageOf(page), [&](uint32_t p) {
                 const uint32_t va = (p << 12) | offset;
                 if (!jit->HasCodeIn(va, size)) return;
                 stats.pagesWritten++;
@@ -1009,7 +1067,7 @@ struct Env final : public A32::UserCallbacks {
         for (uint32_t page : pages) {
             const auto c = code.find(page);
             if (c == code.end() || (byPhysical ? c->second.pa != key : c->second.host != host)) continue;
-            PcPages(page, [&](uint32_t p) { jit->CodeWords(p << 12, words); });
+            PcPages(PageOf(page), [&](uint32_t p) { jit->CodeWords(p << 12, words); });
         }
     }
     void CodeWordsPa(uint32_t pa, uint64_t *words) {
@@ -1076,7 +1134,17 @@ struct Env final : public A32::UserCallbacks {
     void CheckPage(uint32_t page, CodePage &c, std::vector<uint32_t> &moved) {
         stats.mapPagesChecked++;
         uint32_t access;
-        if (CodePa(page, c, access) == c.pa && access == c.access) return;
+        const uint32_t pa = CodePa(PageOf(page), c, access);
+        const bool same = pa == c.pa && access == c.access;
+        if (ttbTags) {
+            // Unmapped: suspended (or left so). Back as it was: its blocks run again. Elsewhere, or stale (blocks
+            // from another physical page, NoteSuspended): dropped.
+            if (c.suspended && same && !c.stale) Resume(page, c);
+            else if (pa == ~0u && (c.suspended || TtbSuspend(page, c))) return;
+            else if (!same || c.stale) moved.push_back(page);
+            return;
+        }
+        if (same) return;
         if (c.suspended) {
             c.noted = false;
             if (jit->HasCodeIn(page << 12, 4096)) {
@@ -1121,9 +1189,15 @@ struct Env final : public A32::UserCallbacks {
             for (uint32_t page : recheck)
                 if (const auto c = code.find(page); c != code.end()) c->second.rechecking = false;
             recheck.clear();
-            for (auto &[page, c] : code) {
-                if (c.suspended && !c.noted) continue;
-                check(page, c);
+            if (ttbTags) {
+                // Only this tag's pages: the other TTBs' pages wait for their tag's check.
+                for (uint32_t page : tagPages[codeKey >> 20])
+                    if (const auto c = code.find(page); c != code.end()) check(page, c->second);
+            } else {
+                for (auto &[page, c] : code) {
+                    if (c.suspended && !c.noted) continue;
+                    check(page, c);
+                }
             }
         }
         if (stats.on) {
@@ -1273,21 +1347,40 @@ struct Env final : public A32::UserCallbacks {
 
     uint8_t &GuardByte(uint8_t pidTag, uint32_t page) {
         const uint32_t index = jitPrvTagFpscr(pidTag) >> 16;
-        return guard[index * guardPages + (page & (guardPages - 1))];
+        return guardBase[index * guardPages + page % guardPages];
+    }
+
+    // A code page's guard byte: under its PID's tag (FCSE) or its TTB tag.
+    uint8_t &PageGuard(uint32_t page) {
+        return ttbTags ? GuardByte(uint8_t(page >> 20), PageOf(page)) : GuardByte(pidTags[page >> 13], page);
     }
 
     bool Guarded(uint32_t pc) {
-        return !guard.empty() && tag && pc < guardEnd && GuardByte(tag, pc >> 12);
+        return guardBase && tag && pc < guardEnd && GuardByte(tag, pc >> 12);
     }
 
     void Suspend(uint32_t page, CodePage &c) {
         c.suspended = true;
-        GuardByte(pidTags[page >> 13], page) = 1;
+        PageGuard(page) = 1;
+    }
+
+    // TTB tags: suspends an unmapped page if its tag is guarded and the guard reaches it.
+    bool TtbSuspend(uint32_t page, CodePage &c) {
+        if (!guardBase || !(page >> 20) || PageOf(page) >= guardPages) return false;
+        stats.suspends++;
+        Suspend(page, c);
+        return true;
+    }
+
+    void Resume(uint32_t page, CodePage &c) {
+        c.suspended = c.stale = false;
+        PageGuard(page) = 0;
+        stats.resumes++;
     }
 
     // Called after the JIT returns. An absent mapping stays guarded so the guest can fault it in.
     bool RevalidateGuard(uint32_t vaPage) {
-        const uint32_t page = CodePageOf(vaPage << 12);
+        const uint32_t page = CodePageOf(vaPage << 12) | codeKey;
         const auto it = code.find(page);
         if (it == code.end() || !it->second.suspended) {
             GuardByte(tag, vaPage) = 0;
@@ -1295,7 +1388,7 @@ struct Env final : public A32::UserCallbacks {
         }
         CodePage &c = it->second;
         uint32_t access;
-        const uint32_t pa = CodePa(page, c, access);
+        const uint32_t pa = CodePa(PageOf(page), c, access);
         if (!c.stale && pa == ~0u) {
             stats.guardAbsent++;
             return false;
@@ -1317,9 +1410,43 @@ struct Env final : public A32::UserCallbacks {
         jit->HaltExecution(kCold);
     }
 
+    // The TTB tag for a run (ttbTags): the one this TTB and CPAR had, or a free one. With every tag taken,
+    // the least recently run one is taken back and its code pages dropped.
+    uint8_t TtbTag(uint32_t ttb, uint8_t cpar) {
+        ttbRuns++;
+        TtbTagSlot *s = &ttbSlots[lastTtbTag];
+        if (s->used && s->ttb == ttb && s->cpar == cpar) {
+            s->lastRun = ttbRuns;
+            return lastTtbTag;
+        }
+        // Tag 0's runs aren't guarded, so with a guard only tags 1 up are used.
+        const unsigned first = guardBase ? 1 : 0;
+        unsigned pick = kPidTags;
+        for (unsigned t = first; t < kPidTags && pick == kPidTags; t++)
+            if (ttbSlots[t].used && ttbSlots[t].ttb == ttb && ttbSlots[t].cpar == cpar) pick = t;
+        if (pick == kPidTags) {
+            pick = first;
+            for (unsigned t = first + 1; t < kPidTags; t++) {
+                const TtbTagSlot &o = ttbSlots[t], &p = ttbSlots[pick];
+                if (p.used && (!o.used || o.lastRun < p.lastRun)) pick = t;
+            }
+            if (ttbSlots[pick].used) {
+                stats.ttbEvicts++;
+                const std::vector<uint32_t> keys(tagPages[pick].begin(), tagPages[pick].end());
+                stats.ttbEvictedPages += keys.size();
+                for (uint32_t key : keys) Drop(key);
+            }
+            stats.ttbAssigns++;
+            ttbSlots[pick] = TtbTagSlot{ttb, cpar, true};
+        }
+        ttbSlots[pick].lastRun = ttbRuns;
+        lastTtbTag = uint8_t(pick);
+        return lastTtbTag;
+    }
+
     void DropUnwatched(uint32_t first, uint32_t last) {
         std::erase_if(unwatched, [&](uint32_t page) {
-            if (page < first || page > last) return false;
+            if (PageOf(page) < first || PageOf(page) > last) return false;
             const auto c = code.find(page);
             if (c != code.end() && !c->second.host) {
                 stats.unwatchedDropped++;
@@ -1350,8 +1477,13 @@ struct Env final : public A32::UserCallbacks {
         }
 #endif
         if (fillWatch)
-            for (const auto &[page, c] : code) fillWatch[page] &= ~watchBit;
+            for (const auto &[page, c] : code) fillWatch[PageOf(page)] &= ~watchBit;
+        if (ttbGuard)
+            for (const auto &[page, c] : code)
+                if (c.suspended) PageGuard(page) = 0;
         code.clear();
+        // A clear or a session load starts the tags afresh, as a boot does.
+        ResetTtbTags();
         accessPages.clear();
         permContext = cpuJitPermContext(cpu);
         byHost.clear();
@@ -2036,6 +2168,7 @@ struct Env final : public A32::UserCallbacks {
         s->arm920 = arm920;
         s->startBlocks = arm920 && cpuJitAccessPcsStartBlocks(cpu);
         s->pid = arm920 ? cpuGetPid(cpu) : 0;
+        s->codeKey = codeKey;
         if (stats.on) s->ttb = cpuJitTtb(cpu);
         if (stats.on && stats.profileReuse) {
             s->firstPc = pc;
@@ -2124,6 +2257,9 @@ struct Env final : public A32::UserCallbacks {
 
     bool CodeUnchanged(A32::CodeSnapshot &snapshot) override {
         auto &s = static_cast<Snapshot &>(snapshot);
+        // Queued under another TTB tag: its pages would be noted under this one, so its tag's mapping
+        // checks wouldn't cover it. Dropped; the block is asked for again when that tag runs.
+        if (ttbTags && s.codeKey != codeKey) return false;
         // Fetched under another PID below 32 MB: the words are checked again at their MVA, which reads the
         // same under every PID. The block keeps the tag it was queued under, that PID's, so it only runs
         // there. PID 0's slot 0 has no MVA of its own. Code from 32 MB up reads the same under every PID.
@@ -2710,6 +2846,7 @@ struct FrondJit {
     uint32_t maxUnchecked = 0, hot = 1;
     unsigned queuedBranches = 1;
     bool singleStep = false;  // ARM920T probe diagnostic: one instruction per check, blocks end at each line
+    bool ttbTags = false;  // jitSetTtbTags, for the user level
     A32::Jit::CompileThread mode{};
     unsigned ahead = 0;
     FrondJitAbort abort{};  // the last run's, for FROND_JIT_ABORT
@@ -2719,6 +2856,7 @@ struct FrondJit {
     std::vector<uint32_t> remaskPa;
     std::vector<uint8_t *> remaskHost;
     uint32_t lastInstructions = 0;  // the last run's (jitLastInstructions)
+    bool lastSwitched = false;  // the last run ended at a privilege change (jitLastSwitched)
     // ARM920T FCSE tags by PID >> 25 (Env::pidTags): 0 for PID 0 and PIDs not seen since the last
     // reassignment, then 1 to kPidTags - 1 in the order PIDs first run.
     uint8_t pidTags[128] = {};
@@ -2755,12 +2893,40 @@ static uint32_t jitPrvHot() {
     return kHot;
 }
 
+void jitSetHot(FrondJit *j, uint32_t hot) {
+    const char *v = getenv("FROND_JIT_HOT");
+    if ((v && *v) || j->singleStep || j->hot == 1 || !hot) return;
+    j->hot = hot;
+    jitPrvEach(j, [&](Env &e) { e.hot = hot; });
+}
+
 // Compile thread: on, unless FROND_JIT_THREAD=0 (compiles in place, as before). Sync mode
 // (FROND_JIT_SYNC=1 or jitSetSync) waits for each compile where it was asked for, so runs
 // stop at the same places every time; tests and replays use it.
 static bool jitPrvSync = false;
 
 void jitSetSync(bool sync) { jitPrvSync = sync; }
+
+// The user level only: kernel code is mapped the same in every TTB. The single-step JIT and the ARM920T
+// (FCSE PID tags) are left as they are.
+static Level *jitPrvMakeLevel(FrondJit *j, bool privileged);
+
+void jitSetTtbTags(FrondJit *j, bool on) {
+    const char *v = getenv("FROND_JIT_TTB_TAGS");
+    if (v && *v) on = strcmp(v, "0") != 0;
+    j->ttbTags = on;
+    Level *l = j->level[0].get();
+    if (!l || l->env.arm920 || j->singleStep || l->env.ttbTags == on) return;
+    jitPrvEach(j, [](Env &e) { e.ClearCode(); });
+    // The user level is made again: its page guard is part of its dynarmic config.
+    if (stats.on) {
+        std::lock_guard<std::mutex> lock(stats.jitsMutex);
+        stats.AddCompiled(*l->jit);
+        std::erase(stats.jits, l->jit.get());
+    }
+    j->level[0].reset();
+    jitPrvMakeLevel(j, false);
+}
 
 static A32::Jit::CompileThread jitPrvCompileThread() {
     const char *t = getenv("FROND_JIT_THREAD");
@@ -2842,7 +3008,8 @@ static Level *jitPrvMakeLevel(FrondJit *j, bool privileged) {
 #endif
     A32::UserConfig conf;
     conf.callbacks = &e;
-    e.arm920 = cpuGetModel(j->cpu) == ArmCpuModel::arm920t;
+    // The ARM710T runs the ARM920T's Fast blocks (ARMv4T, the lean path's pages); its PID is always 0.
+    e.arm920 = jitPrvFastBlocksModel(j->cpu);
     e.lineBound = e.arm920 && j->singleStep;
     e.keepOn = e.arm920 && !e.lineBound && !getenv("FROND_JIT_NO_KEEP");
     conf.arch_version = e.arm920 ? A32::ArchVersion::v4T : A32::ArchVersion::v5TE;
@@ -2871,6 +3038,7 @@ static Level *jitPrvMakeLevel(FrondJit *j, bool privileged) {
     conf.check_halt_on_link = true;
     conf.check_halt_on_memory_access = true;
     conf.max_unchecked_instructions = j->maxUnchecked;
+    conf.frond_mixed_block_keys = e.arm920 && cpuArm920JitMixedBlockKeys(j->cpu);
     if (e.arm920 && !e.lineBound) {
         if (!j->fillWatch) {
             j->fillWatch = std::make_unique<uint8_t[]>(size_t(1) << 20);
@@ -2880,9 +3048,25 @@ static Level *jitPrvMakeLevel(FrondJit *j, bool privileged) {
         e.watchBit = privileged ? 2 : 1;
         const uint32_t *ring;
         e.seenFills = cpuJitWatchedFills(j->cpu, &ring);
-        e.guard.resize(kGuardTags * Env::guardPages);
-        conf.frond_page_guard = e.guard.data();
-        conf.frond_page_guard_end = Env::guardEnd;
+        e.guard.resize(kGuardTags * e.guardPages);
+        e.guardBase = e.guard.data();
+    }
+    // The Zaurus user level (jitSetTtbTags). FROND_JIT_TTB_GUARD=0 drops unmapped pages instead.
+    e.ttbTags = !privileged && j->ttbTags && !e.arm920 && !j->singleStep;
+    static const bool ttbGuardOn = [] {
+        const char *v = getenv("FROND_JIT_TTB_GUARD");
+        return !v || strcmp(v, "0") != 0;
+    }();
+    if (e.ttbTags && ttbGuardOn) {
+        e.guardEnd = Env::ttbGuardEnd;
+        e.guardPages = e.guardEnd >> 12;
+        e.ttbGuard.reset(static_cast<uint8_t *>(calloc(size_t(kGuardTags) * e.guardPages, 1)));
+        if (!e.ttbGuard) abort();
+        e.guardBase = e.ttbGuard.get();
+    }
+    if (e.guardBase) {
+        conf.frond_page_guard = e.guardBase;
+        conf.frond_page_guard_end = e.guardEnd;
         conf.frond_page_guard_fpscr = jitPrvTagFpscr(kPidTags - 1);  // tag 0 (PID 0) runs are never guarded
     }
     // Unaligned accesses go through the callbacks, which fault on them.
@@ -2895,6 +3079,8 @@ static Level *jitPrvMakeLevel(FrondJit *j, bool privileged) {
     // An MSR CPSR that only masks or unmasks interrupts, with none waiting, runs in place.
     // User mode can't write the control byte, so its MSRs all take the callback.
     conf.psr_inline_interrupt_mask = privileged;
+    // The ARM710T (ARMv4T) has no Q flag; its interpreter leaves bit 27 out too.
+    conf.no_q_flag = cpuGetModel(j->cpu) == ArmCpuModel::arm710t;
     conf.coprocessors[15] = std::make_shared<Cp15Coprocessor>(&e);
     l->wmmx[0] = std::make_shared<WmmxCoprocessor>(&e, false);
     l->wmmx[1] = std::make_shared<WmmxCoprocessor>(&e, true);
@@ -2927,7 +3113,7 @@ FrondJit *jitCreate(ArmCpu *cpu, bool singleStep) {
     const char *branches = getenv("FROND_QUEUED_BRANCHES");
     if (branches && (strcmp(branches, "2") == 0 || strcmp(branches, "4") == 0))
         j->queuedBranches = unsigned(branches[0] - '0');
-    j->hot = cpuGetModel(cpu) == ArmCpuModel::arm920t && singleStep ? 1 : jitPrvHot();
+    j->hot = jitPrvFastBlocksModel(cpu) && singleStep ? 1 : jitPrvHot();
     j->mode = jitPrvCompileThread();
     j->ahead = jitPrvAhead(j->mode);
     jitPrvMakeLevel(j, true);
@@ -3081,6 +3267,8 @@ bool jitCodeWritten(FrondJit *j, uint8_t *hostPage, uint32_t offset, uint32_t si
 
 uint64_t jitKeepStoreDrops() { return stats.keepStoreDrops; }
 uint64_t jitMapDrops() { return stats.mapChanged; }
+uint64_t jitTtbEvicts() { return stats.ttbEvicts; }
+uint64_t jitPageResumes() { return stats.resumes; }
 
 void jitCodeWrittenPa(FrondJit *j, uint32_t pa, uint32_t size, const void *data) {
     bool dropped = false;
@@ -3191,14 +3379,28 @@ static uint32_t jitPrvRun(FrondJit *j, uint32_t *regs, uint32_t &cpsr, uint32_t 
     // be reached with the same permissions.
     uint8_t tag = 0;
     if (e.arm920) tag = jitPrvPidTag(j);
+    else if (e.ttbTags) tag = e.TtbTag(cpuJitTtb(j->cpu), cpuJitWmmx(j->cpu) ? cpuGetCPAR(j->cpu) & 3 : 0);
     else if (cpuJitWmmx(j->cpu)) tag = cpuGetCPAR(j->cpu) & 3;
+    e.codeKey = e.ttbTags ? uint32_t(tag) << 20 : 0;
     e.CheckGen();
     e.AfterFill();
-    if (const uint32_t g = cpuJitMapGen(e.cpu); g != e.mapGen) {
+    const uint32_t g = cpuJitMapGen(e.cpu);
+    bool check = g != e.mapGen;
+    if (check) {
         e.mapGen = g;
 #if defined(__ANDROID__) && defined(__aarch64__)
         if (!e.contextHeat.empty()) e.heatTtb = cpuJitTtb(e.cpu);
 #endif
+    }
+    if (e.ttbTags) {
+        // Only this tag's pages, when the mappings may have moved since its last check.
+        Env::TtbTagSlot &slot = e.ttbSlots[tag];
+        check = !slot.checked || slot.checkedGen != g;
+        slot.checked = true;
+        slot.checkedGen = g;
+        if (check) stats.ttbChecks++;
+    }
+    if (check) {
         if (!e.code.empty()) e.CheckMappings();
     } else if (e.watchTables && e.TablesMoved()) {
         stats.tableMoves++;
@@ -3267,6 +3469,7 @@ static uint32_t jitPrvRun(FrondJit *j, uint32_t *regs, uint32_t &cpsr, uint32_t 
              : e.queuedExit && j->queuedBranches > 1 && cpuJitWmmx(e.cpu) ? FROND_JIT_QUEUED : FROND_JIT_COLD;
     } else
         stop = FROND_JIT_BUDGET;
+    j->lastSwitched = stop == FROND_JIT_BUDGET && cpuJitPrivileged(j->cpu) != privileged;
     return clocks;
 }
 
@@ -3283,6 +3486,8 @@ uint32_t jitRun(FrondJit *j, uint32_t *regs, uint32_t &cpsr, uint32_t cycles, in
 }
 
 uint32_t jitLastInstructions(const FrondJit *j) { return j->lastInstructions; }
+
+bool jitLastSwitched(const FrondJit *j) { return j->lastSwitched; }
 
 unsigned jitPidTags(const FrondJit *j, uint64_t *restarts) {
     if (restarts) *restarts = j->tagRestarts;

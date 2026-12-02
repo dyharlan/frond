@@ -22,7 +22,8 @@
 class ModemTransport68k : public EmTransportSerial {
    public:
     // sync is the modem HotSync link, used only while a HotSync call is up.
-    ModemTransport68k(HostLink68k& link, HostLink68k& sync) : host(link), syncLink(sync) {}
+    ModemTransport68k(HostLink68k& link, HostLink68k& sync, unsigned lineSpeed)
+        : host(link), syncLink(sync), lineSpeed(lineSpeed) {}
 
     HostTransport68k& Host() { return host; }
     const HostTransport68k& Host() const { return host; }
@@ -55,7 +56,7 @@ class ModemTransport68k : public EmTransportSerial {
             engine.reset();
             return true;
         }
-        auto made = std::make_unique<Engine>(direct);
+        auto made = std::make_unique<Engine>(direct, lineSpeed);
         if (!made->network.Valid()) {
             error = "slirp did not start";
             return false;
@@ -108,6 +109,7 @@ class ModemTransport68k : public EmTransportSerial {
     }
     bool Close() override {
         powered = false;
+        if (KeyboardMode()) KeyboardRts();
         if (!engine) return host.Close();
         if (DirectMode()) engine->ppp.HangUp();
         else engine->modem.SetPower(false, Now());
@@ -250,13 +252,13 @@ class ModemTransport68k : public EmTransportSerial {
 
    private:
     struct Engine {
-        explicit Engine(bool direct) : direct(direct) {}
+        Engine(bool direct, unsigned lineSpeed) : direct(direct), modem(line, {lineSpeed}) {}
         const bool direct;
         frondNet::SlirpIp network;
         frondModem::PppServer ppp{network, {!direct, false}};
         frondModem::PipeLine hotsync;
         frondModem::LineSwitch line{ppp, hotsync};
-        frondModem::HayesModem modem{line};
+        frondModem::HayesModem modem;
         // The HotSync link had a peer during this HotSync call.
         bool syncPeerSeen{false};
         unsigned dtrRises{0}, dtrDrops{0};
@@ -329,6 +331,7 @@ class ModemTransport68k : public EmTransportSerial {
 
     HostTransport68k host;
     HostLink68k& syncLink;
+    const unsigned lineSpeed;
     std::unique_ptr<Engine> engine;
     std::string droppedCall;
     bool powered{false};

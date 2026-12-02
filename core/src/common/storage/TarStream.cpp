@@ -34,13 +34,17 @@ size_t MemoryReader::read(uint8_t* data, size_t n) {
     return count;
 }
 
-bool PeekReader::gzipped() {
+bool PeekReader::startsWith(uint8_t first, uint8_t second) {
     if (!peeked_) {
         have_ = source_.read(head_, 2);
         peeked_ = true;
     }
-    return have_ == 2 && head_[0] == 0x1f && head_[1] == 0x8b;
+    return have_ == 2 && head_[0] == first && head_[1] == second;
 }
+
+bool PeekReader::gzipped() { return startsWith(0x1f, 0x8b); }
+
+bool PeekReader::zipped() { return startsWith('P', 'K'); }
 
 size_t PeekReader::read(uint8_t* data, size_t n) {
     if (!peeked_) gzipped();

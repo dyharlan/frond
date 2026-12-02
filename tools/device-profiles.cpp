@@ -9,6 +9,8 @@ static const char* cohortName(DeviceCohort5 cohort) {
         case DeviceCohort5::e2Nand: return "e2-nor-nand";
         case DeviceCohort5::patchedE2: return "patched-e2";
         case DeviceCohort5::paravirtual: return "paravirtual";
+        case DeviceCohort5::zire31Nor: return "zire31-nor";
+        case DeviceCohort5::z22Nand: return "z22-nand";
         case DeviceCohort5::zire72Nor: return "zire72-nor";
         case DeviceCohort5::tg50Nor: return "tg50-nor";
         case DeviceCohort5::reserved: return "reserved";
@@ -17,6 +19,7 @@ static const char* cohortName(DeviceCohort5 cohort) {
         case DeviceCohort5::vz68k: return "vz68k-rom";
         case DeviceCohort5::rx1950Nand: return "rx1950-nand";
         case DeviceCohort5::spitzNand: return "spitz-nand";
+        case DeviceCohort5::epoc: return "epoc-rom";
     }
     return "unknown";
 }
@@ -55,7 +58,8 @@ int main() {
                   << ",\"pending_usb\":" << std::quoted(deviceProfilePendingUsb5(p.deviceType))
                   << ",\"colour_lcd\":" << (deviceProfileColourLcd5(p.deviceType) ? "true" : "false")
                   << ",\"os\":\"" << (deviceProfileOs5(p) == DeviceOs5::linuxOs ? "linux" :
-                                      deviceProfileOs5(p) == DeviceOs5::windowsCe ? "windows-ce" : "palm-os") << "\""
+                                      deviceProfileOs5(p) == DeviceOs5::windowsCe ? "windows-ce" :
+                                      deviceProfileOs5(p) == DeviceOs5::epoc ? "epoc" : "palm-os") << "\""
                   << ",\"cpu_hz\":" << p.cpuHz
                   << ",\"original_hz\":" << deviceProfileOriginalHz5(p.deviceType)
                   << ",\"sound\":" << (p.capabilities.sound ? "true" : "false")
@@ -137,6 +141,7 @@ int main() {
                   << ",\"wifi_only_network\":" << (p.capabilities.wifiOnlyNetwork ? "true" : "false")
                   << ",\"clie_gamepad\":" << (f.clieGamepad ? "true" : "false")
                   << ",\"serial_keyboard\":" << (deviceProfileSerialKeyboard5(p.deviceType) ? "true" : "false")
+                  << ",\"direct_ppp\":" << (deviceProfileDirectPpp5(p.deviceType) ? "true" : "false")
                   << ",\"firmware_variants\":[";
         bool firstVariant = true;
         for (const auto& v : deviceFirmwareVariants5) {

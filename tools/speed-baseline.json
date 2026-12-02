@@ -1,5 +1,5 @@
 {
-  "note": "Recipes for tools/speed-check.py --counts. A recipe runs in benchmark-replay, or in frond-68k with runner frond-68k; engines limits the engines it runs in. A cold boot without nand gets a blank NAND where the device has one. rom is under FROND_DEVICE_IMAGES, card (a Zodiac SD image) under ZODIAC_CARDS, session names the variable holding a session path, replay is in tests/fixtures. results are per engine; input is the start of the SHA-256 of the ROM or session they came from. Refresh with --update after a change that's meant to move them. A recipe with measure set runs and prints what it read (read: speedy takes Speedy 7.1's detail form from RAM) but has no results to compare.",
+  "note": "Recipes for tools/speed-check.py --counts. A recipe runs in benchmark-replay, or in frond-68k with runner frond-68k; engines limits the engines it runs in. A cold boot without nand gets a blank NAND where the device has one. rom is under FROND_DEVICE_IMAGES (the Z22's is its boot NAND), card (a Zodiac SD image) under ZODIAC_CARDS, session names the variable holding a session path, replay is in tests/fixtures. results are per engine; input is the start of the SHA-256 of the ROM or session they came from. Refresh with --update after a change that's meant to move them. A recipe with measure set runs and prints what it read (read: speedy takes Speedy 7.1's detail form from RAM) but has no results to compare. Psion Revo recipes (revo-boot, revo-busy, revo-plus-busy and revo-618c-busy) run on guest time with the RTC at 2000-01-01; their rom is beside the Palm folder (../psion/...), cycles are CPU clocks with halted time and, as Exact doesn't count instructions, Exact's instructions are its busy clocks.",
   "recipes": {
     "tg50-boot": {
       "rom": "Sony/CLIE-TG50/Sony-Clie-TG50-nor.bin",
@@ -8,27 +8,27 @@
       "mips": "original",
       "results": {
         "exact": {
-          "guest_ns": 13000111662,
-          "cycles": 2471210643,
-          "instructions": 344374075,
+          "guest_ns": 13000080048,
+          "cycles": 2470814748,
+          "instructions": 343858955,
           "jit_instructions": 0,
-          "lcd_frames": 64,
-          "changed_frames": 54,
-          "pcm_frames": 573304,
-          "frame_sequence_hash": "5bea6f5aaa9eb18",
-          "pcm_hash": "68f5c53b01025879",
+          "lcd_frames": 62,
+          "changed_frames": 52,
+          "pcm_frames": 573303,
+          "frame_sequence_hash": "9807266b5fd8a416",
+          "pcm_hash": "bf30fab903331f69",
           "input": "c6d5985cf183bae9"
         },
         "fast": {
-          "guest_ns": 13000749978,
-          "cycles": 2471423295,
-          "instructions": 343583635,
-          "jit_instructions": 228999002,
-          "lcd_frames": 66,
-          "changed_frames": 55,
-          "pcm_frames": 573332,
-          "frame_sequence_hash": "fb2175ba1687ce4d",
-          "pcm_hash": "fe894cf246dbc805",
+          "guest_ns": 13000181126,
+          "cycles": 2471027866,
+          "instructions": 343544329,
+          "jit_instructions": 228968466,
+          "lcd_frames": 65,
+          "changed_frames": 54,
+          "pcm_frames": 573307,
+          "frame_sequence_hash": "fbf2d5640af482c4",
+          "pcm_hash": "f9b94682018ad489",
           "input": "c6d5985cf183bae9"
         }
       }
@@ -40,28 +40,92 @@
       "mips": "original",
       "results": {
         "exact": {
-          "guest_ns": 13000282524,
-          "cycles": 2584481727,
-          "instructions": 2584577018,
+          "guest_ns": 13000052128,
+          "cycles": 2584080670,
+          "instructions": 2584175960,
           "jit_instructions": 0,
           "lcd_frames": 4,
           "changed_frames": 4,
-          "pcm_frames": 575922,
-          "frame_sequence_hash": "9c374409cace2622",
-          "pcm_hash": "fc0c2b45b094c0c5",
+          "pcm_frames": 575911,
+          "frame_sequence_hash": "9a6b9c59740728b7",
+          "pcm_hash": "9b12bda2558123d5",
           "input": "9537b1caa0d657e3"
         },
         "fast": {
-          "guest_ns": 13000620814,
-          "cycles": 2584459071,
-          "instructions": 2584554377,
-          "jit_instructions": 312062790,
+          "guest_ns": 13000882568,
+          "cycles": 2584245971,
+          "instructions": 2584341272,
+          "jit_instructions": 311973959,
           "lcd_frames": 4,
           "changed_frames": 4,
-          "pcm_frames": 575937,
-          "frame_sequence_hash": "2495bd5612b2e094",
-          "pcm_hash": "5d223bdf127e5ff5",
+          "pcm_frames": 575948,
+          "frame_sequence_hash": "28c32cf2166efbb5",
+          "pcm_hash": "9bbde0c070a362e5",
           "input": "9537b1caa0d657e3"
+        }
+      }
+    },
+    "z22-boot": {
+      "rom": "Palm/Z22/Palm-Z22-nand.bin",
+      "device": "palm-z22",
+      "ms": 10000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 10000583481,
+          "cycles": 2000116696,
+          "instructions": 1018488539,
+          "jit_instructions": 0,
+          "lcd_frames": 69,
+          "changed_frames": 69,
+          "pcm_frames": 0,
+          "frame_sequence_hash": "2420d445cef89c8e",
+          "pcm_hash": "cbf29ce484222325",
+          "input": "14233cf431ba5c7e"
+        },
+        "fast": {
+          "guest_ns": 10000583481,
+          "cycles": 2000116696,
+          "instructions": 1018488539,
+          "jit_instructions": 450281626,
+          "lcd_frames": 69,
+          "changed_frames": 69,
+          "pcm_frames": 0,
+          "frame_sequence_hash": "2420d445cef89c8e",
+          "pcm_hash": "cbf29ce484222325",
+          "input": "14233cf431ba5c7e"
+        }
+      }
+    },
+    "zire31-boot": {
+      "rom": "Palm/Zire-31/Palm-Zire-31-nor.bin",
+      "device": "palm-zire-31",
+      "ms": 13000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 13000981128,
+          "cycles": 2587749487,
+          "instructions": 210896779,
+          "jit_instructions": 0,
+          "lcd_frames": 6,
+          "changed_frames": 6,
+          "pcm_frames": 575952,
+          "frame_sequence_hash": "227bcd6377271ccc",
+          "pcm_hash": "5c658512068a9425",
+          "input": "85e49365f4ddafe9"
+        },
+        "fast": {
+          "guest_ns": 13000014316,
+          "cycles": 2587557015,
+          "instructions": 210836374,
+          "jit_instructions": 160608671,
+          "lcd_frames": 7,
+          "changed_frames": 6,
+          "pcm_frames": 575910,
+          "frame_sequence_hash": "74125759a18bdb07",
+          "pcm_hash": "92c1bfede6bba505",
+          "input": "85e49365f4ddafe9"
         }
       }
     },
@@ -72,27 +136,27 @@
       "mips": "original",
       "results": {
         "exact": {
-          "guest_ns": 13000213499,
-          "cycles": 2825396818,
-          "instructions": 2826309828,
+          "guest_ns": 13000131982,
+          "cycles": 2825084857,
+          "instructions": 2825478913,
           "jit_instructions": 0,
           "lcd_frames": 84,
           "changed_frames": 81,
-          "pcm_frames": 575918,
-          "frame_sequence_hash": "1618b2e9cf9898b5",
-          "pcm_hash": "a5ee359b0a7b52e9",
+          "pcm_frames": 575915,
+          "frame_sequence_hash": "cb66e4a2187828b3",
+          "pcm_hash": "81195cf74c80cbb9",
           "input": "f44dd41217682740"
         },
         "fast": {
-          "guest_ns": 13000988514,
-          "cycles": 2826458870,
-          "instructions": 2826015032,
-          "jit_instructions": 633009253,
+          "guest_ns": 13000727306,
+          "cycles": 2825731456,
+          "instructions": 2825601284,
+          "jit_instructions": 632977076,
           "lcd_frames": 84,
           "changed_frames": 81,
-          "pcm_frames": 575953,
-          "frame_sequence_hash": "53550f3a1484e4cc",
-          "pcm_hash": "815d1d917ff72299",
+          "pcm_frames": 575941,
+          "frame_sequence_hash": "16be0f6081c2283d",
+          "pcm_hash": "17bb623f5026ca59",
           "input": "f44dd41217682740"
         }
       }
@@ -304,27 +368,27 @@
       "mips": "original",
       "results": {
         "exact": {
-          "guest_ns": 10000040981,
-          "cycles": 3007334247,
-          "instructions": 3007350079,
+          "guest_ns": 10000558158,
+          "cycles": 3008477123,
+          "instructions": 3008255552,
           "jit_instructions": 0,
           "lcd_frames": 533,
-          "changed_frames": 531,
-          "pcm_frames": 443008,
-          "frame_sequence_hash": "296a7267afca2126",
-          "pcm_hash": "f38b1db541e02af5",
+          "changed_frames": 529,
+          "pcm_frames": 443031,
+          "frame_sequence_hash": "fe881f1b7753eb71",
+          "pcm_hash": "d22ad4f68bf8a561",
           "input": "1bdf595bf4e7e93e"
         },
         "fast": {
-          "guest_ns": 10000850775,
-          "cycles": 3018331085,
-          "instructions": 3018285859,
-          "jit_instructions": 1820974727,
+          "guest_ns": 10000163557,
+          "cycles": 3017708531,
+          "instructions": 3017678553,
+          "jit_instructions": 1819465898,
           "lcd_frames": 538,
-          "changed_frames": 529,
-          "pcm_frames": 443044,
-          "frame_sequence_hash": "56c8155c41bce4cd",
-          "pcm_hash": "b0da4db3064b9829",
+          "changed_frames": 533,
+          "pcm_frames": 443014,
+          "frame_sequence_hash": "22ed111226574274",
+          "pcm_hash": "3e20f7b6d8d5ba39",
           "input": "1bdf595bf4e7e93e"
         }
       }
@@ -336,27 +400,27 @@
       "mips": "original",
       "results": {
         "exact": {
-          "guest_ns": 40000982965,
-          "cycles": 11195201770,
-          "instructions": 11195108377,
+          "guest_ns": 40000417097,
+          "cycles": 11193431447,
+          "instructions": 11193371441,
           "jit_instructions": 0,
           "lcd_frames": 384,
           "changed_frames": 384,
-          "pcm_frames": 1772072,
-          "frame_sequence_hash": "e2e375c71953273e",
-          "pcm_hash": "be82497508adc4b1",
+          "pcm_frames": 1772047,
+          "frame_sequence_hash": "3e589df30f3c247b",
+          "pcm_hash": "f1b2e8721461a4a1",
           "input": "439c03b839f6c9df"
         },
         "fast": {
-          "guest_ns": 40000878589,
-          "cycles": 11194399396,
-          "instructions": 11194244910,
-          "jit_instructions": 3048632675,
+          "guest_ns": 40000115442,
+          "cycles": 11193371250,
+          "instructions": 11193438373,
+          "jit_instructions": 3048693453,
           "lcd_frames": 384,
           "changed_frames": 384,
-          "pcm_frames": 1772068,
-          "frame_sequence_hash": "565380e47753cf2a",
-          "pcm_hash": "4ff4d937c45a1071",
+          "pcm_frames": 1772034,
+          "frame_sequence_hash": "b3dae15624ad602d",
+          "pcm_hash": "5258e7114870fa51",
           "input": "439c03b839f6c9df"
         }
       }
@@ -368,27 +432,27 @@
       "mips": "original",
       "results": {
         "exact": {
-          "guest_ns": 20000464595,
-          "cycles": 3981952150,
-          "instructions": 467945481,
+          "guest_ns": 20000123582,
+          "cycles": 3981336601,
+          "instructions": 467913351,
           "jit_instructions": 0,
           "lcd_frames": 69,
           "changed_frames": 55,
-          "pcm_frames": 886035,
-          "frame_sequence_hash": "b636058206980b56",
-          "pcm_hash": "327b83da551c94cd",
+          "pcm_frames": 886020,
+          "frame_sequence_hash": "9817ee7fffa6ce93",
+          "pcm_hash": "ea7d66aff19ef71d",
           "input": "629661b856909601"
         },
         "fast": {
-          "guest_ns": 20000761175,
-          "cycles": 3981809126,
-          "instructions": 466852197,
-          "jit_instructions": 192464945,
+          "guest_ns": 20000378498,
+          "cycles": 3981387346,
+          "instructions": 466816379,
+          "jit_instructions": 192470070,
           "lcd_frames": 69,
           "changed_frames": 55,
-          "pcm_frames": 886048,
-          "frame_sequence_hash": "2887fa06ae20288f",
-          "pcm_hash": "76614b988c9f81dd",
+          "pcm_frames": 886031,
+          "frame_sequence_hash": "66a0b88952c0fe20",
+          "pcm_hash": "b5a9909a9c27f98d",
           "input": "629661b856909601"
         }
       }
@@ -400,27 +464,27 @@
       "mips": "original",
       "results": {
         "exact": {
-          "guest_ns": 46000386869,
-          "cycles": 12008958481,
-          "instructions": 12009830586,
+          "guest_ns": 46000694552,
+          "cycles": 12005748137,
+          "instructions": 12005926717,
           "jit_instructions": 0,
           "lcd_frames": 1387,
           "changed_frames": 458,
-          "pcm_frames": 2037850,
-          "frame_sequence_hash": "2299b5db78d9c94d",
-          "pcm_hash": "805168ebbfe2609d",
+          "pcm_frames": 2037864,
+          "frame_sequence_hash": "d34b722ab5232288",
+          "pcm_hash": "3ffa290c2b015a9d",
           "input": "b8bcd22055d58b85"
         },
         "fast": {
-          "guest_ns": 46000301471,
-          "cycles": 11997947085,
-          "instructions": 11998758938,
-          "jit_instructions": 5629647278,
+          "guest_ns": 46000342665,
+          "cycles": 11996980812,
+          "instructions": 11997518249,
+          "jit_instructions": 5629437608,
           "lcd_frames": 1385,
-          "changed_frames": 450,
-          "pcm_frames": 2037846,
-          "frame_sequence_hash": "ac4a2ae3c591eb6f",
-          "pcm_hash": "856ce82fca424e5d",
+          "changed_frames": 453,
+          "pcm_frames": 2037848,
+          "frame_sequence_hash": "6493f2109e6b712b",
+          "pcm_hash": "d62ea6f85173e93d",
           "input": "b8bcd22055d58b85"
         }
       }
@@ -432,27 +496,27 @@
       "mips": "original",
       "results": {
         "exact": {
-          "guest_ns": 20000334326,
-          "cycles": 4240642060,
-          "instructions": 4241012666,
+          "guest_ns": 20000196105,
+          "cycles": 4239393370,
+          "instructions": 4240396613,
           "jit_instructions": 0,
           "lcd_frames": 38,
-          "changed_frames": 33,
-          "pcm_frames": 886030,
-          "frame_sequence_hash": "ccbe0fc30959130d",
-          "pcm_hash": "7e7ef420219b295",
+          "changed_frames": 34,
+          "pcm_frames": 886023,
+          "frame_sequence_hash": "b5afc9277d3e5432",
+          "pcm_hash": "9f456b97c3d55fe5",
           "input": "438f1504dcbdceb5"
         },
         "fast": {
-          "guest_ns": 20000761689,
-          "cycles": 4240122014,
-          "instructions": 4240977983,
-          "jit_instructions": 455882197,
+          "guest_ns": 20000200846,
+          "cycles": 4240539777,
+          "instructions": 4240350686,
+          "jit_instructions": 455858539,
           "lcd_frames": 40,
           "changed_frames": 34,
-          "pcm_frames": 886048,
-          "frame_sequence_hash": "d430f12851bc6f45",
-          "pcm_hash": "8c8e2114d0445135",
+          "pcm_frames": 886024,
+          "frame_sequence_hash": "c1ab8629815b4c86",
+          "pcm_hash": "4ef106e1ff2841b5",
           "input": "438f1504dcbdceb5"
         }
       }
@@ -464,27 +528,27 @@
       "mips": "original",
       "results": {
         "exact": {
-          "guest_ns": 20000748521,
-          "cycles": 3981954139,
-          "instructions": 640244022,
+          "guest_ns": 20000233390,
+          "cycles": 3981358460,
+          "instructions": 640221711,
           "jit_instructions": 0,
           "lcd_frames": 140,
           "changed_frames": 123,
-          "pcm_frames": 882033,
-          "frame_sequence_hash": "aa1f6c4e611a206",
-          "pcm_hash": "d385f8a051a9eef5",
+          "pcm_frames": 882010,
+          "frame_sequence_hash": "b89f6aed05b55581",
+          "pcm_hash": "7526166313b6ecc5",
           "input": "9d81106953ec3596"
         },
         "fast": {
-          "guest_ns": 20000346466,
-          "cycles": 3981782265,
-          "instructions": 638562023,
-          "jit_instructions": 367674703,
-          "lcd_frames": 141,
+          "guest_ns": 20000372028,
+          "cycles": 3981386058,
+          "instructions": 638557542,
+          "jit_instructions": 367676583,
+          "lcd_frames": 142,
           "changed_frames": 123,
-          "pcm_frames": 882015,
-          "frame_sequence_hash": "5dff08709bce8787",
-          "pcm_hash": "99e840e0309379d5",
+          "pcm_frames": 882016,
+          "frame_sequence_hash": "ebfba253c5e33696",
+          "pcm_hash": "adc9f5508f942ba5",
           "input": "9d81106953ec3596"
         }
       }
@@ -552,6 +616,134 @@
       "mips": "original",
       "measure": true,
       "read": "frondbench"
+    },
+    "revo-boot": {
+      "rom": "../psion/Psion/Revo/Revo_v1.06(390)_eng.bin",
+      "device": "psion-revo",
+      "ms": 28000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 28000760091,
+          "cycles": 1032219459,
+          "instructions": 509878541,
+          "jit_instructions": 0,
+          "lcd_frames": 41,
+          "changed_frames": 41,
+          "pcm_frames": 7851,
+          "frame_sequence_hash": "f25bc9e6a4e99eef",
+          "pcm_hash": "6cedbdbaf7908bd9",
+          "input": "f32d30f449d72f5d"
+        },
+        "fast": {
+          "guest_ns": 28000555527,
+          "cycles": 1032212203,
+          "instructions": 143046739,
+          "jit_instructions": 116975793,
+          "lcd_frames": 46,
+          "changed_frames": 46,
+          "pcm_frames": 7851,
+          "frame_sequence_hash": "f5344ed18db35450",
+          "pcm_hash": "8e4ef9c4a9a944d1",
+          "input": "f32d30f449d72f5d"
+        }
+      }
+    },
+    "revo-busy": {
+      "session": "REVO_SESSION",
+      "replay": "revo-busy.replay",
+      "ms": 22000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 22000147190,
+          "cycles": 811013426,
+          "instructions": 350899780,
+          "jit_instructions": 0,
+          "lcd_frames": 436,
+          "changed_frames": 436,
+          "pcm_frames": 150046,
+          "frame_sequence_hash": "3c224beac6206ddb",
+          "pcm_hash": "1879d7bb960c88c5",
+          "input": "82df93cec25e6e1f"
+        },
+        "fast": {
+          "guest_ns": 22000387885,
+          "cycles": 811022299,
+          "instructions": 100602854,
+          "jit_instructions": 75300926,
+          "lcd_frames": 455,
+          "changed_frames": 455,
+          "pcm_frames": 150065,
+          "frame_sequence_hash": "1677ff4bdd93d9db",
+          "pcm_hash": "c6ebac37df873b7d",
+          "input": "82df93cec25e6e1f"
+        }
+      }
+    },
+    "revo-plus-busy": {
+      "session": "REVO_PLUS_SESSION",
+      "replay": "revo-busy.replay",
+      "ms": 22000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 22000174994,
+          "cycles": 811014451,
+          "instructions": 350913555,
+          "jit_instructions": 0,
+          "lcd_frames": 438,
+          "changed_frames": 438,
+          "pcm_frames": 150046,
+          "frame_sequence_hash": "6220a92c94bb6797",
+          "pcm_hash": "62efb97bab1abf1d",
+          "input": "837b002b60a98d89"
+        },
+        "fast": {
+          "guest_ns": 22000387505,
+          "cycles": 811022285,
+          "instructions": 100494658,
+          "jit_instructions": 75274691,
+          "lcd_frames": 455,
+          "changed_frames": 455,
+          "pcm_frames": 150067,
+          "frame_sequence_hash": "66c613861c8285cc",
+          "pcm_hash": "da8d701ba37a3a49",
+          "input": "837b002b60a98d89"
+        }
+      }
+    },
+    "revo-618c-busy": {
+      "session": "REVO_618C_SESSION",
+      "replay": "revo-busy.replay",
+      "ms": 22000,
+      "mips": "original",
+      "results": {
+        "exact": {
+          "guest_ns": 22000179009,
+          "cycles": 811014599,
+          "instructions": 369162536,
+          "jit_instructions": 0,
+          "lcd_frames": 434,
+          "changed_frames": 434,
+          "pcm_frames": 150044,
+          "frame_sequence_hash": "e60fb1e8376e1120",
+          "pcm_hash": "81b95119cc7c7e2d",
+          "input": "d373e558b12e7428"
+        },
+        "fast": {
+          "guest_ns": 22000401828,
+          "cycles": 811022813,
+          "instructions": 104829720,
+          "jit_instructions": 79058030,
+          "lcd_frames": 447,
+          "changed_frames": 447,
+          "pcm_frames": 150064,
+          "frame_sequence_hash": "cd2cc31671186859",
+          "pcm_hash": "bdedf2ed3d3c0d11",
+          "input": "d373e558b12e7428"
+        }
+      }
     }
   }
 }

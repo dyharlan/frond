@@ -20,6 +20,7 @@ SOURCE_C = 								\
 SOURCE_CXX =		 					\
 	uarm/SoC.cpp 						\
 	uarm/spitz_nand.cpp \
+	uarm/spitz_nand_image.cpp \
 	uarm/spitz_pcmcia.cpp \
 	uarm/spitz_cf_ethernet.cpp \
 	uarm/Dcf660w.cpp \
@@ -41,6 +42,7 @@ SOURCE_CXX =		 					\
 	uarm/imx1_asp.cpp					\
 	uarm/imx1_pwm.cpp					\
 	uarm/soc_S3C2442.cpp				\
+	uarm/soc_PalmZ22.cpp				\
 	uarm/s3c2442_machine.cpp			\
 	uarm/s3c2442_intc.cpp				\
 	uarm/s3c2442_clock.cpp				\
@@ -57,6 +59,12 @@ SOURCE_CXX =		 					\
 	uarm/acx100.cpp					\
 	uarm/wifi_access_point.cpp			\
 	uarm/rx1950_nand_image.cpp			\
+	uarm/soc_Revo.cpp				\
+	uarm/windermere_machine.cpp			\
+	uarm/soc_Windermere.cpp			\
+	uarm/windermere_timers.cpp			\
+	uarm/windermere_ssp.cpp			\
+	uarm/windermere_lcd.cpp			\
 	uarm/pv_ic.cpp						\
 	uarm/pv_timer.cpp					\
 	uarm/pv_uart.cpp					\

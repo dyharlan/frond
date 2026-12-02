@@ -7,6 +7,9 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.zip.CRC32
 
 class SessionsLayoutTest {
@@ -100,6 +103,7 @@ class SessionsLayoutTest {
     }
 
     @Test fun zaurusSaveCopiesItsIdentityAndSparseMicrodrive() {
+        val device = requireNotNull(Device.byId(Device.ZAURUS_ID))
         val from = tmp.newFolder("zaurus")
         File(from, "session.frond").writeText("guest")
         val drive = File(from, ZaurusImages.CF)
@@ -108,17 +112,17 @@ class SessionsLayoutTest {
             it.seek((4L shl 20) - 1)
             it.write(0x34)
         }
-        assertNotNull(ZaurusImages.portableError(from, saved = true))
+        assertNotNull(ZaurusImages.portableError(from, saved = true, device = device))
         val identity = "1234567890abcdef".repeat(2)
         File(from, ZaurusImages.CF_ID).writeText(identity)
-        assertNull(ZaurusImages.portableError(from, saved = true))
+        assertNull(ZaurusImages.portableError(from, saved = true, device = device))
         val commit = "0e".repeat(16)
         val checkpoint = File(from, ZaurusImages.CF_COMMIT).apply { writeText(commit.uppercase()) }
-        assertNotNull(ZaurusImages.portableError(from, saved = true))
+        assertNotNull(ZaurusImages.portableError(from, saved = true, device = device))
         checkpoint.writeText(commit)
         val journal = File(from, "microdrive.journal-$commit").apply { writeText("pending") }
         assertFalse(packableName(journal.name))
-        assertNotNull(ZaurusImages.portableError(from, saved = true))
+        assertNotNull(ZaurusImages.portableError(from, saved = true, device = device))
         assertTrue(journal.delete())
         val copied = File(tmp.root, "zaurus-copy")
         assertNull(copyMachine(from, copied, 32L shl 20))
@@ -130,9 +134,75 @@ class SessionsLayoutTest {
         zipPackable(copied, archive)
         val imported = tmp.newFolder("zaurus-imported")
         assertTrue(unzipPackable(ByteArrayInputStream(archive.toByteArray()), imported))
-        assertNull(ZaurusImages.portableError(imported, saved = true))
+        assertNull(ZaurusImages.portableError(imported, saved = true, device = device))
         assertEquals(commit, File(imported, ZaurusImages.CF_COMMIT).readText())
         assertArrayEquals(drive.readBytes(), File(imported, ZaurusImages.CF).readBytes())
+    }
+
+    @Test fun akitaSessionValidatesItsNandWithoutRequiringAMicrodrive() {
+        val device = requireNotNull(Device.byId(Device.ZAURUS_C1000_ID))
+        val folder = tmp.newFolder("akita")
+        assertNull(ZaurusImages.portableError(folder, saved = true, device = device))
+        assertNotNull(ZaurusImages.portableError(folder, saved = false, device = device))
+
+        val dataBytes = 2048
+        val pageBytes = 2112
+        val block = ByteArray(pageBytes * 64) { -1 }
+        val words = ByteBuffer.wrap(block).order(ByteOrder.LITTLE_ENDIAN)
+        val boot = 7 shl 20
+        val rootEnd = boot + (58 shl 20)
+        for ((i, part) in listOf(Triple(0, boot, "BOOT"), Triple(boot, rootEnd, "FSRO"),
+            Triple(rootEnd, 128 shl 20, "FSRW")).withIndex()) {
+            words.putInt(i * 16, part.first)
+            words.putInt(i * 16 + 4, part.second)
+            part.third.toByteArray().copyInto(block, i * 16 + 8)
+        }
+        val tag = 0x1000 or (3 shl 1)
+        for (offset in listOf(8, 10, 12))
+            words.putShort(dataBytes + offset, (tag or (Integer.bitCount(tag) and 1)).toShort())
+        val modelPage = 16 * pageBytes
+        "SHARP SL-series ".toByteArray().copyInto(block, modelPage)
+        "SL-C1000\u0000".toByteArray().copyInto(block, modelPage + 0x30)
+        val nand = File(folder, ZaurusImages.NAND)
+        RandomAccessFile(nand, "rw").use {
+            it.setLength(1024L * block.size)
+            it.seek(3L * block.size)
+            it.write(block)
+        }
+        assertNull(ZaurusImages.portableError(folder, saved = false, device = device))
+        val rawBytes = nand.length()
+        val dataBlockBytes = dataBytes * 64
+        fun recordAt(physical: Int) = 16L + physical * (16L + block.size)
+        RandomAccessFile(nand, "rw").use { dbk ->
+            dbk.setLength(0)
+            dbk.setLength(rawBytes + 1025 * 16)
+            dbk.writeBytes("[I]JFFS2TOP:")
+            dbk.writeInt(Integer.reverseBytes(0x680000))
+            for (physical in 0 until 1024) {
+                dbk.seek(recordAt(physical))
+                dbk.writeInt(Integer.reverseBytes(physical * dataBlockBytes))
+                dbk.writeBytes(if (physical == 3) "[GL]" else "[GP]")
+            }
+            dbk.seek(recordAt(3) + 16)
+            for (page in 0 until 64) dbk.write(block, page * pageBytes, dataBytes)
+            for (page in 0 until 64) dbk.write(block, page * pageBytes + dataBytes, pageBytes - dataBytes)
+        }
+        assertNull(ZaurusImages.portableError(folder, saved = false, device = device))
+        RandomAccessFile(nand, "rw").use { dbk ->
+            dbk.seek(recordAt(1023) + 4)
+            dbk.writeBytes("JUNK")
+        }
+        assertNotNull(ZaurusImages.portableError(folder, saved = false, device = device))
+        File(folder, ZaurusImages.CF).writeBytes(ByteArray(512))
+        assertEquals("This Zaurus has no internal CF slot.", ZaurusImages.portableError(folder, saved = true, device = device))
+        assertTrue(File(folder, ZaurusImages.CF).delete())
+        RandomAccessFile(nand, "rw").use { dbk ->
+            dbk.seek(recordAt(1023) + 4)
+            dbk.writeBytes("[GP]")
+            dbk.seek(recordAt(3) + 16 + 16 * dataBytes + 0x30)
+            dbk.write("SL-C3200\u0000".toByteArray())
+        }
+        assertNotNull(ZaurusImages.portableError(folder, saved = false, device = device))
     }
 
     @Test fun zaurusImportRejectsOversizedIdentity() {

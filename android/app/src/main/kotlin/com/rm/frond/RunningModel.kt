@@ -193,6 +193,27 @@ class RunningModel(
         return waitingForGdb
     }
 
+    // A job on the link the core can cancel (psion-sync, a Psion backup, restore or copy): Busy shows label, and its
+    // Cancel runs cancel.
+    @Volatile private var linkCancel: (() -> Unit)? = null
+
+    fun beginLinkJob(label: String, cancel: () -> Unit): Boolean {
+        if (busy != null) return false
+        busy = label
+        progress = null
+        canCancelFiles = true
+        cancellingFiles = false
+        linkCancel = cancel
+        return true
+    }
+
+    fun endLinkJob() {
+        linkCancel = null
+        busy = null
+        canCancelFiles = false
+        cancellingFiles = false
+    }
+
     fun job(label: String, failTitle: String, cancellable: Boolean = false, work: (SdCard) -> Unit) {
         val c = card ?: return
         if (busy != null || waiting()) return
@@ -270,6 +291,11 @@ class RunningModel(
 
     fun cancelFiles() {
         if (!canCancelFiles || cancellingFiles) return
+        linkCancel?.let {
+            cancellingFiles = true
+            activity.lifecycleScope.launch(Dispatchers.IO) { it() }
+            return
+        }
         cardCancel?.let {
             it.set(true)
             cancellingFiles = true
@@ -592,7 +618,7 @@ class RunningModel(
             apps = withContext(Dispatchers.IO) {
                 try { RunningSheets.applications(d.list()) } catch (e: Exception) {
                     Log.w(FrondActivity.TAG, "application list: ${e.message}")
-                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The Palm is asleep"
+                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The device is asleep"
                     emptyList()
                 }
             }
@@ -683,7 +709,7 @@ class RunningModel(
             val list = withContext(Dispatchers.IO) {
                 try { d.list() } catch (e: Exception) {
                     Log.w(FrondActivity.TAG, "database list: ${e.message}")
-                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The Palm is asleep"
+                    if (e is PalmDatabases.Failed && e.code == "asleep") note = "The device is asleep"
                     emptyList()
                 }
             }
@@ -747,7 +773,8 @@ class RunningModel(
         }
     }
 
-    private val sessionId = Sessions.forPath(activity.applicationContext, FrondActivity.running?.session)?.id
+    // The running machine's session id, null when it has none.
+    internal val sessionId = Sessions.forPath(activity.applicationContext, FrondActivity.running?.session)?.id
     private fun machineSettings() = sessionId?.let { Sessions.read(activity.applicationContext, it)?.settings } ?: MachineSettings()
 
     // The physical switch is part of the guest session, independent of machine preferences.
@@ -816,27 +843,7 @@ class RunningModel(
             return
         }
         try {
-            Sessions.updateSettings(activity.applicationContext, id) { cur ->
-                var s = cur
-                if (next.size != old.size) s = s.copy(size = next.size)
-                if (next.smoothing != old.smoothing) s = s.copy(smoothing = next.smoothing)
-                if (next.showMips != old.showMips) s = s.copy(showMips = next.showMips)
-                if (next.contrast != old.contrast) s = s.copy(contrast = next.contrast, contrastSet = true)
-                if (next.speed != old.speed) s = s.copy(speed = next.speed)
-                if (next.sound != old.sound && device.sound) s = s.copy(sound = next.sound)
-                if (next.showKeyboard != old.showKeyboard) s = s.copy(showKeyboard = next.showKeyboard)
-                if (next.jogControls != old.jogControls) s = s.copy(jogControls = next.jogControls)
-                if (next.jogLandscape != old.jogLandscape) s = s.copy(jogLandscape = next.jogLandscape)
-                if (next.barMode != old.barMode) s = s.copy(barMode = next.barMode)
-                if (next.fastAudio != old.fastAudio && device.lowLatencyAudio) s = s.copy(fastAudio = next.fastAudio)
-                if (next.rumble != old.rumble) s = s.copy(rumble = next.rumble)
-                if (device.voiceKey && next.recordKey != old.recordKey) s = s.copy(recordKey = next.recordKey)
-                if (next.batteryMode != old.batteryMode) s = s.copy(batteryMode = next.batteryMode)
-                if (next.batteryLevel != old.batteryLevel) s = s.copy(batteryLevel = next.batteryLevel)
-                if (next.batteryCharging != old.batteryCharging) s = s.copy(batteryCharging = next.batteryCharging)
-                if (device.headphonesSupported && next.headphonesIn != old.headphonesIn) s = s.copy(headphonesIn = next.headphonesIn)
-                s
-            }
+            Sessions.updateSettings(activity.applicationContext, id) { cur -> mergeSettingsChange(cur, old, next, device) }
             settings = machineSettings()
             FrondActivity.running?.applyDisplay()
             FrondActivity.running?.applySpeed()
@@ -938,7 +945,7 @@ class RunningModel(
                 val list = l.request("db-list", timeoutSeconds = 30)
                 if (list.ok && !PalmDatabases.keyboardDriverInstalled(PalmDatabases.parseList(list.message)))
                     activity.runOnUiThread {
-                        alert = "No keyboard driver" to "Install Palm's Universal Wireless Keyboard driver 1.13 in the Palm and turn it on in Keyboard."
+                        alert = "No keyboard driver" to "Install Palm's Universal Wireless Keyboard driver 1.13 in the device and turn it on in Keyboard."
                     }
             }
             if (reply.ok) null else reply.message
@@ -1003,7 +1010,12 @@ class RunningModel(
     var beam by mutableStateOf(IrLink.status.value)
         private set
 
+    // Infrared Wait for a peer, as its relay says.
+    var beamRelay by mutableStateOf(IrRelay.status.value)
+        private set
+
     fun watchBeam() {
+        activity.lifecycleScope.launch { IrRelay.status.collect { beamRelay = it } }
         activity.lifecycleScope.launch {
             IrLink.status.collect {
                 val changed = it.active != beam.active
@@ -1029,6 +1041,8 @@ class RunningModel(
     // The serial port over a connection, as SerialLink says, and USB HotSync over the network, as its relay says.
     var serial by mutableStateOf(SerialLink.status.value)
         private set
+    var serialRelay by mutableStateOf(SerialRelay.status.value)
+        private set
     var usb by mutableStateOf(UsbLink.status.value)
         private set
 
@@ -1038,6 +1052,7 @@ class RunningModel(
 
     fun watchLinks() {
         activity.lifecycleScope.launch { SerialLink.status.collect { serial = it } }
+        activity.lifecycleScope.launch { SerialRelay.status.collect { serialRelay = it } }
         activity.lifecycleScope.launch { UsbLink.status.collect { usb = it } }
         activity.lifecycleScope.launch { DebugLink.status.collect { debugger = it } }
     }
@@ -1048,17 +1063,18 @@ class RunningModel(
         private set
 
     fun acceptSyncRoute(port: String, state: String) {
-        if (!SyncProtocol.cradleHotSync(device)) return
         val attached = state == "sync" || state.startsWith("sync ")
-        if (port == "serial") serialSync = attached
-        if (port == "usb") usbSync = attached
+        if (port == "serial" && SyncProtocol.cradleHotSync(device)) serialSync = attached
+        if (port == "usb" && SyncProtocol.usbHotSync(device)) usbSync = attached
     }
 
     fun readSyncPorts() {
-        if (!SyncProtocol.cradleHotSync(device)) return
+        val serialSupported = device.serialPort && SyncProtocol.cradleHotSync(device)
+        val usbSupported = SyncProtocol.usbHotSync(device)
+        if (!serialSupported && !usbSupported) return
         val l = link ?: return
         activity.lifecycleScope.launch {
-            for ((port, supported) in listOf("serial" to device.serialPort, "usb" to device.usb)) {
+            for ((port, supported) in listOf("serial" to serialSupported, "usb" to usbSupported)) {
                 if (!supported) continue
                 val reply = withContext(Dispatchers.IO) { l.request("$port-state", timeoutSeconds = 5) }
                 if (reply.ok) acceptSyncRoute(port, reply.message)
@@ -1074,7 +1090,7 @@ class RunningModel(
             activity.runOnUiThread { settings = settings.copy(serial = choice) }
             if (InfraredChoice.linkId(choice) != null) FrondActivity.running?.askLocalNetwork()
             SerialLink.apply(activity.applicationContext, l, choice, name, device.label,
-                attachedSync = attachedSync, modemSync = sessionId != null)
+                attachedSync = attachedSync, modemSync = sessionId != null && device.runs68k)
                 .also { if (device.serialKeyboard) activity.runOnUiThread { FrondActivity.running?.readKeyboard() } }
         }
     }
@@ -1631,6 +1647,19 @@ class RunningModel(
     var internal by mutableStateOf<InternalFiles?>(null)
         private set
 
+    // A Psion's C: drive over the dock's PLP link: Files…, Install, Back up and Restore.
+    val psion: PsionFiles? = if (device.epoc && link != null) PsionFiles(activity, link, object : PsionFiles.Jobs {
+        override fun beginLinkJob(label: String, cancel: () -> Unit) = this@RunningModel.beginLinkJob(label, cancel)
+        override fun relabelLinkJob(label: String) { if (linkCancel != null) busy = label }
+        override fun endLinkJob() = this@RunningModel.endLinkJob()
+    }) {} else null
+
+    fun openPsion() {
+        val p = psion ?: return
+        if (busy != null || waiting() || p.path != null) return
+        p.show()
+    }
+
     fun openInternal() {
         val d = databases ?: return
         if (busy != null || waiting() || internal != null) return
@@ -1651,3 +1680,27 @@ class RunningModel(
 
 // Card folders the file view offers a shortcut to when they exist.
 private val SHORTCUTS = listOf("/PALM/Launcher", "/DCIM")
+
+// What the running sheet changed (next against old) laid onto the saved settings.
+internal fun mergeSettingsChange(cur: MachineSettings, old: MachineSettings, next: MachineSettings, device: Device): MachineSettings {
+    var s = cur
+    if (next.size != old.size) s = s.copy(size = next.size)
+    if (next.smoothing != old.smoothing) s = s.copy(smoothing = next.smoothing)
+    if (next.showMips != old.showMips) s = s.copy(showMips = next.showMips)
+    if (next.contrast != old.contrast) s = s.copy(contrast = next.contrast, contrastSet = true)
+    if (next.speed != old.speed) s = s.copy(speed = next.speed)
+    if (next.sound != old.sound && device.sound) s = s.copy(sound = next.sound)
+    if (next.showKeyboard != old.showKeyboard) s = s.copy(showKeyboard = next.showKeyboard)
+    if (next.jogControls != old.jogControls) s = s.copy(jogControls = next.jogControls)
+    if (next.jogLandscape != old.jogLandscape) s = s.copy(jogLandscape = next.jogLandscape)
+    if (next.barMode != old.barMode) s = s.copy(barMode = next.barMode)
+    if (next.fastAudio != old.fastAudio && device.lowLatencyAudio) s = s.copy(fastAudio = next.fastAudio)
+    if (next.rumble != old.rumble) s = s.copy(rumble = next.rumble)
+    if (next.psionModel != old.psionModel) s = s.copy(psionModel = next.psionModel)
+    if (device.voiceKey && next.recordKey != old.recordKey) s = s.copy(recordKey = next.recordKey)
+    if (next.batteryMode != old.batteryMode) s = s.copy(batteryMode = next.batteryMode)
+    if (next.batteryLevel != old.batteryLevel) s = s.copy(batteryLevel = next.batteryLevel)
+    if (next.batteryCharging != old.batteryCharging) s = s.copy(batteryCharging = next.batteryCharging)
+    if (device.headphonesSupported && next.headphonesIn != old.headphonesIn) s = s.copy(headphonesIn = next.headphonesIn)
+    return s
+}

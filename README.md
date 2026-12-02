@@ -2,11 +2,11 @@
 
 Frond is a PDA emulator for Linux and Android, for running apps and games and writing your own. There are builds for Windows and macOS too, untested.
 
-It runs Palm OS devices from the Palm III to the T|X, the Sony CLIÉs, the AlphaSmart Dana and the Tapwave Zodiac, and the HP iPAQ rx1950 on Windows Mobile 5, with sound, memory cards, infrared, Bluetooth, application install, PIM sync, printing, networking and saved sessions. The table below shows what each one has. Some peripherals are still in progress and more devices are on the way.
+It runs Palm OS, Windows Mobile, Psion EPOC and Sharp Zaurus Linux devices so far, with sound, cards, infrared, Bluetooth, sync, networking and saved sessions. The table below shows each one and what it has.
 
-It's built on [CloudpilotEmu](https://github.com/cloudpilot-emu/cloudpilot-emu) and [uARM](https://github.com/uARM-Palm/uARM), but expands on them by supporting new devices, increasing speed of emulation, and offering more options for simulating attached hardware/integrated peripherals. You need your own firmware for each device, none is included.
+Frond started as a fork of [CloudpilotEmu](https://github.com/cloudpilot-emu/cloudpilot-emu) (and [uARM](https://github.com/uARM-Palm/uARM)) but has since grown much larger in scope. Frond now emulates many devices beyond Palm OS, sports a customized version of the Dynarmic JIT, simulates a wide variety of peripherals and attached devices, provides a unified syncronization manager for PIM/application management, and more.
 
-You can run multiple devices on one computer (Linux only for now) - or multiple phones - and link them together over virtual infrared or Bluetooth, connect to the internet with a virtual modem or simulated WIFI connection, install an IR keyboard driver and work on your screenplay, etc. This project is fueled by nostalgia and I want to play with the things I remember, as I remember them, while also trying things I knew of back then but never saw in person.
+You need your own firmware for each device, none is included.
 
 Let me know what works, what doesn't, and what you'd like in #frond [on my discord](https://discord.gg/9Wun47jGC6) - or open an issue here.
 
@@ -36,6 +36,11 @@ Dan
     <td align="center" colspan="3"><img src="doc/images/desktop-zodiac.png" height="260" alt="The Tapwave Zodiac home screen on Linux" /><br>Tapwave Zodiac, on Linux</td>
     <td align="center"><img src="doc/images/desktop-rx1950.png" height="260" alt="The iPAQ rx1950's Windows Mobile 5 Start screen on Linux" /><br>iPAQ rx1950, on Linux</td>
   </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="doc/images/desktop-revo.png" height="300" alt="The Psion Revo's System screen with its keyboard, on Linux" /><br>Psion Revo, on Linux</td>
+    <td align="center"><img src="doc/images/desktop-zaurus.png" height="300" alt="The Qtopia Applications tab on the Sharp Zaurus SL-C3000, on Linux" /><br>Sharp Zaurus SL-C3000, on Linux</td>
+    <td align="center"><img src="doc/images/desktop-palmpilot.png" height="300" alt="The Applications screen on the PalmPilot Professional, on Linux" /><br>PalmPilot Professional, on Linux</td>
+  </tr>
 </table>
 
 - [Devices](#devices)
@@ -59,10 +64,16 @@ Dan
 | Palm T\|X | 5.4 | 320×480 colour | SD | yes | yes | yes | virtual Wi-Fi | USB, serial |
 | Tungsten E2 | 5.4 | 320×320 colour | SD | yes | yes | yes | Wi-Fi card | USB, serial |
 | Tungsten E3 | 5.4 | 320×480 colour | SD | yes | yes | | | USB, serial |
+| Zire 31 | 5.2 | 160×160 colour | SD | yes | yes | | | USB |
+| Palm Z22 | 5.4 | 160×160 colour | | speaker tones | yes | | | USB, IR |
 | Zire 72 | 5.2 | 320×320 colour | SD | yes | yes | yes | Wi-Fi card | USB |
 | Sony CLIÉ TG50 | 5.0 | 320×320 colour | Memory Stick | yes | yes | yes | | USB, serial |
 | Tapwave Zodiac 1 and 2 | 5.2 | 480×320 colour | two SD | yes | yes | yes | | USB, serial |
-| **Palm OS 3 and 4, 68k** | | | | | | | | |
+| **Palm OS 1 to 4, 68k** | | | | | | | | |
+| Pilot 1000 and 5000 | 1.0 | 160×160 grey | | piezo | | | | serial |
+| PalmPilot Personal | 2.0 | 160×160 grey | | piezo | | | | serial |
+| PalmPilot Professional | 2.0 | 160×160 grey | | piezo | | | PPP | serial |
+| Pilot and PalmPilot with Palm 2 MB Upgrade | 3.0 | 160×160 grey | | piezo | yes | | PPP | serial |
 | Palm III | 3.0, 3.3 or 4.1 | 160×160 grey | | piezo | yes | | PPP | serial |
 | Palm IIIx | 3.1, 3.5 or 4.1 | 160×160 grey | | piezo | yes | | PPP | serial |
 | Palm IIIe | 3.1 | 160×160 grey | | piezo | yes | | PPP | serial |
@@ -83,10 +94,21 @@ Dan
 | AlphaSmart Dana Wireless | 4.1 | 560×160 grey | two SD or MMC | yes | yes | | built in | |
 | **Windows Mobile, ARM** | | | | | | | | |
 | HP iPAQ rx1950 | Windows Mobile 5 | 240×320 colour | SD | yes | yes | | virtual Wi-Fi | ActiveSync, USB and serial |
+| **Psion EPOC, ARM** | | | | | | | | |
+| Psion Revo | EPOC R5 | 480×160 grey | | yes | yes | | IR phone or modem | PLP link |
+| Psion Revo Plus, Diamond Mako | EPOC R5 | 480×160 grey | | yes | yes | | IR phone or modem | PLP link |
+| Psion Revo 618c | EPOC R5, Chinese | 480×160 grey | | yes | yes | | IR phone or modem | PLP link |
+| **Linux, ARM** | | | | | | | | |
+| Sharp Zaurus SL-C3000 | Sharp Qtopia (Linux) | 640×480 colour | CF and SD | yes | yes | | CF network card, IR phone | USB |
+| Sharp Zaurus SL-C1000 | Sharp Qtopia (Linux) | 640×480 colour | CF and SD | yes | yes | | CF network card, IR phone | USB |
+| Sharp Zaurus SL-C3100 | Sharp Qtopia (Linux) | 640×480 colour | CF and SD | yes | yes | | CF network card, IR phone | USB |
+| Sharp Zaurus SL-C3200 | Sharp Qtopia (Linux) | 640×480 colour | CF and SD | yes | yes | | CF network card, IR phone | USB |
 
 - The ARM devices have two engines. Exact runs the device exactly and Fast is a JIT that runs quicker on a slow computer or phone. Pick one in each machine's [Settings](doc/using-frond.md#settings).
-- The 68k devices, from the Palm III to the m520, the Danas and the CLIÉ T415, run in their own runner, `frond-68k`, with the Exact engine only. Their networking is PPP over serial or the dial-up modem, see [68k Palm serial and PPP](doc/using-frond.md#68k-palm-serial-and-ppp).
+- The 68k devices, from the Pilot 1000 to the m520, the Danas and the CLIÉ T415, run in their own runner, `frond-68k`, with the Exact engine only. Models with networking use PPP over serial or the dial-up modem, see [68k Palm serial and PPP](doc/using-frond.md#68k-palm-serial-and-ppp).
 - The iPAQ rx1950 runs Windows Mobile 5. It installs CABs from its SD card and syncs over [ActiveSync](doc/using-frond.md#activesync).
+- The Psion Revos run EPOC R5. They install `.sis` files, back up and restore their C: drive and sync Contacts and Agenda over the PLP link, see [Psion Revo](doc/using-frond.md#psion-revo).
+- The Zaurus clamshells run Sharp's Qtopia on Linux. Each takes its own NAND backup. The SL-C3000, SL-C3100 and SL-C3200 also need an internal CF image, which Frond can build. See [Sharp Zaurus setup](doc/using-frond.md#sharp-zaurus-sl-c3000).
 
 What each device has, and what isn't done yet, is in [Availability and limits](doc/using-frond.md#availability-and-limits) and its [Device notes](doc/using-frond.md#device-notes).
 
@@ -129,13 +151,23 @@ These builds are made as is and I haven't tried them. Get them from [Releases](h
 | Palm T\|X | 16 MiB | 132 MiB raw dump, with spare bytes |
 | Tungsten E2 | 8 MiB | 34,603,008 bytes raw dump, optional |
 | Tungsten E3 | the modified 8 MiB E2 ROM | optional |
+| Zire 31 | 3,997,696 bytes | none |
+| Palm Z22 | | 34,603,008-byte raw boot dump, with spare bytes |
 | Zire 72 | 14,942,208 bytes | none |
 | Sony CLIÉ TG50 | 13,041,664 bytes | none |
 | Tapwave Zodiac 1 and 2 | the 8,192,000 byte ROM, or Tapwave's Zodiac 1.1 update (the zip or the PRC in it) | none |
+| Pilot 1000 and 5000 | the same 512 KiB Palm OS 1.0 ROM, choose the model for its RAM size | none |
+| PalmPilot Personal and Professional | one 1 MiB Palm OS 2.0 ROM for the chosen model | none |
+| Pilot and PalmPilot with Palm 2 MB Upgrade | the upgrade card's Palm OS 3.0 ROM, choose the original Pilot or PalmPilot case | none |
 | Palm III, IIIx, IIIe, IIIxe, IIIc, V, Vx, m100 and m105 | one ROM file, 1.2 to 2.1 MB | none |
 | Palm m125, m130, m500, m505, m515, m520 and IBM WorkPad c500 | one ROM file, 2.4 to 4.2 MB | none |
 | AlphaSmart Dana and Dana Wireless | one ROM file, 6 MiB | none |
 | HP iPAQ rx1950 | `CEBL.nbf` from HP's WM5 ROM 1.01.00 ENG (264,794 bytes) | OS image: `CEOS.nbf` from the same ROM (67,095,130 bytes), or another OS `.nbf` |
+| Psion Revo and Revo Plus | one 8 MiB EPOC ROM file | none |
+| Psion Revo 618c | one 16 MiB EPOC ROM file | none |
+| Sharp Zaurus SL-C3000 | optional CS0 boot PROM dump | `SYSTC300.DBK` backup or raw NAND dump with spare bytes, plus a CF image or Sharp's HDD1 archive |
+| Sharp Zaurus SL-C1000 | optional CS0 dump for fonts | `SYSTC100.DBK` or raw NAND with spare bytes |
+| Sharp Zaurus SL-C3100 and SL-C3200 | optional CS0 dump for fonts | `SYSTC310.DBK`, `SYSTC320.DBK` or raw NAND with spare bytes, plus an internal CF image, Sharp HDD1 or TRIsoft SYSPART ZIP |
 
 Frond works out the device from the NOR and never changes your files. Which ROM each 68k device and the Zodiac take is in [Firmware and machines](doc/using-frond.md#firmware-and-machines).
 
@@ -218,4 +250,4 @@ Frond started as a solo project but grew almost right away and has turned into a
 
 Thank you to [palmtoplover777](https://github.com/dyharlan) especially as they have been a constant source of ideas, inspiration, hints, clues, and bug reports that have kept the project progressing. The Zodiac emulator would not have happened without their essential contributions.
 
-Thank you as well to [Gadgetoid](https://github.com/Gadgetoid) for their help with YMF768 fidelity work.
+Thanks as well to the authors of the [CERF](https://cerf.cx/) and [WindEmu](https://github.com/Treeki/WindEmu), and to [Gadgetoid](https://github.com/Gadgetoid), author of [sh3-emu](https://github.com/Gadgetoid/sh3-emu). Their work has been immensely helpful.

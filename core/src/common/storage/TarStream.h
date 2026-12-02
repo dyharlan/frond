@@ -48,9 +48,11 @@ class PeekReader : public Reader {
     explicit PeekReader(Reader& source) : source_(source) {}
     // True when the stream starts with gzip's 1f 8b.
     bool gzipped();
+    bool zipped();
     size_t read(uint8_t* data, size_t n) override;
 
    private:
+    bool startsWith(uint8_t first, uint8_t second);
     Reader& source_;
     uint8_t head_[2]{};
     size_t have_{0}, at_{0};

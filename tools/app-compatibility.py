@@ -12,11 +12,10 @@ Paths are relative to the manifest. All hashes are required. Unknown keys fail.
 Launch installs and launches; subsequent stages resume the previous saved state.
 Database interaction evidence must differ from launch; persistence/restore must
 retain the preceding exact records. Visual assertions always need human review.
-Use --device palm-tx (default), palm-e2, palm-zire-72 or sony-clie-tg50.
-E2 cold fixtures take nor and nand; Zire fixtures take nor only. Their
-cold boot completes calibration/setup before replay, using 320x320 screens and
-the 120-row silkscreen for input; TX keeps its existing 320x480 boot/replay flow.
-A fixture may instead be {mode:'cold-boot',nor:{path,sha256},nand:{path,sha256}}.
+Select the device with --device. Palm TX is the default.
+Cold fixtures take nor and nand for the E2, nor for the Zire 72, or boot_nand for the Palm Z22.
+The runner completes the device's setup before replay. Input coordinates cover its screen and silkscreen.
+A cold fixture has mode:'cold-boot' and each firmware input is a {path,sha256} object.
 Its cold-boot stage must request visual review; a restored session skips cold boot.
 launch.resume_app:true resumes a foreground fixture without installs or switching;
 this leaves fresh install/launch coverage untested. Only persistence may be skipped
@@ -147,7 +146,7 @@ def validate_replay(path, device='palm-tx'):
                     'Invalid pen coordinates')
             x, y = map(int, argument.split())
             require((x <= 479 and y <= 479) if device == 'palm-tx' else
-                    (x < 320 and y < runner.DEVICES[device]['input_height']),
+                    (x < runner.DEVICES[device]['width'] and y < runner.DEVICES[device]['input_height']),
                     'Pen coordinates out of bounds')
             controls += 1
         elif command in ('key-down', 'key-up'):
@@ -187,10 +186,9 @@ def validate_manifest(raw, base, device='palm-tx'):
                 'installs': [], 'stages': {}}
         fixture = app['fixture']
         if type(fixture) is dict and fixture.get('mode') == 'cold-boot':
-            keys(fixture, ('mode', 'nor') if device == 'palm-zire-72' else ('mode', 'nor', 'nand'))
-            item['fixture'] = {'mode': 'cold-boot', 'nor': identity(fixture['nor'], base)}
-            if 'nand' in fixture:
-                item['fixture']['nand'] = identity(fixture['nand'], base)
+            fields = ('boot_nand',) if device == 'palm-z22' else ('nor',) if device == 'palm-zire-72' else ('nor', 'nand')
+            keys(fixture, ('mode', *fields))
+            item['fixture'] = {'mode': 'cold-boot', **{field: identity(fixture[field], base) for field in fields}}
         else:
             item['fixture'] = identity(fixture, base)
         raw_boot = item['fixture'].get('mode') == 'cold-boot'
@@ -260,9 +258,9 @@ def all_inputs(plan):
     yield plan['core']
     for app in plan['apps']:
         if app['fixture'].get('mode') == 'cold-boot':
-            yield app['fixture']['nor']
-            if 'nand' in app['fixture']:
-                yield app['fixture']['nand']
+            for field in ('boot_nand', 'nor', 'nand'):
+                if field in app['fixture']:
+                    yield app['fixture'][field]
         else:
             yield app['fixture']
         yield from app['installs']
@@ -325,9 +323,9 @@ def execute_stage(plan, app, label, stage, source, directory, timeout, previous)
     argv += ['--app', app['app']] if label == 'launch' and not resume else ['--resume-app']
     expected = [{'path': plan['core']['snapshot'], 'sha256': plan['core']['sha256']}]
     if label == 'cold-boot':
-        for field in (f for f in ('nor', 'nand') if f in app['fixture']):
+        for field in (f for f in ('boot_nand', 'nor', 'nand') if f in app['fixture']):
             item = app['fixture'][field]
-            argv += ['--' + field, item['snapshot']]
+            argv += ['--' + field.replace('_', '-'), item['snapshot']]
             expected.append({'path': item['snapshot'], 'sha256': item['sha256']})
     else:
         argv += ['--session', str(source)]

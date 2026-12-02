@@ -14,6 +14,8 @@
 #ifndef EmUARTDragonball_h
 #define EmUARTDragonball_h
 
+#include <optional>
+
 #include "EmThreadSafeQueue.h"  // EmByteQueue
 
 // #define TRACE_UART_SYNC
@@ -132,7 +134,7 @@ class EmUARTDragonball {
     EmUARTDragonball(UART_Type, int uartNum);
     ~EmUARTDragonball(void);
 
-    void StateChanged(State&, Bool sendRxData);
+    void StateChanged(State&, Bool sendTxData, std::optional<bool> gpioRts = std::nullopt);
     void UpdateState(State&, Bool refreshRxData);
 
     void TransmitTxFIFO(EmTransportSerial*);

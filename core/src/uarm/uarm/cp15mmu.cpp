@@ -45,6 +45,7 @@ struct ArmCP15MMU {
 
     bool xscale, omap;
     bool arm920Bootstrap;
+    bool arm710;
     bool arm920IcacheIndexCompatibility;
     Arm920DataCache dataCache;
 
@@ -73,9 +74,77 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
 
     if (op1 != 0 || two) goto fail;  // CP15 only accessed with MCR/MRC with op1 == 0
 
+    if (cp15->arm710) {
+        // ARM710T registers 0-3, 5-8 (ARM710T datasheet, chapter 8). Every other form raises undefined, so a
+        // machine that stops on those shows what the guest tried.
+        if (Rx == 15) return false;
+        // Fast: control, TTB and domain writes drop the lean path's host pages (a TLB flush does through
+        // mmuTlbInvalidate, which the JIT tells from the rest and keeps the pages whose mapping stays), and they,
+        // TLB and cache writes its decoded lines, which Exact doesn't have.
+        if (!read && cpuArm920JitOn(cpu)) {
+            if (CRn == 1 || CRn == 2 || CRn == 3) cpuArm920LeanFlush(cpu);
+            if (CRn == 1 || CRn == 2 || CRn == 3 || CRn == 7 || CRn == 8) icacheArm920DropDecoded(cp15->ic);
+        }
+        if (CRn == 0 && read) {
+            cpuSetReg(cpu, Rx, cp15->cpuid);  // no cache type register: every form reads the main ID
+            return true;
+        }
+        if (CRn == 7 || CRn == 8) {
+            if (read || CRm != 7 || op2 > (CRn == 8 ? 1 : 0)) return false;
+            // The unified cache's tags for the cost model; fetches always read memory, so code needs nothing.
+            if (CRn == 7) cpuArm710CacheInvalidate(cpu);
+            // The model's TLB holds every page, so a single entry purge (op2 1) drops it all too.
+            else mmuTlbInvalidate(cp15->mmu);
+            return true;
+        }
+        if (CRm != 0 || op2 != 0) return false;
+        switch (CRn) {
+            case 1:
+                if (read) {
+                    cpuSetReg(cpu, Rx, cp15->control);
+                    return true;
+                }
+                // M, A, C, W, B, S and R are written; P, D and L read as one; the rest is ignored. Big
+                // endian isn't supported.
+                if (val & 0x80) return false;
+                val = (val & 0x30f) | 0x70;
+                if ((val ^ cp15->control) & 1)
+                    // The two instructions after the write were fetched with the old mapping.
+                    icacheArm710PrepareMmuSwitch(cp15->ic, cpuGetRegisters(cpu)[15],
+                                                 (cpuGetRegExternal(cpu, ARM_REG_NUM_CPSR) & ARM_SR_M) !=
+                                                     ARM_SR_MODE_USR);
+                cp15->control = val;
+                mmuSetS(cp15->mmu, (val & 0x100) != 0);
+                mmuSetR(cp15->mmu, (val & 0x200) != 0);
+                // TTB and M changes keep the TLB's entries until the guest flushes them.
+                mmuSetTTPArm920(cp15->mmu, val & 1 ? cp15->ttb : MMU_DISABLED_TTP);
+                return true;
+            case 2:
+                if (read) cpuSetReg(cpu, Rx, cp15->ttb);
+                else {
+                    cp15->ttb = val & 0xffffc000u;
+                    if (cp15->control & 1) mmuSetTTPArm920(cp15->mmu, cp15->ttb);
+                }
+                return true;
+            case 3:
+                if (read) cpuSetReg(cpu, Rx, mmuGetDomainCfg(cp15->mmu));
+                else mmuSetDomainCfg(cp15->mmu, val);
+                return true;
+            case 5:
+            case 6: {
+                auto& reg = CRn == 5 ? cp15->FSR : cp15->FAR;
+                if (read) cpuSetReg(cpu, Rx, reg);
+                else reg = CRn == 5 ? val & 0xff : val;
+                return true;
+            }
+        }
+        return false;
+    }
+
     if (cp15->arm920Bootstrap) {
         // DDI0151C 2.3: reject unmodelled forms before they can change CPU state.
         if (Rx == 15) return false;
+        const bool z22 = mmuArm920Z22BootCompatibility(cp15->mmu);
         // Control, TTB and domain writes can change any translation the Fast engine holds. The TLB operations
         // below flush it through mmuTlbInvalidate, which the JIT tells from the rest.
         if (!read && (CRn == 1 || CRn == 2 || CRn == 3)) cpuArm920LeanFlush(cpu);
@@ -96,8 +165,11 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
             // MMU off before it enters the OS. C requires translation-table memory attributes. Big endian
             // remains unsupported.
             val |= 0x78;
-            if ((val & ~0xc000737fu) ||
-                (val & 0xc0000000) == 0x80000000 || ((val & 4) && !(val & 1))) return false;
+            // Z22 SPL sets C while the MMU is still off. With no table attributes its early accesses bypass
+            // the data cache. Keep rejecting a transition that switches off M while leaving C set.
+            const bool earlyCache = !(cp15->control & 1) && z22;
+            if ((val & ~0xc000737fu) || (val & 0xc0000000) == 0x80000000 ||
+                ((val & 4) && !(val & 1) && !earlyCache)) return false;
             if ((val ^ cp15->control) & 1)
                 icacheArm920PrepareMmuSwitch(cp15->ic, cpuGetRegisters(cpu)[15],
                     (cpuGetRegExternal(cpu, ARM_REG_NUM_CPSR) & ARM_SR_M) != ARM_SR_MODE_USR);
@@ -149,7 +221,17 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
                 return true;
             }
         }
+        if (z22 && CRn == 15 && CRm == 1 && op2 == 0) {
+            // The Z22 saves and restores the shared firmware's XScale CPAR slot as zero.
+            if (read) cpuSetReg(cpu, Rx, 0);
+            return true;
+        }
         if (read) return false;
+        if (CRn == 7 && CRm == 2 && op2 == 5 && !(cp15->control & 1) && z22) {
+            // The shared Palm SPL asks XScale to allocate temporary D-cache lines here. On the Z22
+            // it uses local SRAM and the MMU is off, so there is no cache line to allocate.
+            return true;
+        }
         if (CRn == 7 && CRm == 5 && op2 == 2 && cp15->arm920IcacheIndexCompatibility) {
             // Undocumented on ARM920T: opt-in compatibility flushes the whole I-cache.
             icacheInvalGuest(cp15->ic);
@@ -161,7 +243,8 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
             return cp15->dataCache.maintain(val, true, true, CRm == 14);
         }
         if (CRn == 7 && op2 == 0 && (CRm == 5 || CRm == 6 || CRm == 7)) {
-            if (val) return false;
+            // Palm reset leaves c1 here. Z22 suspend leaves the interrupt register address in c7,c5,0.
+            if (val && !(z22 && (CRm == 5 || !(cp15->control & 1)))) return false;
             if (CRm != 5) cp15->dataCache.invalidate();
             if (CRm != 6) icacheInvalGuest(cp15->ic);
             return true;
@@ -264,6 +347,8 @@ static bool cp15prvCoprocRegXferFunc(struct ArmCpu* cpu, void* userData, bool tw
 #endif
                     mmuControlWrite(cp15->mmu, cacheOn, (tmp & 0x00000001UL) && !(val & 0x00000001UL));
                     if (clearCostHints) cpuCostHintClear(cp15->cpu);
+                    // C, W, Z and I read back as written, so a guest's read-modify-write keeps the caches on.
+                    cp15->control = (cp15->control & ~0x0000180CUL) | (val & 0x0000180CUL);
                     if (tmp & 0x00000001UL) {  // M bit
 
                         cp15->mmuSwitchCy = 2;
@@ -531,6 +616,22 @@ void cp15MMUConfigureArm920Bootstrap(struct ArmCP15MMU* cp15) {
     cpuSetPid(cp15->cpu, 0);
     mmuSetS(cp15->mmu, false);
     mmuSetR(cp15->mmu, false);
+}
+
+void cp15MMUConfigureArm710(struct ArmCP15MMU* cp15) {
+    cp15->arm710 = true;
+    cp15->control = 0x70;  // MMU, cache and write buffer off, little endian
+    cp15->mmuSwitchCy = 0;
+    cp15->ttb = 0;
+    cp15->FSR = cp15->FAR = cp15->IFSR = 0;
+    cpuClearSlowPath(cp15->cpu, SLOW_PATH_REASON_CP15);
+    icacheConfigureArm710(cp15->ic);
+    mmuSetArm710(cp15->mmu);
+    cpuSetVectorAddr(cp15->cpu, 0);
+    cpuSetPid(cp15->cpu, 0);
+    mmuSetS(cp15->mmu, false);
+    mmuSetR(cp15->mmu, false);
+    mmuSetTTPArm920(cp15->mmu, MMU_DISABLED_TTP);
 }
 
 void cp15MMUSetFaultStatus(struct ArmCP15MMU* cp15, uint32_t addr, uint_fast8_t faultStatus) {

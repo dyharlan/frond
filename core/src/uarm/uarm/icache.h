@@ -37,6 +37,11 @@ bool icacheArm920Word(struct icache* ic, uint32_t va, bool privileged,
                       uint_fast8_t* fsr, uint32_t* word);
 // DDI0151C 3.9: two prefetched ARM instructions can retain the old MMU mapping.
 void icacheArm920PrepareMmuSwitch(struct icache*, uint32_t nextPc, bool privileged);
+// ARM710T: fetches go straight to memory; the hook (or null) sees each word read, for the cost model.
+void icacheConfigureArm710(struct icache* ic);
+void icacheSetArm710FetchHook(struct icache* ic, void (*hook)(void* ctx, uint32_t va, bool cacheable), void* ctx);
+// The two words after the c1 write that switches the MMU, fetched with the old mapping.
+void icacheArm710PrepareMmuSwitch(struct icache* ic, uint32_t nextPc, bool privileged);
 bool icacheArm920ContinuationPending(const struct icache*);
 void icacheArm920Branch(struct icache*);
 // The ARM920 lines, replacement state and MMU-switch continuation, set without the side

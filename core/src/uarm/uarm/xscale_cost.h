@@ -25,7 +25,10 @@
 
 namespace cost {
 
-enum class Core : uint8_t { pxa25x, pxa27x, arm920t };
+enum class Core : uint8_t { pxa25x, pxa27x, arm920t, arm710t };
+
+// ARMv4T cores: no v5 instructions, and no XScale Thumb branch penalty.
+constexpr bool coreIsV4T(Core core) { return core == Core::arm920t || core == Core::arm710t; }
 
 // Instruction classes. Every class has a cost in every table.
 enum Class : uint8_t {
@@ -149,7 +152,36 @@ constexpr Table kArm920 = {
     /* paceOp */ 40,
 };
 
-constexpr const Table& tableFor(Core core) { return core == Core::arm920t ? kArm920 : kXscale; }
+// ARM710T (ARM7TDMI core), ARM7TDMI TRM (DDI 0029) chapter 7, in S, N and I cycles of one clock each, from
+// the cache (misses and the write buffer are arm710_cost.h's):
+//   data processing 1S, a register-specified shift 1I more, writing the PC 2S + 1N more (refill).
+//   MUL 1S + mI and MLA one more, m 1-4 by the size of Rs: m = 2, so 3 for both (one class). Long
+//   multiplies 1S + (m + 1)I and the accumulating ones one more: 4 and 5. S changes nothing.
+//   LDR 1S + 1N + 1I = 3, LDR to the PC 2S + 2N + 1I = 5. STR 2N = 2. SWP 1S + 2N + 1I = 4.
+//   LDM nS + 1N + 1I = n + 2, with the PC (n + 1)S + 2N + 1I = n + 4 (n counting the PC); STM
+//   (n - 1)S + 2N = n + 1.
+//   B, BL, BX 2S + 1N = 3. SWI 3, undefined 2S + 1I + 1N = 4 (one class: 3). MRS and MSR 1S.
+//   MCR 1S + 1C + 1I = 2 with no busy-wait, MRC 1S + 1C + 2I = 3 (counted as for any coprocessor).
+//   A condition that fails costs 1S. ARMv4T has no DSP multiplies, CLZ, LDRD, BLX or PLD: undefined.
+// No PACE on the Revo: its 68k op cost is the ARM920T's, never charged.
+constexpr Table kArm710 = {
+    {
+        /* dp */ 1, /* dpRegShift */ 2, /* dpPc */ 3, /* dpPcRegShift */ 4,
+        /* mul */ 3, /* mulS */ 3, /* mulLong */ 4, /* mulLongAcc */ 5, /* mulLongS */ 4,
+        /* dspMul */ 3, /* dspMulLong */ 3,
+        /* clzSat */ 3, /* load */ 3, /* loadPc */ 5, /* store */ 2, /* loadDouble */ 3, /* storeDouble */ 3,
+        /* swp */ 4, /* ldm */ 2, /* ldmPc */ 4, /* stm */ 1,
+        /* branch */ 3, /* branchExchange */ 3, /* thumbBlPrefix */ 1,
+        /* mrs */ 1, /* msr */ 1, /* msrControl */ 1, /* cp15 */ 2, /* cp15Read */ 3, /* cp14 */ 3,
+        /* dspAcc */ 3, /* dspAccWrite */ 3, /* wmmx */ 3, /* wmmxLoadStore */ 3, /* swi */ 3, /* exception */ 3,
+    },
+    /* ldmWord */ 1, /* ldmMin */ 2, /* ldmPcMin */ 5, /* conditionFailed */ 1,
+    /* paceOp */ 40,
+};
+
+constexpr const Table& tableFor(Core core) {
+    return core == Core::arm920t ? kArm920 : core == Core::arm710t ? kArm710 : kXscale;
+}
 
 constexpr unsigned popcount16(uint32_t v) {
     unsigned n = 0;
@@ -161,7 +193,7 @@ constexpr unsigned popcount16(uint32_t v) {
 // looked at: a failed one costs conditionFailed whatever its class.
 constexpr Class armClass(uint32_t w, Core core, unsigned& words) {
     words = 0;
-    const bool v5 = core != Core::arm920t;
+    const bool v5 = !coreIsV4T(core);
     if ((w >> 28) == 0xf) {  // unconditional space: BLX immediate and PLD on v5TE, nothing else
         if (v5 && (w & 0x0e000000u) == 0x0a000000u) return branchExchange;
         if (v5 && (w & 0x0d70f000u) == 0x0550f000u) return dp;
@@ -246,7 +278,7 @@ constexpr Class armClass(uint32_t w, Core core, unsigned& words) {
 constexpr Class thumbClass(uint32_t h, Core core, unsigned& words) {
     words = 0;
     h &= 0xffff;
-    const bool v5 = core != Core::arm920t;
+    const bool v5 = !coreIsV4T(core);
     switch (h >> 11) {
         case 0x08:
             if (!(h & 0x400)) {  // ALU operations
@@ -335,7 +367,7 @@ constexpr uint32_t armCost(uint32_t word, Core core) {
 
 // The XScale's extra cycle for a taken Thumb BX, BLX, POP {pc} or MOV/ADD pc (manual 10.4.11).
 constexpr uint32_t thumbPenalty(Class c, Core core) {
-    return core != Core::arm920t && (c == branchExchange || c == ldmPc || c == dpPc) ? 1 : 0;
+    return !coreIsV4T(core) && (c == branchExchange || c == ldmPc || c == dpPc) ? 1 : 0;
 }
 
 // Clocks for a 16-bit Thumb instruction whose condition passed (only conditional B has one).
@@ -363,9 +395,9 @@ constexpr uint32_t jitInstructionCost(bool thumb, uint32_t instruction, Core cor
 // thumbCost of every halfword, one table per core, built on first use.
 inline const uint8_t* thumbCostTable(Core core) {
     struct Tables {
-        uint8_t cost[3][65536];
+        uint8_t cost[4][65536];
         Tables() {
-            for (unsigned k = 0; k < 3; k++)
+            for (unsigned k = 0; k < 4; k++)
                 for (uint32_t h = 0; h < 65536; h++) cost[k][h] = uint8_t(thumbCost(h, Core(k)));
         }
     };

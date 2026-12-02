@@ -22,9 +22,11 @@ static void danaInventory();
 static void danaWirelessInventory();
 static void ezProfiles();
 static void palmIiiProfile();
+static void pilotProfiles();
 static void vzProfiles();
 static void t415();
 static void rx1950();
+static void psionRevo();
 // The VZ Palms: the m125, m500 and WorkPad c500, on the Dana's board.
 static bool vzPalm(const DeviceProfile5& p) { return p.board == DeviceBoard5::vz328 && !deviceTypeIsDana5(p.deviceType); }
 static void originalHz();
@@ -35,6 +37,7 @@ int main() {
     static_assert(int(DisplayMode::mode_480x720) == 8 && int(DisplayMode::mode_480x320) == 10);
     zodiac2();
     pickerGroups();
+    pilotProfiles();
     std::set<std::string> names;
     std::set<int> types;
     unsigned desktopCount = 0;
@@ -57,33 +60,47 @@ int main() {
         desktopCount += deviceProfileSupportsDesktop5(p.deviceType);
         assert(deviceProfileSupportsDesktop5(p.deviceType) ==
                (p.deviceType == deviceTypeTX || p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeZire72 ||
-                p.deviceType == deviceTypeTG50 || deviceTypeIsZodiac5(p.deviceType) || p.board == DeviceBoard5::ez328 ||
-                p.deviceType == deviceTypeFrankenE2 || p.board == DeviceBoard5::vz328 || p.deviceType == deviceTypeRx1950));
+                p.deviceType == deviceTypeZire31 || p.deviceType == deviceTypePalmZ22 ||
+                p.deviceType == deviceTypeTG50 || deviceTypeIsZodiac5(p.deviceType) ||
+                p.board == DeviceBoard5::ez328 ||
+                p.deviceType == deviceTypeFrankenE2 || p.board == DeviceBoard5::vz328 || p.deviceType == deviceTypeRx1950 ||
+                deviceTypeIsPsionRevo5(p.deviceType)));
         assert((p.deviceType == deviceTypeZire72) == (p.board == DeviceBoard5::pxa270Zire72));
+        assert((p.deviceType == deviceTypeZire31) == (p.board == DeviceBoard5::pxa255Zire31));
+        assert((p.deviceType == deviceTypePalmZ22) == (p.board == DeviceBoard5::s3c2410Z22));
+        if (p.deviceType == deviceTypePalmZ22) {
+            // IrDA with the infrared keyboard, no infrared phone (no PPP in its ROM), no serial port.
+            const auto& c = p.capabilities;
+            assert(c.infrared && c.keyboard && !c.irPhone && !c.serial && !c.modem && c.usb && !c.bluetooth);
+        }
         assert(deviceConfigurationGetNandSize(p.deviceType) == p.nandSize);
         assert(deviceConfigurationDefaultDisplayMode(p.deviceType) == p.defaultDisplay);
         for (uint32_t ram : {0u, 1u, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 24u << 20, 32u << 20, 64u << 20, 128u << 20, 1u << 31, UINT32_MAX}) {
             const bool expected = p.deviceType == deviceTypePV
                 ? ram >= (8u << 20) && (ram & (ram - 1)) == 0
-                : p.deviceType == deviceTypeTG50 ? ram == (16u << 20)
+                : (p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeZire31 || p.deviceType == deviceTypePalmZ22) ? ram == (16u << 20)
                 : p.board == DeviceBoard5::ez328 ? ram == p.minRam
                 : vzPalm(p) ? ram == p.minRam
                 : deviceTypeIsZodiac5(p.deviceType) ? ram == p.minRam
                 : p.deviceType == deviceTypeDana ? ram == (8u << 20)
                 : p.deviceType == deviceTypeDanaWireless ? ram == (16u << 20)
                 : p.deviceType == deviceTypeRx1950 ? ram == (32u << 20)
-                : p.deviceType == deviceTypeSpitz ? ram == (64u << 20)
+                : deviceTypeIsZaurus5(p.deviceType) ? ram == (64u << 20)
+                : p.deviceType == deviceTypePsionRevo ? ram == (8u << 20)
+                : deviceTypeIsPsionRevo5(p.deviceType) ? ram == (16u << 20)
                 : ram == (32u << 20) || (p.deviceType != deviceTypeTX && p.deviceType != deviceTypeZire72 && ram == (16u << 20));
             assert(deviceConfigurationSupportsRamSize(p.deviceType, ram) == expected);
         }
-        for (int mode : {INT_MIN, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, INT_MAX}) {
-            const bool expected = mode >= 1 && mode <= 11 &&
+        for (int mode : {INT_MIN, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, INT_MAX}) {
+            const bool expected = mode >= 1 && mode <= 12 &&
                 ((p.deviceType == deviceTypePV && mode <= 8) || mode == int(p.defaultDisplay));
             assert(deviceConfigurationDeviceSupportsDisplayMode(p.deviceType, DisplayMode(mode)) == expected);
         }
-        const size_t nor = p.norSize ? p.norSize : 256;
+        const bool nandBoot = p.detect == DeviceDetect5::nandBoot;
+        const size_t nor = nandBoot ? 0 : p.norSize ? p.norSize : 256;
         assert(deviceProfileValidateFirmware5(p.deviceType, nor, p.nandSize, false, true) == DeviceFirmwareError5::none);
-        assert(deviceProfileValidateFirmware5(p.deviceType, 0, p.nandSize, false, true) == DeviceFirmwareError5::norSize);
+        assert(deviceProfileValidateFirmware5(p.deviceType, nandBoot ? 1 : 0, p.nandSize, false, true) ==
+               DeviceFirmwareError5::norSize);
         assert(deviceProfileValidateFirmware5(p.deviceType, nor, p.nandSize + 1, true, false) == DeviceFirmwareError5::nandSize);
     }
     // The frontend reader recognises every card-header profile from the same public metadata.
@@ -120,7 +137,7 @@ int main() {
         nor.resize(at + 12);
         assert(!inspect().profile && !inspect().hasHeader);
     }
-    assert(desktopCount == 27 && names.size() == 31 && types.size() == 29);
+    assert(desktopCount == 38 && names.size() == 45 && types.size() == 43);
     assert(std::string(deviceName5(deviceTypeTX)) == "palm-tx" && std::string(deviceName5(deviceTypeE2)) == "palm-e2");
     assert(deviceProfileNamed5("palm-tx")->capabilities.serial && deviceProfileNamed5("palm-e2")->capabilities.serial);
     // Unknown names are refused, including numbers, old ids, case and prefixes.
@@ -128,7 +145,7 @@ int main() {
         assert(!deviceProfileNamed5(name) && deviceTypeNamed5(name) == deviceTypeInvalid);
     }
     assert(!deviceProfileNamed5(nullptr) && !deviceName5(deviceTypeInvalid) && !deviceName5(99));
-    for (int id : {INT_MIN, -1, int(deviceTypeSpitz) + 1, 99, INT_MAX}) {
+    for (int id : {INT_MIN, -1, int(deviceTypeTerrier) + 1, 99, INT_MAX}) {
         assert(!deviceProfile5(id) && !deviceProfileSupportsDesktop5(id));
         assert(!deviceProfileSupportsRam5(id, 32u << 20));
         assert(!deviceProfileSupportsDisplay5(id, 6));
@@ -337,6 +354,19 @@ int main() {
             const RomInfo5 info(good.data(), good.size());
             assert(!info.NeedsNand() && !info.NeedsNandPatch() && info.GetRecommendedRamSize() == (32u << 20));
         }
+        constexpr uint32_t aZ22 = 0x615a3232;
+        constexpr size_t zire31Size = 0x3d0000;
+        std::vector<uint8_t> zire31(zire31Size);
+        card(zire31, 0, aZ22, 0x10000);
+        card(zire31, 0x20000, aZ22, zire31Size - 0x20000);
+        assert(check(zire31, deviceTypeZire31, true) == 0);
+        const RomInfo5 info31(zire31.data(), zire31.size());
+        assert(!info31.NeedsNand() && !info31.NeedsNandPatch() && !info31.SupportsNand());
+        assert(info31.GetRecommendedRamSize() == (16u << 20));
+        assert(deviceProfileValidateFirmware5(deviceTypeZire31, zire31.size(), 0, false, false) == DeviceFirmwareError5::none);
+        assert(deviceProfileValidateFirmware5(deviceTypeZire31, zire31.size() - 1, 0, false, false) == DeviceFirmwareError5::norSize);
+        assert(deviceProfileValidateFirmware5(deviceTypeZire31, zire31.size(), 1, false, true) == DeviceFirmwareError5::nandSize);
+        assert(!deviceProfileTakesArmRom5(deviceTypeZire72, info31.GetDeviceType()));
         // Cards that disagree, a wrong big card size, or a damaged small card are not the layout.
         assert(check(zire(aZ72, hspr, zireSize - 0x20000), deviceTypeZire72, false) == 0);
         assert(check(zire(aZ72, 0x12345678, zireSize - 0x20000), deviceTypeZire72, false) == 0);
@@ -373,16 +403,19 @@ int main() {
 
     for (const auto& p : deviceProfiles5)
         assert(p.capabilities.microphone == (p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeZire72 ||
-                                             p.deviceType == deviceTypeRx1950 || p.deviceType == deviceTypeSpitz));
+                                             p.deviceType == deviceTypeRx1950 || deviceTypeIsZaurus5(p.deviceType)));
     for (const auto& p : deviceProfiles5) assert(p.capabilities.backgroundPanel == (p.deviceType == deviceTypeTG50));
     // The snap-on modem: the III series and the V series connectors; the m100 series and the T415 (USB cradle) have none.
+    // The Revo's is an external one on the dock cable.
     for (const auto& p : deviceProfiles5)
         assert(p.capabilities.modem == ((p.board == DeviceBoard5::ez328 && p.art != DeviceArt::m100 && p.art != DeviceArt::m105) ||
-                                        (vzPalm(p) && p.deviceType != deviceTypeT415)));
+                                        (vzPalm(p) && p.deviceType != deviceTypeT415) || deviceTypeIsPsionRevo5(p.deviceType)));
     for (const auto& p : deviceProfiles5)
-        assert(p.capabilities.irPhone == (p.board == DeviceBoard5::ez328 || vzPalm(p) || p.deviceType == deviceTypeTX ||
+        assert(p.capabilities.irPhone == ((p.board == DeviceBoard5::ez328 && !deviceTypeIsPilot5(p.deviceType)) || vzPalm(p) || p.deviceType == deviceTypeTX ||
                                           p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeE2 ||
-                                          p.deviceType == deviceTypeZire72 || p.deviceType == deviceTypeSpitz || deviceTypeIsZodiac5(p.deviceType)));
+                                          p.deviceType == deviceTypeZire31 || p.deviceType == deviceTypeZire72 || deviceTypeIsZaurus5(p.deviceType) ||
+                                          deviceTypeIsZodiac5(p.deviceType) ||
+                                          deviceTypeIsPsionRevo5(p.deviceType)));
     for (const auto& p : deviceProfiles5) assert(p.capabilities.usbPrinter == deviceTypeIsDana5(p.deviceType));
     for (const auto& p : deviceProfiles5) assert(p.capabilities.usbWifi == (p.deviceType == deviceTypeDana));
     for (const auto& p : deviceProfiles5) assert(p.capabilities.builtInWifi == (p.deviceType == deviceTypeDanaWireless));
@@ -457,6 +490,7 @@ int main() {
     danaInventory();
     danaWirelessInventory();
     originalHz();
+    psionRevo();
 
     // Public header layout and IDs from RomInfo5, no dump data.
     for (auto hal : {0x68737072u, 0x446d4752u, 0x50765076u, 0x615a3732u, 0x12345678u}) {
@@ -572,17 +606,129 @@ static Device68kRomInfo5 inspect68k(const std::vector<uint8_t>& rom) {
     });
 }
 
+static void pilotProfiles() {
+    auto rom = rom68k(0x80000, 1, 0, 0, 0, 0x10c00220, 0);
+    assert(!inspect68k(rom).profile);
+    std::memcpy(rom.data() + 0x30, "Palm Computing", sizeof("Palm Computing"));
+    const auto pilot = inspect68k(rom);
+    assert(pilot.profile == deviceProfile5(deviceTypePilot1000));
+    assert(pilot.profile->minRam == 128u * 1024);
+    const auto& pilot5000 = *deviceProfile5(deviceTypePilot5000);
+    assert(pilot5000.minRam == 512u * 1024 && deviceProfileTakes68kRom5(pilot5000, pilot));
+    assert(!deviceProfileTakes68kRom5(*deviceProfile5(deviceTypeIIIx), pilot));
+
+    std::memcpy(rom.data() + 0x200, "PADHTAL Library", sizeof("PADHTAL Library"));
+    const auto personal = inspect68k(rom);
+    assert(personal.profile == deviceProfile5(deviceTypePilotPersonal));
+    assert(personal.profile->minRam == 512u * 1024 && !deviceProfileTakes68kRom5(pilot5000, personal));
+    std::memcpy(rom.data() + 0x300, "Net Library", sizeof("Net Library"));
+    const auto pro = inspect68k(rom);
+    assert(pro.profile == deviceProfile5(deviceTypePilotProfessional));
+    assert(pro.profile->minRam == 1024u * 1024 && !deviceProfileNetworkHotSync5(*pro.profile));
+    assert(!deviceProfileTakes68kRom5(*personal.profile, pro));
+
+    rom[0x0f] = 1;
+    assert(!inspect68k(rom).profile);
+
+    auto upgrade = rom68k(0x128000, 2, 0, 0, 0, 0x10c08226, 0x128000);
+    assert(inspect68k(upgrade).profile == deviceProfile5(deviceTypePalmIII));
+    std::memcpy(upgrade.data() + 0x200, "16C650A Serial Driver", sizeof("16C650A Serial Driver"));
+    std::memcpy(upgrade.data() + 0x300, "IrSerial Library", sizeof("IrSerial Library"));
+    const auto gordon = inspect68k(upgrade);
+    assert(gordon.profile == deviceProfile5(deviceTypePilot2MbUpgrade) && gordon.profile->minRam == 2u * 1024 * 1024);
+    assert(!deviceProfileTakes68kRom5(*deviceProfile5(deviceTypePalmIII), gordon));
+    const auto& originalGordon = *deviceProfile5(deviceTypePilotOriginal2MbUpgrade);
+    assert(originalGordon.minRam == gordon.profile->minRam && originalGordon.art == DeviceArt::pilot5000);
+    assert(deviceProfileTakes68kRom5(originalGordon, gordon));
+    assert(!deviceProfileTakes68kRom5(originalGordon, pilot));
+    // The Palm Portable Keyboard and Direct PPP follow the ROM: the Net Library is in the Professional and the upgrade ROM.
+    assert(deviceProfileSerialKeyboard5(deviceTypePilot2MbUpgrade) && deviceProfileSerialKeyboard5(deviceTypePilotOriginal2MbUpgrade));
+    assert(!deviceProfileDirectPpp5(deviceTypePilot1000) && !deviceProfileDirectPpp5(deviceTypePilot5000) &&
+           !deviceProfileDirectPpp5(deviceTypePilotPersonal) && deviceProfileDirectPpp5(deviceTypePilotProfessional) &&
+           deviceProfileDirectPpp5(deviceTypePilot2MbUpgrade) && deviceProfileDirectPpp5(deviceTypePilotOriginal2MbUpgrade) &&
+           deviceProfileDirectPpp5(deviceTypePalmIII) && !deviceProfileDirectPpp5(deviceTypeTX));
+}
+
 // Original's fallback clock before the guest sets one: the profile's CPU clock (312 MHz PXA270, 200 MHz
 // PXA25x, 416 MHz Spitz, 296.35 MHz S3C2442), 100 MHz for the rest (the 68k devices run their own clock).
 static void originalHz() {
     for (const auto& p : deviceProfiles5) {
         const bool pxa270 = p.deviceType == deviceTypeTX || p.deviceType == deviceTypeZire72;
-        const bool pxa25x = p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeFrankenE2 || p.deviceType == deviceTypeTG50;
+        const bool clock200 = p.deviceType == deviceTypeE2 || p.deviceType == deviceTypeFrankenE2 ||
+                           p.deviceType == deviceTypeTG50 || p.deviceType == deviceTypeZire31 ||
+                              p.deviceType == deviceTypePalmZ22;
         assert(deviceProfileOriginalHz5(p.deviceType) ==
-               (pxa270 ? 312000000u : pxa25x ? 200000000u : p.deviceType == deviceTypeRx1950 ? 296352000u :
-                p.deviceType == deviceTypeSpitz ? 416000000u : 100000000u));
+               (pxa270 ? 312000000u : clock200 ? 200000000u : p.deviceType == deviceTypeRx1950 ? 296352000u :
+                deviceTypeIsZaurus5(p.deviceType) ? 416000000u : deviceTypeIsPsionRevo5(p.deviceType) ? 36864000u : 100000000u));
     }
     assert(deviceProfileOriginalHz5(deviceTypeInvalid) == 100000000 && deviceProfileOriginalHz5(deviceTypeIIIx) == 100000000);
+}
+
+// Psion Revo: the Windermere board, run by frond from its ROM image (told by its EPOC header) and offered in
+// both apps' device lists, but not a Palm OS runner device.
+static void psionRevo() {
+    const auto* p = deviceProfileNamed5("psion-revo");
+    assert(p && p->deviceType == deviceTypePsionRevo && deviceProfile5(deviceTypePsionRevo) == p);
+    assert(p->board == DeviceBoard5::windermereRevo && p->detect == DeviceDetect5::epocRom && p->art == DeviceArt::revo);
+    assert(p->cohort == DeviceCohort5::epoc && p->support == DeviceSupport5::experimentalDesktop && p->group == DeviceGroup5::psion);
+    assert(p->frontend.available && deviceProfileSupportsDesktop5(p->deviceType));
+    assert(!deviceProfileRunnerEligible5(p->deviceType) && !deviceProfileRuns68k5(p->deviceType));
+    assert(deviceProfileOs5(*p) == DeviceOs5::epoc && std::string(deviceGroupName5(p->group)) == "Psion");
+    assert(std::find(std::begin(deviceGroups5), std::end(deviceGroups5), DeviceGroup5::psion) != std::end(deviceGroups5));
+    assert(p->norSize == (8u << 20) && p->nandSize == 0 && p->minRam == (8u << 20) && p->maxRam == (8u << 20));
+    assert(p->capabilities.infrared && p->capabilities.irPhone && p->capabilities.serial && p->capabilities.modem &&
+           p->capabilities.sound && !p->capabilities.microphone && !p->capabilities.fastAudio && !p->capabilities.network);
+    assert(!deviceProfileNetworkHotSync5(*p));
+    // Power is Esc (On); listed so the host's Power key and the Android bar's reach it.
+    assert(std::string(p->frontend.buttons) == "power");
+    const auto display = deviceConfigurationDisplayConfigForDevice(deviceTypePsionRevo, DisplayMode::mode_480x160);
+    assert(display.width == 480 && display.height == 160 && display.graffitiHeight == 50);
+    assert(deviceConfigurationDisplayConfigForMode(DisplayMode::mode_480x160).graffitiHeight == 0);
+
+    std::vector<uint8_t> rom(8u << 20);
+    put32(rom, 0, 0xea00003e);
+    put32(rom, 4, 0xea0003cc);
+    put32(rom, 0x8c, 0x50000000);
+    put32(rom, 0x90, uint32_t(rom.size()));
+    assert(deviceProfileEpocRom5(rom.data(), rom.size()) == DeviceEpocRom5::revo);
+    assert(deviceProfileEpocRom5(rom.data(), rom.size() - 1) == DeviceEpocRom5::none);
+    assert(deviceProfileEpocRom5(nullptr, rom.size()) == DeviceEpocRom5::none);
+    for (size_t at : {0, 4, 0x8c, 0x90}) {
+        auto bad = rom;
+        bad[at] ^= 1;
+        assert(deviceProfileEpocRom5(bad.data(), bad.size()) == DeviceEpocRom5::none);
+    }
+    rom.resize(16u << 20);
+    assert(deviceProfileEpocRom5(rom.data(), rom.size()) == DeviceEpocRom5::none);
+    put32(rom, 0x90, uint32_t(rom.size()));
+    assert(deviceProfileEpocRom5(rom.data(), rom.size()) == DeviceEpocRom5::revo618c);
+
+    // The Revo Plus (16 MB of DRAM, the Revo's ROMs) and the 618c (16 MB ROM and DRAM): their own devices in
+    // the Psion group. Each ROM size goes to its own devices only.
+    const auto* plus = deviceProfileNamed5("psion-revo-plus");
+    const auto* r618c = deviceProfileNamed5("psion-revo-618c");
+    assert(plus && plus->deviceType == deviceTypePsionRevoPlus && r618c && r618c->deviceType == deviceTypePsionRevo618c);
+    for (const auto* q : {p, plus, r618c}) {
+        assert(deviceTypeIsPsionRevo5(q->deviceType) && q->board == DeviceBoard5::windermereRevo && q->art == DeviceArt::revo);
+        assert(q->detect == DeviceDetect5::epocRom && q->group == DeviceGroup5::psion && q->frontend.available);
+        assert(deviceProfileOs5(*q) == DeviceOs5::epoc && !deviceProfileRunnerEligible5(q->deviceType) && q->cpuHz == 36864000);
+        const auto& c = q->capabilities;
+        assert(c.keyboard && c.serial && c.infrared && c.irPhone && c.modem && c.sound && c.ledColours == 2);
+        assert(!c.network && !c.usb && !c.bluetooth && !c.fastAudio && !c.microphone && !deviceProfileNetworkHotSync5(*q));
+    }
+    assert(plus->norSize == (8u << 20) && plus->minRam == (16u << 20) && plus->maxRam == (16u << 20));
+    assert(r618c->norSize == (16u << 20) && r618c->minRam == (16u << 20) && r618c->maxRam == (16u << 20));
+    assert(!deviceTypeIsPsionRevo5(deviceTypeSpitz) && !deviceTypeIsPsionRevo5(deviceTypeInvalid));
+    assert(deviceProfileEpocDevice5(DeviceEpocRom5::revo) == deviceTypePsionRevo);
+    assert(deviceProfileEpocDevice5(DeviceEpocRom5::revo618c) == deviceTypePsionRevo618c);
+    assert(deviceProfileEpocDevice5(DeviceEpocRom5::none) == deviceTypeInvalid);
+    for (const auto& q : deviceProfiles5) {
+        const int32_t t = q.deviceType;
+        assert(deviceProfileTakesEpocRom5(t, DeviceEpocRom5::revo) == (t == deviceTypePsionRevo || t == deviceTypePsionRevoPlus));
+        assert(deviceProfileTakesEpocRom5(t, DeviceEpocRom5::revo618c) == (t == deviceTypePsionRevo618c));
+        assert(!deviceProfileTakesEpocRom5(t, DeviceEpocRom5::none));
+    }
+    std::cout << "PASS: Psion Revo profile and EPOC ROM detection\n";
 }
 
 // Palm IIIx: an ez328 board for frond-68k on the desktop, told from its ROM's big-endian card header alone.
@@ -1163,13 +1309,13 @@ static void pickerGroups() {
     std::set<DeviceGroup5> used;
     for (const auto& p : deviceProfiles5) {
         // The Zaurus has its own setup and is offered with the staged profile.
-        if (!p.frontend.available && p.deviceType != deviceTypeSpitz) continue;
+        if (!p.frontend.available && !deviceTypeIsZaurus5(p.deviceType)) continue;
         if (!known.count(p.group) || !*deviceGroupName5(p.group)) {
             std::cerr << p.name << " has no picker group\n";
             assert(false);
         }
         const unsigned year = p.released / 100, month = p.released % 100;
-        if (year < 1998 || year > 2010 || month < 1 || month > 12) {
+        if (year < 1996 || year > 2010 || month < 1 || month > 12) {
             std::cerr << p.name << " has no release date\n";
             assert(false);
         }

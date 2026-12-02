@@ -52,6 +52,7 @@ enum class ChunkType : uint32_t {
     wm8750 = 0x02c4,
     spitzRemote = 0x02c5,
     spitzOhci = 0x02c6,
+    max7310 = 0x02c7,
     pxa27xPmuCycleCounter = 0x02d0,
 
     pvIc = 0x1000,

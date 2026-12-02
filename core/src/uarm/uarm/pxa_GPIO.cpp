@@ -42,6 +42,10 @@ struct PxaGpio {
     bool (*polledInputRead)(void*);
     void* polledInputContext;
     unsigned polledInputPin;
+    // A pin a peripheral drives through its alternate function (Spitz VSYNC on L_FCLK), read whatever its direction.
+    bool (*drivenRead)(void*);
+    void* drivenContext;
+    unsigned drivenPin;
     bool holdOutputs;
     uint32_t heldDirs[4], heldLatches[4];
 
@@ -61,7 +65,12 @@ struct PxaGpio {
 };
 
 static uint32_t pxaGpioPrvReadLevels(const PxaGpio* gpio, unsigned bank) {
-    const uint32_t levels = gpio->levels[bank];
+    uint32_t levels = gpio->levels[bank];
+    // The driven pin only shows in reads: the kernel polls it, so it never reaches levels or raises edges.
+    if (gpio->drivenRead && gpio->drivenPin / 32 == bank) {
+        const uint32_t bit = 1u << (gpio->drivenPin % 32);
+        levels = gpio->drivenRead(gpio->drivenContext) ? levels | bit : levels & ~bit;
+    }
     if (!gpio->polledInputRead || gpio->polledInputPin / 32 != bank) return levels;
     const uint32_t bit = 1u << (gpio->polledInputPin % 32);
     const auto* dirs = gpio->holdOutputs ? gpio->heldDirs : gpio->dirs;
@@ -455,12 +464,21 @@ void pxaGpioSetPolledInput(PxaGpio* gpio, unsigned pin, bool (*read)(void*), voi
     gpio->polledInputPin = pin;
 }
 
+void pxaGpioSetDrivenPin(PxaGpio* gpio, unsigned pin, bool (*read)(void*), void* context) {
+    if (pin >= gpio->nGpios) return;
+    gpio->drivenRead = read;
+    gpio->drivenContext = context;
+    gpio->drivenPin = pin;
+}
+
 bool pxaGpioPeekLevel(const PxaGpio* gpio, uint32_t pa, uint32_t* value) {
     // GPLR0-2 at +0, +4 and +8, and GPLR3 at +0x100.
     const uint32_t at = pa - PXA_GPIO_BASE;
     if (at != 0x100 && (at > 8 || (at & 3))) return false;
     const unsigned bank = at == 0x100 ? 3 : at >> 2;
     if (gpio->polledInputRead && gpio->polledInputPin / 32 == bank) return false;
+    // The driven pin follows time, not scheduler events, and a peek gives the whole word, so its bank is refused.
+    if (gpio->drivenRead && gpio->drivenPin / 32 == bank) return false;
     *value = gpio->levels[bank];
     return true;
 }

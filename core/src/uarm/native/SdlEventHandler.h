@@ -151,6 +151,9 @@ class SdlEventHandler {
     // The profile for keys, the stick and the game controller: the device's own, even while its art is left out.
     const DeviceControlProfile* inputControls;
     bool followsDevice{false};
+    // The Psion Revo: the host keyboard is its keyboard (revoHostKey), Ctrl shortcuts go to the guest.
+    KeyId RevoFallback(KeyId key) const;
+    bool revo{false};
     DeviceControlView controlView;
     KeyId pointerKey{keyInvalid};
     // The pointer holding the stick, and arrow keys standing in for it (up, down, left, right).

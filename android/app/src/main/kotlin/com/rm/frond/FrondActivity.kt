@@ -43,6 +43,8 @@ import java.io.File
 open class FrondActivity : SDLActivity() {
     private lateinit var link: ControlLink
     private var sessionPath: String? = null
+    // The running machine's session id, for its controller map.
+    private var machineId: String? = null
     @Volatile private var leaving = false
     @Volatile private var quitSent = false
     // Set when the final save on leaving succeeded: a linked card then goes back to Cards.
@@ -258,13 +260,16 @@ open class FrondActivity : SDLActivity() {
             cameraPermissionGranted = savedInstanceState.getBoolean(STATE_CAMERA_GRANTED)
         // The core names a new machine's file on its first save, so an older path may not be the one in use.
         sessionPath = Sessions.resolve(this, intent?.getStringExtra(EXTRA_SESSION))
-        machineSettings = Sessions.forPath(this, sessionPath)?.settings ?: MachineSettings()
+        Sessions.forPath(this, sessionPath).let {
+            machineSettings = it?.settings ?: MachineSettings()
+            machineId = it?.id
+        }
         recordKey = machineSettings.recordKey
         val device = launchDevice()
         runningDevice = device.unresolvedFirmware()
         settings = machineSettings.applyTo(Settings.from(this, intent))
         sound = launchDevice().sound && settings.sound
-        display = machineSettings.displayArgument(tg50Controls = launchDevice().id == "sony-clie-tg50", jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd, touchHidden = launchTouchHidden())
+        display = machineSettings.displayArgument(tg50Controls = launchDevice().keyboardChoice, jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd, touchHidden = launchTouchHidden())
         requestedOrientation = orientationRequest()
         midiOutId = midiOutDevice()
         File(filesDir, START_ERROR).delete()
@@ -349,17 +354,19 @@ open class FrondActivity : SDLActivity() {
         val infraredPrinter = machineSettings.infrared == InfraredChoice.PRINTER && launchDevice().infrared
         val infraredSync = machineSettings.infrared == InfraredChoice.SYNC_MANAGER && launchDevice().infrared &&
             SyncProtocol.forDevice(launchDevice()) == SyncProtocol.HOT_SYNC
-        val infraredLink = InfraredChoice.linkId(machineSettings.infrared) != null || infraredPhone || infraredPrinter || infraredSync
+        val infraredListen = InfraredChoice.listen(machineSettings.infrared) != null && launchDevice().infrared
+        val infraredLink = InfraredChoice.linkId(machineSettings.infrared) != null || infraredPhone || infraredPrinter || infraredSync || infraredListen
         val serialModem = machineSettings.serial == InfraredChoice.MODEM && launchDevice().modem
-        val serialPpp = machineSettings.serial == InfraredChoice.PPP && launchDevice().runs68k && launchDevice().serialPort
+        val serialPpp = machineSettings.serial == InfraredChoice.PPP && launchDevice().directPpp && launchDevice().serialPort
         val serialSync = machineSettings.serial == InfraredChoice.SYNC_MANAGER &&
             launchDevice().serialPort && SyncProtocol.cradleHotSync(launchDevice())
         val serialWired = InfraredChoice.linkId(machineSettings.serial) != null && launchDevice().serialPort
         val serialKeyboard = machineSettings.serial == InfraredChoice.KEYBOARD && launchDevice().serialKeyboard
-        val serialLink = serialWired || serialModem || serialPpp || serialSync || serialKeyboard
+        val serialListen = InfraredChoice.listen(machineSettings.serial) != null && launchDevice().serialPort
+        val serialLink = serialWired || serialModem || serialPpp || serialSync || serialKeyboard || serialListen
         val bluetoothLink = machineSettings.bluetooth != BluetoothChoice.OFF && launchDevice().bluetooth
         if (infraredLink || serialLink || bluetoothLink) {
-            if ((infraredLink && !infraredPhone && !infraredPrinter && !infraredSync) || serialWired || InfraredChoice.linkId(machineSettings.bluetooth) != null) askLocalNetwork()
+            if ((infraredLink && !infraredPhone && !infraredPrinter && !infraredSync && !infraredListen) || serialWired || InfraredChoice.linkId(machineSettings.bluetooth) != null) askLocalNetwork()
             link.whenConnected {
                 Thread({
                     val session = Sessions.forPath(applicationContext, sessionPath)
@@ -368,7 +375,7 @@ open class FrondActivity : SDLActivity() {
                     else if (infraredLink) IrLink.apply(applicationContext, link, machineSettings.infrared, name, launchDevice().label)
                         ?.let { Log.w(TAG, "infrared: $it") }
                     if (serialLink) SerialLink.apply(applicationContext, link, machineSettings.serial, name, launchDevice().label,
-                        modemSync = session != null)
+                        modemSync = session != null && launchDevice().runs68k)
                         ?.let { Log.w(TAG, "serial: $it") }
                     if (serialKeyboard) runOnUiThread { if (!leaving) readKeyboard() }
                     if (bluetoothLink) BluetoothLink.apply(applicationContext, link, machineSettings.bluetooth, name, launchDevice().label, session?.id)
@@ -408,11 +415,11 @@ open class FrondActivity : SDLActivity() {
             val prom = File(machineFolder, ZaurusImages.PROM)
             if (prom.isFile) arguments += listOf("--spitz-prom", prom.path)
         } else {
-            val nor = extras?.getString(EXTRA_NOR) ?: Firmware.nor(this, device).path
+            val nor = extras?.getString(EXTRA_NOR) ?: Firmware.primaryFirmware(this, device).path
             val nand = extras?.getString(EXTRA_NAND) ?: Firmware.nand(this, device).path
             arguments += device.coreFlags
             arguments += nor
-            if (File(nand).isFile) arguments += listOf("--nand", nand)
+            if (!device.nandBoot && File(nand).isFile) arguments += listOf("--nand", nand)
             if (extras?.getString(EXTRA_NOR) == null && Firmware.storedAnyFirmware(this, device)) arguments += "--any-firmware"
             // A new machine runs in its own folder, where cards above 128 MB live until the first save.
             if (!device.runs68k) session?.let { File(it).parentFile }?.takeIf { (it.isDirectory || it.mkdirs()) && it.canonicalFile != Sessions.folder(this).canonicalFile }?.let {
@@ -421,12 +428,12 @@ open class FrondActivity : SDLActivity() {
             // frond-68k links its cards by path from the machine's folder, which Add device's cards go into.
             if (device.linkedCards) session?.let { File(it).parentFile }?.takeIf { it.canonicalFile != Sessions.folder(this).canonicalFile }?.mkdirs()
         }
-        if (device.zaurus && machineFolder != null) {
+        if (device.zaurusHasInternalCf && machineFolder != null) {
             arguments += listOf("--microdrive", File(machineFolder, ZaurusImages.CF).path, "--microdrive-writable")
-            if (machineSettings.engine == Engine.EXACT) arguments += listOf("--engine", "exact")
         }
+        if (device.coreDefaultsFast && machineSettings.engine == Engine.EXACT) arguments += listOf("--engine", "exact")
         arguments += machineSettings.arguments(soundSupported = launchDevice().sound,
-            tg50Controls = launchDevice().id == "sony-clie-tg50", jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd,
+            tg50Controls = launchDevice().keyboardChoice, jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd,
             touchHidden = launchTouchHidden(), headphonesSupported = launchDevice().headphonesSupported)
         if (launchDevice().isDana()) {
             arguments += listOf("--dana-view", machineSettings.danaView.argument() + " " + currentDanaEnvironment())
@@ -435,6 +442,7 @@ open class FrondActivity : SDLActivity() {
             arguments += listOf("--sync-folder", SyncNative.root(this).path, "--sync-machine", it.id)
         }
         arguments += listOf("--battery", battery.launchSpec())
+        arguments += machineSettings.psionModelArguments(launchDevice())
         if (launchDevice().zodiac) {
             arguments += machineSettings.musicArguments(File(machineSettings.soundFont).isFile, midiOutId)
             arguments += machineSettings.directStickArguments()
@@ -522,7 +530,7 @@ open class FrondActivity : SDLActivity() {
     // device. Runs on SDL's thread.
     private fun fastAudioQualified(): Boolean {
         val device = launchDevice()
-        val nor = File(intent?.getStringExtra(EXTRA_NOR) ?: Firmware.nor(this, device).path)
+        val nor = File(intent?.getStringExtra(EXTRA_NOR) ?: Firmware.primaryFirmware(this, device).path)
         return Firmware.fastAudioQualified(device, sessionPath?.let { File(it) }, nor)
     }
 
@@ -709,6 +717,13 @@ open class FrondActivity : SDLActivity() {
             else if (event.action == android.view.KeyEvent.ACTION_UP) holdRecord(false)
             return true
         }
+        // A phone key the Revo has no key for types its character on the Revo's keyboard instead.
+        if (launchDevice().epoc && !leaving && !ControllerMap.fromController(event)) {
+            RevoKeys.hardwareKey(event.keyCode, event.metaState, event.unicodeChar, RevoKeys.usKeyboard(launchDevice(), machineSettings.psionModel))?.let { key ->
+                if (event.action == android.view.KeyEvent.ACTION_DOWN) PalmKeyboard.press(key, RevoKeys.heldModifiers(event.metaState))
+                return true
+            }
+        }
         // Controller keys go to the Palm here and never reach SDL, so they don't also arrive as
         // keyboard keys. Unused ones are swallowed too, or Android turns B into Back.
         if (ControllerMap.fromController(event)) {
@@ -788,7 +803,7 @@ open class FrondActivity : SDLActivity() {
     private fun resolveRunningDevice() {
         val device = launchDevice()
         val session = sessionPath?.let { File(it) }
-        val nor = File(intent?.getStringExtra(EXTRA_NOR) ?: Firmware.nor(this, device).path)
+        val nor = File(intent?.getStringExtra(EXTRA_NOR) ?: Firmware.primaryFirmware(this, device).path)
         Thread({
             val resolved = Firmware.runningDevice(device, session, nor)
             runOnUiThread {
@@ -850,8 +865,8 @@ open class FrondActivity : SDLActivity() {
     // Picks up Settings > Controller edits made while this machine was running (onPause let go of every button).
     private fun reloadControllerMaps() {
         if (leaving || !::runningDevice.isInitialized) return
-        controller.replaceMap(ControllerMap.load(this, runningDevice))
-        zodiacPad?.replaceMap(ControllerMap.load(this, launchDevice()))
+        controller.replaceMap(ControllerMap.load(this, machineId, runningDevice, launchDevice()))
+        zodiacPad?.replaceMap(ControllerMap.load(this, machineId, launchDevice()))
     }
 
     private fun configureController(device: Device) {
@@ -859,14 +874,14 @@ open class FrondActivity : SDLActivity() {
         val buttons = PalmButtons(device, link, cacheDir)
         buttons.padAttached = padAttached
         palmButtons = buttons
-        controller = ControllerInput(ControllerMap.load(this, device), buttons::press)
+        controller = ControllerInput(ControllerMap.load(this, machineId, device, launchDevice()), buttons::press)
     }
 
     // Controller mapping for this device from Settings, and releases when a controller goes away.
     private fun addController() {
         configureController(runningDevice)
         if (launchDevice().zodiac) {
-            zodiacPad = ZodiacPad(ControllerMap.load(this, launchDevice()), ZodiacPad::push)
+            zodiacPad = ZodiacPad(ControllerMap.load(this, machineId, launchDevice()), ZodiacPad::push)
         }
         if (launchDevice().vibrate) {
             rumble = Rumble(this, notification = launchDevice().runs68k).also { it.enabled = machineSettings.rumble }
@@ -1063,7 +1078,8 @@ open class FrondActivity : SDLActivity() {
     private fun addKeyboard() {
         val layout = SDLActivity.getContentView() as? RelativeLayout ?: return
         if (!launchDevice().isDana()) {
-            val input = PalmKeyboard(this)
+            val us = RevoKeys.usKeyboard(launchDevice(), machineSettings.psionModel)
+            val input = if (launchDevice().epoc) PalmKeyboard(this) { RevoKeys.forText(it, us) } else PalmKeyboard(this)
             layout.addView(input, RelativeLayout.LayoutParams(1, 1))
             keyboard = input
         }
@@ -1147,7 +1163,7 @@ open class FrondActivity : SDLActivity() {
         if (launchDevice().isDana() && saved.danaView != (danaState?.view ?: machineSettings.danaView)) {
             changeDanaView(saved.danaView) { _, error -> if (error != null) Log.w(TAG, "dana-view: $error") }
         }
-        val wanted = saved.displayArgument(tg50Controls = launchDevice().id == "sony-clie-tg50", jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd, touchHidden = touchHidden)
+        val wanted = saved.displayArgument(tg50Controls = launchDevice().keyboardChoice, jogControls = launchDevice().jogControls, gamepadSupported = launchDevice().clieGamepad, m68k = launchDevice().runs68k, colourLcd = launchDevice().colourLcd, touchHidden = touchHidden)
         if (wanted == display) return
         display = wanted
         link.whenConnected {
@@ -1245,6 +1261,13 @@ open class FrondActivity : SDLActivity() {
     fun readKeyboard() {
         if (launchDevice().isDana()) {
             keyboardButton?.visibility = if (leaving || touchHidden) View.GONE else View.VISIBLE
+            return
+        }
+        // The Revo's keyboard is always there: the soft keyboard types on it.
+        if (launchDevice().epoc) {
+            keyboardAttached = true
+            bar.keyboardKey = true
+            syncCorner()
             return
         }
         if (!link.connectedOnce) {
@@ -1412,6 +1435,7 @@ open class FrondActivity : SDLActivity() {
         val scope = barOwner?.lifecycleScope ?: return
         if (bar.syncStarting || bar.syncRunning || menuModel?.busy != null || leaving) return
         bar.syncStarting = true
+        var linkJob = false
         val networkHotSync = protocol == SyncProtocol.HOT_SYNC && (menuModel?.device ?: launchDevice()).supportsNetworkHotSync()
         scope.launch {
             try {
@@ -1425,16 +1449,34 @@ open class FrondActivity : SDLActivity() {
                         link.request(protocol.startCommand, connection, timeoutSeconds = 10)
                     } else if (protocol == SyncProtocol.ACTIVE_SYNC) {
                         link.request(protocol.startCommand, PartnershipQuestion.START_ARGUMENT, timeoutSeconds = 10)
+                    } else if (protocol == SyncProtocol.PSION) {
+                        // The reply comes when the sync is over; Cancel in the busy dialog stops it.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            bar.syncStatus = "Syncing Contacts"
+                            linkJob = menuModel?.beginLinkJob("Syncing Contacts") { link.cancelFiles() } == true
+                        }
+                        link.request(protocol.startCommand, timeoutSeconds = 3600)
                     } else link.request(protocol.startCommand, timeoutSeconds = 10)
                 }
                 if (reply == null) bar.syncAssignment = true
-                else if (!reply.ok || reply.code == "network") menuModel?.note = reply.message
+                else if (protocol == SyncProtocol.PSION) {
+                    bar.syncStatus = null
+                    // No answer yet isn't a failure: the core may still finish, and its sync state says how it went.
+                    menuModel?.note = when {
+                        reply.ok -> "Sync complete. ${reply.message}"
+                        reply.code == "timeout" -> "The sync is still running. Its result shows when it ends."
+                        reply.code == "cancelled" -> "Sync cancelled. The Psion and the profile are as they were."
+                        else -> "Sync failed. ${reply.message}"
+                    }
+                    bar.syncRefresh++
+                } else if (!reply.ok || reply.code == "network") menuModel?.note = reply.message
                 else if (bar.syncStatus == null) bar.syncStatus = "Starting ${protocol.label}"
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 menuModel?.note = e.message ?: "Couldn't start ${protocol.label}."
             } finally {
+                if (linkJob) menuModel?.endLinkJob()
                 bar.syncStarting = false
             }
         }
@@ -1703,7 +1745,7 @@ open class FrondActivity : SDLActivity() {
     // With the debugger on in Settings: a loopback port for the core's --gdb, gdb's port on the network through
     // DebugLink, and a note over the emulator while the core waits for gdb before it runs the Palm.
     private fun startDebugger() {
-        if (!settings.debugger) return
+        if (!settings.debugger || launchDevice().nandBoot) return
         val reserved = DebugLink.reservePort()
         if (reserved == null) {
             Log.e(TAG, "debugger: no free loopback port")

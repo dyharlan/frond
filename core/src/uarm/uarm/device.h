@@ -99,6 +99,9 @@ struct CameraSource;
 // microphone input does the same to the camera.
 void deviceSetCameraSource(Device *, const CameraSource *);
 bool deviceHasCamera(Device *);
+// GPIO7 is high on the charger or with the USB data cable attached.
+void deviceSetZire31UsbCable(Device*, bool attached);
+bool deviceZire31UsbCableAttached(const Device*);
 // The PXA27x sleep reset puts the camera interface back to its cold values.
 void deviceCameraSleepReset(Device *);
 void deviceFenceInput(Device *, bool);

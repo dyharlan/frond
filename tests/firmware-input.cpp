@@ -1,6 +1,6 @@
 #include <QtTest>
 #include <QTemporaryDir>
-#include "FirmwareInput.h"
+#include "FirmwareStore.h"
 
 using frondFirmware::Device;
 // Sparse synthetic E2 NOR: card header at 'at' with the Palm company id and the E2 HAL id.
@@ -58,15 +58,18 @@ class FirmwareInputTest : public QObject {
             for (auto d : frondFirmware::devicesInGroup(group)) result << frondFirmware::deviceId(d);
             return result;
         };
-        QCOMPARE(ids(DeviceGroup5::palmOs5), QStringList({"palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx"}));
-        QCOMPARE(ids(DeviceGroup5::palmClassic), QStringList({"palm-iii", "palm-iiix", "palm-v", "palm-iiie", "palm-vx", "palm-iiixe", "palm-iiic",
+        QCOMPARE(ids(DeviceGroup5::palmOs5), QStringList({"palm-zire-31", "palm-zire-72", "palm-e2", "palm-e2-franken", "palm-tx", "palm-z22"}));
+        QCOMPARE(ids(DeviceGroup5::palmClassic), QStringList({"pilot-1000", "pilot-5000", "pilot-professional", "pilot-personal",
+            "pilot-2mb-upgrade", "pilot-original-2mb-upgrade", "palm-iii", "palm-iiix",
+            "palm-v", "palm-iiie", "palm-vx", "palm-iiixe", "palm-iiic",
             "palm-m100", "palm-m105", "palm-m500", "palm-m505", "palm-m125", "palm-m515", "palm-m130", "palm-m520"}));
         QCOMPARE(ids(DeviceGroup5::sonyClie), QStringList({"sony-clie-t415", "sony-clie-tg50"}));
         QCOMPARE(ids(DeviceGroup5::tapwave), QStringList({"tapwave-zodiac-1", "tapwave-zodiac-2"}));
         QCOMPARE(ids(DeviceGroup5::hp), QStringList({"hp-ipaq-rx1950"}));
         QCOMPARE(ids(DeviceGroup5::alphaSmart), QStringList({"alphasmart-dana", "alphasmart-dana-wireless"}));
         QCOMPARE(ids(DeviceGroup5::ibm), QStringList({"ibm-workpad-c500"}));
-        QCOMPARE(ids(DeviceGroup5::sharp), QStringList({"sharp-zaurus-sl-c3000"}));
+        QCOMPARE(ids(DeviceGroup5::sharp), QStringList({"sharp-zaurus-sl-c3000", "sharp-zaurus-sl-c1000",
+            "sharp-zaurus-sl-c3100", "sharp-zaurus-sl-c3200"}));
         size_t total = 0;
         for (auto group : deviceGroups5) total += frondFirmware::devicesInGroup(group).size();
         QCOMPARE(total, frondFirmware::devices.size());
@@ -82,6 +85,52 @@ class FirmwareInputTest : public QObject {
         QCOMPARE(recent, QStringList({"palm-m515", "palm-tx", "palm-v"}));
         QCOMPARE(frondFirmware::pushRecentDevice(recent, QString()), recent);
     }
+    void palmZ22() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("synthetic-z22");
+        QFile nand(path);
+        QVERIFY(nand.open(QIODevice::ReadWrite));
+        QVERIFY(nand.resize(palmZ22NandBytes5));
+        auto put = [&](qint64 offset, const QByteArray& bytes) {
+            QVERIFY(nand.seek(offset));
+            QCOMPARE(nand.write(bytes), qint64(bytes.size()));
+        };
+        put(0, QByteArray::fromHex("18f09fe5"));
+        put(0x40, "sectIPL1");
+        put(0x58, "TIGA");
+        put(0x1a0, QByteArray::fromHex("0400004c"));
+        put(0x5a4, QByteArray::fromHex("0c00004e"));
+        put(0x14a10, "sectSPL1");
+        QVERIFY(nand.flush());
+        QCOMPARE(frondFirmware::detectDevice(path), Device::z22);
+        QCOMPARE(frondFirmware::deviceFromId("palm-z22"), Device::z22);
+        QVERIFY(frondFirmware::serialAbsent(Device::z22) && frondFirmware::serialAbsent(Device::zire31));
+        QVERIFY(!frondFirmware::serialAbsent(Device::e2));
+        Device resolved = Device::automatic;
+        QVERIFY(frondFirmware::validateFiles(Device::automatic, path, {}, &resolved).isEmpty());
+        QCOMPARE(resolved, Device::z22);
+        QVERIFY(frondFirmware::validateFiles(Device::z22, path, {}, &resolved).isEmpty());
+        const auto store = dir.filePath("firmware");
+        QVERIFY(frondFirmware::importImages(store, Device::automatic, path, {}, &resolved).isEmpty());
+        QCOMPARE(resolved, Device::z22);
+        QVERIFY(frondFirmware::ready(store, Device::z22));
+        QVERIFY(frondFirmware::storedNand(store, Device::z22).isEmpty());
+        QVERIFY(frondFirmware::storedPrimaryFirmware(store, Device::z22).endsWith("/palm-z22/boot-nand.bin"));
+        QVERIFY(frondFirmware::validateFiles(Device::z22, path, path).contains("one NAND"));
+        QVERIFY(frondFirmware::validateFiles(Device::e2, path, {}).contains("Choose Palm Z22"));
+        const auto e2Path = dir.filePath("synthetic-e2");
+        QFile e2(e2Path);
+        QVERIFY(e2.open(QIODevice::ReadWrite));
+        e2Nor(e2, 8 << 20, 0x20000);
+        QVERIFY(frondFirmware::validateFiles(Device::e2, e2Path, path).contains("for the Palm Z22"));
+        put(0x14a10, "sectIPL1");
+        QVERIFY(nand.flush());
+        QCOMPARE(frondFirmware::detectDevice(path), Device::automatic);
+        QVERIFY(!frondFirmware::importImages(store, Device::z22, path, {}).isEmpty());
+        QVERIFY(frondFirmware::ready(store, Device::z22));
+    }
+
     void zodiac() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -166,6 +215,8 @@ class FirmwareInputTest : public QObject {
         QCOMPARE(int(frondFirmware::rx1950OsImage(bad.fileName())), int(frondFirmware::Rx1950Os::unusable));
         QVERIFY(!frondFirmware::firmwareFileMatches(dir.filePath("missing"), rx1950Cebl5));
         QVERIFY(!frondFirmware::palmOs(rx1950) && frondFirmware::palmOs(Device::tx) && frondFirmware::fastByDefault(rx1950));
+        for (const auto zaurus : {Device::zaurus, Device::zaurusC1000, Device::zaurusC3100, Device::zaurusC3200})
+            QVERIFY(frondFirmware::coreDefaultsFast(zaurus) && frondFirmware::fastByDefault(zaurus));
         QVERIFY(frondFirmware::installsToCard(rx1950) && frondFirmware::ceHardReset(rx1950) && frondFirmware::usbNetwork(rx1950));
         QVERIFY(!frondFirmware::installsToCard(Device::tx) && !frondFirmware::usbNetwork(Device::tx));
     }
@@ -406,6 +457,59 @@ class FirmwareInputTest : public QObject {
         QCOMPARE(resolved, wireless);
         QVERIFY(frondFirmware::validateFiles(wireless, romPath, dir.filePath("nand")).contains("no NAND"));
         QVERIFY(!frondFirmware::validateFiles(Device::tx, romPath, {}).isEmpty());
+    }
+    void pilotRoms() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("pilot.rom");
+        QFile rom(path);
+        QVERIFY(rom.open(QIODevice::ReadWrite));
+        rom68k(rom, 512 << 10, 1, 0);
+        QVERIFY(rom.seek(0x30));
+        QCOMPARE(rom.write("Palm Computing", 15), 15);
+        QVERIFY(rom.flush());
+        const auto pilot = frondFirmware::deviceFromId("pilot-1000");
+        const auto pilot5000 = frondFirmware::deviceFromId("pilot-5000");
+        const auto personal = frondFirmware::deviceFromId("pilot-personal");
+        const auto professional = frondFirmware::deviceFromId("pilot-professional");
+        QVERIFY(pilot != Device::automatic && pilot5000 != Device::automatic &&
+                personal != Device::automatic && professional != Device::automatic);
+        QCOMPARE(frondFirmware::detectDevice(path), pilot);
+        QVERIFY(frondFirmware::validateFiles(pilot5000, path, {}).isEmpty());
+        QVERIFY(!frondFirmware::validateFiles(professional, path, {}).isEmpty());
+        QVERIFY(rom.seek(0x200));
+        QCOMPARE(rom.write("PADHTAL Library", 16), 16);
+        QVERIFY(rom.flush());
+        QCOMPARE(frondFirmware::detectDevice(path), personal);
+        QVERIFY(rom.seek(0x300));
+        QCOMPARE(rom.write("Net Library", 12), 12);
+        QVERIFY(rom.flush());
+        QCOMPARE(frondFirmware::detectDevice(path), professional);
+        QVERIFY(!frondFirmware::validateFiles(personal, path, {}).isEmpty());
+    }
+    void pilotUpgradeRoms() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("gordon.rom");
+        QFile rom(path);
+        QVERIFY(rom.open(QIODevice::ReadWrite));
+        rom68k(rom, 0x128000, 2, 0, 0, 0, 0x8226);
+        const auto palmPilot = frondFirmware::deviceFromId("pilot-2mb-upgrade");
+        const auto pilot = frondFirmware::deviceFromId("pilot-original-2mb-upgrade");
+        const auto palmIII = frondFirmware::deviceFromId("palm-iii");
+        QVERIFY(palmPilot != Device::automatic && pilot != Device::automatic);
+        QCOMPARE(frondFirmware::detectDevice(path), palmIII);
+        QVERIFY(!frondFirmware::validateFiles(palmPilot, path, {}).isEmpty());
+        QVERIFY(!frondFirmware::validateFiles(pilot, path, {}).isEmpty());
+        QVERIFY(rom.seek(0x200));
+        QCOMPARE(rom.write("16C650A Serial Driver", 22), 22);
+        QVERIFY(rom.seek(0x300));
+        QCOMPARE(rom.write("IrSerial Library", 17), 17);
+        QVERIFY(rom.flush());
+        QCOMPARE(frondFirmware::detectDevice(path), palmPilot);
+        QVERIFY(frondFirmware::validateFiles(palmPilot, path, {}).isEmpty());
+        QVERIFY(frondFirmware::validateFiles(pilot, path, {}).isEmpty());
+        QVERIFY(!frondFirmware::validateFiles(palmIII, path, {}).isEmpty());
     }
     // The IIIx takes one ROM file, told from its big-endian card header: the 3.1 retail and debug
     // ROMs, the generic OS 3.5 EZ ROMs and the IIIx/V 4.1 ROM.

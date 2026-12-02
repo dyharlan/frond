@@ -12,6 +12,9 @@ struct PxaRtc;
 void pxaRtcSetWakeCallback(PxaRtc* rtc, void (*callback)(void*), void* context);
 void pxaRtcRefreshInterrupts(PxaRtc* rtc);
 
+// The Unix-epoch counter's host clock, std::time when null. A guest-timed runner sets its own so runs repeat.
+extern uint32_t (*pxaRtcUnixNow)();
+
 struct PxaRtc* pxaRtcInit(struct ArmMem* physMem, struct PxaIc* ic, bool unixEpoch = false);
 
 void pxaRtcTick(struct PxaRtc* rtc);

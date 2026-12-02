@@ -292,6 +292,12 @@ string fourCc(uint32_t value) {
 // The Cloudpilot device ID for a 68k profile.
 const char* cloudpilotDevice(const DeviceProfile5& profile) {
     switch (profile.deviceType) {
+        case deviceTypePilotProfessional:
+        case deviceTypePilotPersonal: return "PalmPilot";
+        case deviceTypePilot1000:
+        case deviceTypePilot5000: return "Pilot";
+        case deviceTypePilot2MbUpgrade: return "PalmPilotGordon";
+        case deviceTypePilotOriginal2MbUpgrade: return "PilotGordon";
         case deviceTypePalmIII: return "PalmIII";
         case deviceTypeIIIx: return "PalmIIIx";
         case deviceTypeIIIe: return "PalmIIIe";
@@ -360,7 +366,8 @@ bool startCore(const DeviceProfile5& profile, const uint8_t* rom, size_t size) {
         delete[] copy;
         return false;
     }
-    return gSession->Initialize(new EmDevice(cloudpilotDevice(profile)), copy, size);
+    const size_t ramBytes = deviceTypeIsPilot5(profile.deviceType) ? profile.minRam : 0;
+    return gSession->Initialize(new EmDevice(cloudpilotDevice(profile), ramBytes), copy, size);
 }
 
 // A session's metadata lines; contrast is optional. "clock 1" marks a counter in whole 68000
@@ -1041,7 +1048,9 @@ class Runner {
         }
         desktopMode = bool(options.desktopSocket);
         // The session owns the transports; they live as long as the process.
-        serialTransport = new ModemTransport68k(serialLink, modemSyncLink);
+        const bool palmPilotModem = deviceTypeIsPilot5(profile.deviceType) || deviceTypeIsPilotUpgrade5(profile.deviceType);
+        const unsigned modemSpeed = palmPilotModem ? 14400 : frondModem::HayesModem::Options{}.lineSpeed;
+        serialTransport = new ModemTransport68k(serialLink, modemSyncLink, modemSpeed);
         irTransport = new IrPhoneTransport68k(irLink);
         irTransport->Host().SetFrameGap(true);
         gSession->SetTransportSerial(kUARTSerial, serialTransport);
@@ -2638,7 +2647,7 @@ class Runner {
             "launch-app",  "delete-db", "db-list", "serial-mode", "irda-mode", "display",   "hold",           "keyboard-attach",
             "keyboard-key", "network-mode", "sound-mode", "speed", "microphone-mode", "usb-mode",
             "bluetooth-mode", "gdb-start", "usb-port", "printer", "irprinter", "battery", "sync-profile", "sync-start",
-            "modem-sync"};
+            "modem-sync", "rumble"};
         const bool card = command.rfind("sd-", 0) == 0 || command.rfind("ms-", 0) == 0;
         if(command=="dana-down" || command=="dana-up" || command=="dana-text") {
             const auto result=DanaInputCommand(command,argument);
@@ -2651,6 +2660,11 @@ class Runner {
             if (window) controllers.SetFocused(appActive || SDL_GetKeyboardFocus() == window,
                                                [this](KeyId key, bool down) { Key(key, down); });
             return {true, "app-active", argument};
+        }
+        if (command == "rumble") {
+            if (argument != "on" && argument != "off") return {false, "argument", "Use on or off."};
+            rumbleOff.store(argument == "off");
+            return {true, "rumble", argument};
         }
         if (command == "controller-map") {
             // KEY:BUTTON,... or none; entries the device can't use are dropped.
@@ -3397,7 +3411,7 @@ class Runner {
         }
         int shake = 0;
 #ifndef __ANDROID__
-        if (present && attention.Shown().vibrate && !options.disableRumble && windowFocused &&
+        if (present && attention.Shown().vibrate && !rumbleOff.load() && windowFocused &&
             !(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED))
             shake = (SDL_GetTicks() / 16) % 2 ? 2 : -2;
 #endif
@@ -3963,6 +3977,7 @@ class Runner {
     }
 
     const Options& options;
+    std::atomic<bool> rumbleOff{options.disableRumble};  // the rumble setting, live from the desktop
     const DeviceProfile5* profile;
     SessionMetadata metadata;
     FILE* pa1Trace;
@@ -4230,7 +4245,7 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
 #endif
     MemoryStickBackend::factory = [] { return make_unique<FrondMsBackend>(); };
-    if (argc == 2 && string(argv[1]) == "--version") return cout << "frond-68k 0.20.0" << endl, 0;
+    if (argc == 2 && string(argv[1]) == "--version") return cout << "frond-68k 0.21.0" << endl, 0;
     Options options;
     if (!parseOptions(argc, argv, options)) {
         if (options.refused.empty()) return usage(), 2;

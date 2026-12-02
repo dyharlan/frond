@@ -21,7 +21,7 @@ enum class DeviceControlIcon { home, calendar, contacts, web, up, down, left, ri
                                calendarGrid, menu, phoneEnd };
 enum class DeviceControlStyle { tx, e2, zire72, m515, iiix, tg50, zodiac, ipaq210, rx1950, h4350, m125, v, m100, m500,
                                 iiie, iiixe, vx, m105, c500, iiic, m505, m130, m520, t415, iii, treo650, zire31, pilot, n710c,
-                                nx70v };
+                                nx70v, pilotPersonal, pilotEarly, palmZ22 };
 // Parts of a strip that can be hidden: the TG50's and h4350's keyboards and the TG50's side tab. A device with two
 // arrangements, like the Zodiac, puts its keys under the screen (below) or in panels either side of
 // it (around), and only the current arrangement's keys are shown.
@@ -96,6 +96,8 @@ inline bool parseJogLandscape(const std::string& value, JogLandscape& placement)
 }
 // Which hideable parts of a strip are shown.
 enum class ZaurusStyle { clamshell, view };
+// The Psion Revo family's bodies (DeviceControls' Revo art).
+enum class RevoVariant { revo, revoPlus, mako, psion618c };
 
 struct DeviceControlView {
     bool keyboard{true};
@@ -112,6 +114,8 @@ struct DeviceControlView {
     // The TG50 keeps its keyboard, so it ignores this.
     bool bare{false};
     std::optional<ZaurusStyle> zaurus;
+    // The Revo's lid and keyboard art around the LCD; keyboard shows or hides the keyboard half.
+    std::optional<RevoVariant> revo;
 };
 // Where the CLIE jog controls go: hidden, left of the LCD, or left of the keyboard. keyboard is
 // the saved name; on a CLIE without a keyboard it puts them beside the silkscreen and buttons.
@@ -630,6 +634,19 @@ inline const DeviceControlProfile& deviceControls(DeviceArt art, bool gamepad) {
     };
     static const DeviceControlProfile zire31Profile{320,112,zire31,std::size(zire31),{114,8,92,96},30,{140,42,40,28},
                                                     DeviceControlStyle::zire31,0.3f,2};
+    // Palm Z22: silver app keys flank the wide five-way. The power cap sits at the left edge.
+    static const DeviceButton palmZ22[] = {
+        {keyIdPower, {2,2,16,38}, "Power", DeviceControlIcon::power, 8},
+        {keyIdHard1, {23,22,87,60}, "Calendar", DeviceControlIcon::calendar, 30},
+        {keyIdHard2, {210,22,87,60}, "Contacts", DeviceControlIcon::contacts, 30},
+        {keyIdUp, {148,11,24,13}, "Up", DeviceControlIcon::up},
+        {keyIdDown, {148,81,24,12}, "Down", DeviceControlIcon::down},
+        {keyIdLeft, {102,43,18,18}, "Left", DeviceControlIcon::left},
+        {keyIdRight, {200,43,18,18}, "Right", DeviceControlIcon::right},
+        {keyIdSelect, {123,26,74,52}, "Select", DeviceControlIcon::select},
+    };
+    static const DeviceControlProfile palmZ22Profile{320,108,palmZ22,std::size(palmZ22),{99,8,122,88},44,{123,26,74,52},
+                                                     DeviceControlStyle::palmZ22,0.5f,2};
     // Pilot Professional on a 160-wide screen, 2 units per pixel: four round dark keys in round
     // collars (Date Book, Address, To Do, Memo Pad) either side of two flat scroll bars, one
     // over the other. The teal power key sits outside the screen's width on the real one, so
@@ -645,6 +662,20 @@ inline const DeviceControlProfile& deviceControls(DeviceArt art, bool gamepad) {
     };
     static const DeviceControlProfile pilotProfile{320,96,pilot,std::size(pilot),{0,0,0,0},0,{0,0,0,0},
                                                    DeviceControlStyle::pilot,0.5f,2};
+    static const DeviceControlProfile pilotPersonalProfile{320,96,pilot,std::size(pilot),{0,0,0,0},0,{0,0,0,0},
+                                                           DeviceControlStyle::pilotPersonal,0.5f,2};
+    // The 1000 and 5000 share the wider key spacing and the lower lip on the front.
+    static const DeviceButton pilotEarly[] = {
+        {keyIdHard1, {16,27,38,38}, "Date Book", DeviceControlIcon::calendar},
+        {keyIdHard2, {76,27,38,38}, "Address", DeviceControlIcon::phone},
+        {keyIdUp, {138,30,44,16}, "Up", DeviceControlIcon::up, 5},
+        {keyIdDown, {138,56,44,16}, "Down", DeviceControlIcon::down, 5},
+        {keyIdHard3, {210,27,38,38}, "To Do", DeviceControlIcon::tasks},
+        {keyIdHard4, {269,27,38,38}, "Memo Pad", DeviceControlIcon::memo},
+        {keyIdPower, {1,31,13,29}, "Power", DeviceControlIcon::power, 2},
+    };
+    static const DeviceControlProfile pilotEarlyProfile{320,112,pilotEarly,std::size(pilotEarly),{0,0,0,0},0,{0,0,0,0},
+                                                        DeviceControlStyle::pilotEarly,0.5f,2};
     // CLIE PEG-T415 under its 320-wide screen, 1 unit per pixel: four wide, flat chrome slats
     // edge to edge (Date Book, Address, To Do, Memo Pad) either side of a narrow rocker split
     // across its middle, under a dark metal strip with the keys' icons stamped on it. The Jog
@@ -775,7 +806,11 @@ inline const DeviceControlProfile& deviceControls(DeviceArt art, bool gamepad) {
         case DeviceArt::t415: return t415Profile;
         case DeviceArt::treo650: return treo650Profile;
         case DeviceArt::zire31: return zire31Profile;
+        case DeviceArt::palmZ22: return palmZ22Profile;
         case DeviceArt::pilotProfessional: return pilotProfile;
+        case DeviceArt::pilotPersonal: return pilotPersonalProfile;
+        case DeviceArt::pilot1000:
+        case DeviceArt::pilot5000: return pilotEarlyProfile;
         case DeviceArt::t615c: return t615cProfile;
         case DeviceArt::n710c: return n710cProfile;
         case DeviceArt::nx70v: return nx70vProfile;
@@ -1230,6 +1265,149 @@ inline DanaLayout danaLayout(int viewWidth, int viewHeight, bool keyboard) {
     const int x=(viewWidth-width)/2,y=(viewHeight-lcd-below)/2;
     return {{x,y,width,lcd},{x,y+lcd,keyboard ? width : 0,below}};
 }
+// Psion Revo family art: the clamshell's lid with the 480x160 LCD inside the touch panel, the
+// printed icon bar left of and below the LCD, and the keyboard half below with its red charge
+// light. Keys have no KeyId; they carry the Windermere keyboard matrix (KSCAN column, port A row
+// bit). Silkscreen icons have row and column -1: taps on them reach the guest as pen input at
+// digitiser coordinates (revoPenPoint), and EPOC turns them into its own keys.
+// Key legends: UK on the Revo and Revo Plus, US on the Mako and the 618c.
+enum class RevoLegends { uk, us };
+enum class RevoPart { keyboard, silkscreen };
+enum class RevoMark { none, enter, del, up, down, left, right, fn,
+                      menu, clipboard, infrared, zoomIn, zoomOut,
+                      system, contacts, agenda, email, phone, time, calc, jotter, extras };
+struct RevoKeyArt {
+    const char* name;
+    RevoPart part;
+    // Keyboard keys in keyboard units (551x188), silkscreen icons in digitiser units (527x208).
+    SDL_Rect bounds;
+    // Enter's lower half in the row below, w 0 for other keys.
+    SDL_Rect lower;
+    // The main legend, the shifted one printed above it and the Fn one printed below it. On a
+    // silkscreen icon, legend is its printed name.
+    const char* legend;
+    const char* upper;
+    const char* fn;
+    RevoMark mark;
+    int row, column;
+};
+struct RevoArt {
+    const RevoKeyArt* keys;
+    size_t count;
+};
+const RevoArt& revoArt(RevoLegends legends);
+inline RevoLegends revoDefaultLegends(RevoVariant variant) {
+    return variant==RevoVariant::revo || variant==RevoVariant::revoPlus ? RevoLegends::uk : RevoLegends::us;
+}
+// Lid units: the touch panel (the digitiser, 527x208) sits in the bezel with the icon names
+// printed under it; the LCD is at (45,5) in the digitiser, as the ROM's HAL gives it.
+constexpr int revoBodyWidth=551, revoLidHeight=246, revoKeyboardHeight=188;
+constexpr int revoDigitiserWidth=527, revoDigitiserHeight=208;
+constexpr int revoPanelX=12, revoPanelY=12, revoLcdX=45, revoLcdY=5;
+// The charge light's window on the keyboard half, left of Q, in keyboard units.
+constexpr SDL_Rect revoChargeLight{13,50,9,22};
+inline int revoKeyIndex(RevoLegends legends, std::string_view name) {
+    const auto& art=revoArt(legends);
+    for(size_t i=0;i<art.count;++i) if(name==art.keys[i].name) return int(i);
+    return -1;
+}
+// Held keys and icons by art index (the same in both legend sets), any number at once.
+class RevoKeysHeld {
+    std::bitset<128> held;
+  public:
+    bool Set(std::string_view name, bool down) {
+        const int index=revoKeyIndex(RevoLegends::uk,name);
+        if(index<0) return false;
+        held.set(size_t(index),down);
+        return true;
+    }
+    bool Held(size_t index) const { return index<held.size() && held.test(index); }
+    size_t Count() const { return held.count(); }
+    void Clear() { held.reset(); }
+};
+// Window rectangles: the whole body, the lid, the touch panel, the LCD inside it and the
+// keyboard half (w 0 when hidden).
+struct RevoLayout {
+    SDL_Rect body, lid, panel, screen, keyboard;
+};
+// As large as fits the view, centred; the LCD keeps its 3:1 shape.
+inline RevoLayout revoLayout(int viewWidth, int viewHeight, bool keyboard) {
+    const float totalH=float(revoLidHeight+(keyboard ? revoKeyboardHeight : 0));
+    const float k=std::max(0.f,std::min(viewWidth/float(revoBodyWidth),viewHeight/totalH));
+    const int w=int(std::floor(revoBodyWidth*k)),h=int(std::floor(totalH*k));
+    const int x=(viewWidth-w)/2,y=(viewHeight-h)/2;
+    auto at=[&](float ux,float uy,float uw,float uh) {
+        const int x0=x+int(std::lround(ux*k)),y0=y+int(std::lround(uy*k));
+        return SDL_Rect{x0,y0,x+int(std::lround((ux+uw)*k))-x0,y+int(std::lround((uy+uh)*k))-y0};
+    };
+    RevoLayout l{};
+    l.body={x,y,w,h};
+    l.lid=keyboard ? at(0,0,revoBodyWidth,revoLidHeight) : SDL_Rect{x,y,w,h};
+    l.panel=at(revoPanelX,revoPanelY,revoDigitiserWidth,revoDigitiserHeight);
+    l.screen=at(revoPanelX+revoLcdX,revoPanelY+revoLcdY,480,160);
+    l.keyboard=keyboard ? SDL_Rect{x,l.lid.y+l.lid.h,w,y+h-(l.lid.y+l.lid.h)} : SDL_Rect{x,y+h,0,0};
+    return l;
+}
+// A rectangle of a part in window pixels, w 0 when the part isn't shown.
+inline SDL_Rect revoScaledRect(const RevoLayout& layout, RevoPart part, const SDL_Rect& b) {
+    const bool keys=part==RevoPart::keyboard;
+    const SDL_Rect& d=keys ? layout.keyboard : layout.panel;
+    if(d.w<=0 || b.w<=0)return {0,0,0,0};
+    const float kx=float(d.w)/(keys ? revoBodyWidth : revoDigitiserWidth);
+    const float ky=float(d.h)/(keys ? revoKeyboardHeight : revoDigitiserHeight);
+    const int x0=d.x+int(std::lround(b.x*kx)),y0=d.y+int(std::lround(b.y*ky));
+    return {x0,y0,d.x+int(std::lround((b.x+b.w)*kx))-x0,d.y+int(std::lround((b.y+b.h)*ky))-y0};
+}
+inline SDL_Rect revoKeyRect(const RevoLayout& layout, const RevoKeyArt& key) {
+    return revoScaledRect(layout,key.part,key.bounds);
+}
+inline SDL_Rect revoKeyLowerRect(const RevoLayout& layout, const RevoKeyArt& key) {
+    return revoScaledRect(layout,key.part,key.lower);
+}
+// Key or icon under a window point, or -1 in the gaps, on the body and on the LCD.
+inline int revoKeyAt(const RevoLayout& layout, int x, int y) {
+    const auto& art=revoArt(RevoLegends::uk);
+    const SDL_Point p{x,y};
+    if(SDL_PointInRect(&p,&layout.screen))return -1;
+    for(size_t i=0;i<art.count;++i) {
+        const auto r=revoKeyRect(layout,art.keys[i]),lower=revoKeyLowerRect(layout,art.keys[i]);
+        if((r.w>0 && SDL_PointInRect(&p,&r)) || (lower.w>0 && SDL_PointInRect(&p,&lower)))return int(i);
+    }
+    return -1;
+}
+// A window point on the touch panel (LCD and icon bar) in digitiser coordinates, false off it.
+inline bool revoPenPoint(const RevoLayout& layout, int x, int y, int& penX, int& penY) {
+    const auto& d=layout.panel;
+    if(d.w<=0 || x<d.x || y<d.y || x>=d.x+d.w || y>=d.y+d.h)return false;
+    penX=std::min(revoDigitiserWidth-1,int((x-d.x+0.5f)*revoDigitiserWidth/d.w));
+    penY=std::min(revoDigitiserHeight-1,int((y-d.y+0.5f)*revoDigitiserHeight/d.h));
+    return true;
+}
+// Draws everything in a layout but the LCD. chargeLight lights the red light, as while charging
+// in the dock.
+void drawRevoControls(SDL_Renderer* renderer, const RevoLayout& layout, RevoVariant variant,
+                      const RevoKeysHeld& held, bool chargeLight);
+// The window at a scale: one lid unit is one LCD pixel, so the LCD is 480x160 times scale.
+inline SDL_Point revoDeviceSize(bool keyboard) {
+    return {revoBodyWidth, revoLidHeight + (keyboard ? revoKeyboardHeight : 0)};
+}
+inline RevoLayout revoDeviceLayout(bool keyboard, float scale = 1) {
+    const auto size = revoDeviceSize(keyboard);
+    return revoLayout(int(std::lround(size.x * scale)), int(std::lround(size.y * scale)), keyboard);
+}
+// A keyboard key's matrix KeyId (revoKey), keyInvalid for a silkscreen icon.
+inline KeyId revoArtKey(const RevoKeyArt& key) {
+    return key.row >= 0 && key.column >= 0 ? revoKey(key.column, key.row) : keyInvalid;
+}
+// A window point on the touch panel in the guest's pen coordinates (LCD pixels, past the LCD for the
+// icon bar), false off the panel.
+inline bool revoGuestPen(const RevoLayout& layout, int x, int y, int& penX, int& penY) {
+    if (!revoPenPoint(layout, x, y, penX, penY)) return false;
+    penX -= revoLcdX;
+    penY -= revoLcdY;
+    return true;
+}
+
 
 // Sharp Zaurus SL-C3000 art. Clamshell: the 640x480 LCD with the bezel's hard icon strip on its
 // right and the keyboard below. View style (screen swivelled and folded over the keyboard): the
@@ -1336,6 +1514,7 @@ inline SDL_Point deviceControlSize(const DeviceControlProfile& controls, int scr
             ? SDL_Point{layout.keyboard.w, layout.keyboard.y + layout.keyboard.h}
             : SDL_Point{layout.screen.x + layout.screen.w, layout.side.h};
     }
+    if (view.revo && !view.bare) return revoDeviceSize(view.keyboard);
     return {deviceControlsWidth(controls, screenWidth, view),
             screenHeight + deviceControlsHeight(controls, screenWidth, view)};
 }
@@ -1382,13 +1561,14 @@ inline int zaurusKeyAt(const ZaurusLayout& layout, int x, int y) {
     return -1;
 }
 // Draws every part the layout shows except the LCD.
-void drawZaurusControls(SDL_Renderer* renderer, const ZaurusLayout& layout, const ZaurusKeysHeld& held);
+void drawZaurusControls(SDL_Renderer* renderer, const ZaurusLayout& layout, const ZaurusKeysHeld& held,
+                        DeviceType5 device = deviceTypeSpitz);
 
 // Printed silkscreen under the LCD. Taps on it reach the guest as pen input; these
 // rectangles only place the artwork.
 enum class SilkscreenIcon { home, menu, favorites, find, clock, brightness, letters, numbers, calc, contrast, hotSync, pilotApplications };
 // E2 and Zire 72: two Graffiti areas between full-height lines; the 68k Palms: one rounded box.
-enum class SilkscreenStyle { e2, zire72, m515, iiix, m125, v, iiic, t415, m500, iii, zire31, pilot };
+enum class SilkscreenStyle { e2, zire72, m515, iiix, m125, v, iiic, t415, m500, iii, zire31, pilot, pilotEarly, palmZ22 };
 struct SilkscreenButton {
     SDL_Rect bounds;
     const char* label;
@@ -1534,6 +1714,19 @@ inline const DeviceSilkscreen& deviceSilkscreen(DeviceArt art) {
     };
     static const DeviceSilkscreen zire31Silkscreen{320,128,zire31,std::size(zire31),{54,4,124,112},{178,4,88,112},
                                                    SilkscreenStyle::zire31,2};
+    // Palm Z22's aslk rectangles, doubled from Palm coordinates with row 160 as the origin.
+    static const SilkscreenButton palmZ22[] = {
+        {{4,10,40,40}, "Home", SilkscreenIcon::home},
+        {{4,68,40,40}, "Menu", SilkscreenIcon::menu},
+        {{272,10,40,40}, "HotSync", SilkscreenIcon::hotSync},
+        {{272,68,40,40}, "Find", SilkscreenIcon::find},
+        {{52,10,30,30}, "Clock", SilkscreenIcon::clock},
+        {{244,10,20,30}, "Display", SilkscreenIcon::contrast},
+        {{48,96,30,36}, "Letter keyboard", SilkscreenIcon::letters},
+        {{236,96,30,36}, "Number keyboard", SilkscreenIcon::numbers},
+    };
+    static const DeviceSilkscreen palmZ22Silkscreen{320,136,palmZ22,std::size(palmZ22),{50,16,126,118},{176,16,96,118},
+                                                    SilkscreenStyle::palmZ22,2};
     // Pilot Professional: the ROM's pen button list (at 0x1da8e) has the IIIx's rectangles, with
     // Applications in place of Home. The keyboard areas are the IIIx's too.
     static const SilkscreenButton pilot[] = {
@@ -1546,6 +1739,9 @@ inline const DeviceSilkscreen& deviceSilkscreen(DeviceArt art) {
     };
     static const DeviceSilkscreen pilotSilkscreen{320,120,pilot,std::size(pilot),{54,8,124,112},{178,8,88,112},
                                                   SilkscreenStyle::pilot,2};
+    // OS 1.0 opens the keyboard from Edit. The original silkscreen has only the four side buttons.
+    static const DeviceSilkscreen pilotEarlySilkscreen{320,120,pilot,4,{54,8,124,112},{178,8,88,112},
+                                                       SilkscreenStyle::pilotEarly,2};
     // T615C: its own SilkScreenVenice 'silk' 10000, doubled from row 160 as for the T415, with
     // Brightness (key 0x122) at the bottom left in place of Contrast. The panel ends at Palm OS row
     // 220, below the lowest rectangle (216).
@@ -1589,7 +1785,11 @@ inline const DeviceSilkscreen& deviceSilkscreen(DeviceArt art) {
         case DeviceArt::m500: case DeviceArt::c500: return m500Silkscreen;
         case DeviceArt::t415: return t415Silkscreen;
         case DeviceArt::zire31: return zire31Silkscreen;
-        case DeviceArt::pilotProfessional: return pilotSilkscreen;
+        case DeviceArt::palmZ22: return palmZ22Silkscreen;
+        case DeviceArt::pilotProfessional:
+        case DeviceArt::pilotPersonal: return pilotSilkscreen;
+        case DeviceArt::pilot1000:
+        case DeviceArt::pilot5000: return pilotEarlySilkscreen;
         case DeviceArt::t615c: return t615cSilkscreen;
         case DeviceArt::n710c: return n710cSilkscreen;
         default: return none;

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include "SoC.h"
 
@@ -81,6 +82,11 @@ bool SoC::PowerKeyPending() {
 }
 
 void SoC::PenDown(int x, int y) {
+    int left, top, right, bottom;
+    if (PenPanel(left, top, right, bottom)) {
+        penEventQueue->Push(PenEvent::PenDown(std::clamp(x, left, right), std::clamp(y, top, bottom)));
+        return;
+    }
     penEventQueue->Push(PenEvent::PenDown(
         std::min<int>(std::max<int>(x, 0), displayConfiguration.width),
         std::min<int>(std::max<int>(y, 0),
@@ -88,7 +94,7 @@ void SoC::PenDown(int x, int y) {
 }
 
 bool SoC::SpitzTabletKeyDown(unsigned index) {
-    if (GetDeviceType() != deviceTypeSpitz || index >= 5) return false;
+    if (!deviceTypeIsZaurus5(GetDeviceType()) || index >= 5) return false;
     // Stock Qt sees five 96-pixel tablet keys just below the 480×640 LCD.
     penEventQueue->Push(PenEvent::PenDown(48 + 96 * index, spitzTabletKeyY));
     return true;
@@ -250,11 +256,10 @@ void SoC::SdEject() {
 bool SoC::IsPacePatched() { return pacePatch->enterPace; }
 
 void SoC::HardReset() {
-    // The Zire's DAL only checks the power key after it's released, so its hard reset is a
-    // power-on reset: the small ROM marks the RAM store invalid and Palm OS boots clean.
+    // A Zire hard reset uses the power-on cause to invalidate the RAM store.
     // The TX and E2 ask "Erase all data?" when power is released after the Palm Powered logo,
     // which shows about 7.5 s into the boot, so power is held for 9 s.
-    if (GetDeviceType() == DeviceType5::deviceTypeZire72) RequestPowerOnReset();
+    if (GetDeviceType() == deviceTypeZire31 || GetDeviceType() == deviceTypeZire72) RequestPowerOnReset();
     else JamKey(keyIdPower, 9000);
     Reset();
 }

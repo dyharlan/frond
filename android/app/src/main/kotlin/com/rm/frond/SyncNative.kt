@@ -28,22 +28,34 @@ internal fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
 
 internal enum class SyncProtocol(val label: String, val startCommand: String) {
     HOT_SYNC("HotSync", "sync-start"),
-    ACTIVE_SYNC("ActiveSync", "activesync-start");
+    ACTIVE_SYNC("ActiveSync", "activesync-start"),
+    PSION("Sync", "psion-sync");
 
     companion object {
-        // HotSync on a Palm OS device with a cradle HotSync or infrared (IR HotSync), ActiveSync on the rx1950. The
-        // Dana's ROM has no IR connection for HotSync, so it has neither.
+        // HotSync on a Palm OS device over USB, serial or infrared, ActiveSync on the rx1950. The
+        // Dana's ROM has no IR connection for HotSync, so it has neither. A Psion syncs its Contacts and Agenda over the PLP link.
         fun forDevice(device: Device): SyncProtocol? = when {
-            cradleHotSync(device) || device.palmOs && device.infrared && !device.isDana() -> HOT_SYNC
+            cradleHotSync(device) || usbHotSync(device) || device.palmOs && device.infrared && !device.isDana() -> HOT_SYNC
             device.rx1950 && device.usb -> ACTIVE_SYNC
+            device.epoc -> PSION
             else -> null
         }
 
         // HotSync over the serial or USB cradle, started with the HotSync button.
         fun cradleHotSync(device: Device): Boolean = device.palmOs && device.hotSyncButton && (device.serialPort || device.usb)
 
-        // Whether the bar's HotSync or ActiveSync button and sync-start work: a device with infrared only syncs from the guest.
-        fun startsFromBar(device: Device): Boolean = cradleHotSync(device) || forDevice(device) == ACTIVE_SYNC
+        fun usbHotSync(device: Device): Boolean = device.usb && (cradleHotSync(device) || device.nandBoot)
+
+        // Whether the device can start a sync from the bar.
+        fun startsFromBar(device: Device): Boolean = cradleHotSync(device) || forDevice(device).let { it == ACTIVE_SYNC || it == PSION }
+
+        // The kind an assignment records for the device.
+        fun deviceKind(protocol: SyncProtocol?): String = when (protocol) {
+            HOT_SYNC -> "palm"
+            ACTIVE_SYNC -> "winmo"
+            PSION -> "psion"
+            null -> ""
+        }
     }
 }
 
@@ -60,9 +72,11 @@ internal object PartnershipQuestion {
     fun answer(setUp: Boolean) = if (setUp) "set-up" else "guest"
 }
 
-internal fun Device.supportsNetworkHotSync() =
-    SyncProtocol.cradleHotSync(this) &&
+internal fun Device.supportsNetworkHotSync() = when (id) {
+    "pilot-1000", "pilot-5000", "pilot-personal", "pilot-professional" -> false
+    else -> SyncProtocol.cradleHotSync(this) &&
         (id == "palm-tx" || modem || irPhone || usbWifi || builtInWifi)
+}
 
 internal enum class SyncKind(val wire: String, val label: String) {
     CONTACTS("contacts", "Contacts"),

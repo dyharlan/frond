@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "CPU.h"
+#include "MMU.h"
 #include "RAM.h"
 #include "arm920_state.h"
 #include "machine_state_archive.h"
@@ -17,7 +18,7 @@
 #include "vSD.h"
 
 namespace {
-    constexpr uint32_t sdramBase = 0x30000000, bank6Size = 0x08000000;
+    constexpr uint32_t sdramBase = 0x30000000, bank6Size = 0x08000000, z22BootSram = 0xa0000000;
     // Most instructions one interpreter call runs, so timers and interrupts are seen this often.
     constexpr uint32_t batch = 64;
     // Most instructions one Fast span runs between looks at the clocks; events end spans before this.
@@ -88,6 +89,7 @@ std::unique_ptr<S3c2442Machine> S3c2442Machine::create(const S3c2442Options& opt
         return nullptr;
     }
     patchDispatchSetCpu(patches, m->cpuCore);
+    if (options.s3c2410) mmuSetArm920Z22BootCompatibility(cpuGetMMU(m->cpuCore), true);
     // Fast keys code and table watches by the first copy of the SDRAM (leanPage folds the copies onto one buffer).
     cpuArm920SetRamMirror(m->cpuCore, sdramBase, options.ramBytes, sdramBase + bank6Size);
     cpuArm920EnableWait(m->cpuCore);
@@ -98,7 +100,8 @@ std::unique_ptr<S3c2442Machine> S3c2442Machine::create(const S3c2442Options& opt
     return m;
 }
 
-S3c2442Machine::S3c2442Machine(const S3c2442Options& options) : clock(options.crystal), options(options) {
+S3c2442Machine::S3c2442Machine(const S3c2442Options& options)
+    : clock(options.crystal, options.s3c2410), usbDevice(options.s3c2410), nand(options.s3c2410), options(options) {
     intc.reset();
     clock.reset();
     memory.reset();
@@ -223,6 +226,7 @@ bool S3c2442Machine::refuse(uint32_t address, unsigned size, bool write, uint32_
 std::string S3c2442Machine::stopText() const {
     char line[256];
     switch (stopped.stop) {
+        case S3c2442Stop::pcStop: return "host call stop";
         case S3c2442Stop::running: return "running";
         case S3c2442Stop::budget: return "instruction budget reached";
         case S3c2442Stop::refused:
@@ -250,6 +254,8 @@ std::string S3c2442Machine::stopText() const {
 bool S3c2442Machine::cacheCheck(void* context, uint32_t address, uint32_t size, bool write) {
     auto& m = *static_cast<S3c2442Machine*>(context);
     if (address < 0x08000000) return (address & (sizeof m.steppingstone - 1)) + size <= sizeof m.steppingstone;
+    if (m.options.s3c2410 && address >= z22BootSram && address - z22BootSram < m.bootSram.size())
+        return size <= m.bootSram.size() - (address - z22BootSram);
     return memIsBufferRange(m.mem, address, size, write);
 }
 
@@ -263,6 +269,14 @@ bool S3c2442Machine::access(void* context, uint32_t address, uint_fast8_t size, 
         if (at + size > sizeof m.steppingstone) return m.refuse(address, size, write, 0, "steppingstone overrun");
         if (write) std::memcpy(m.steppingstone + at, data, size);
         else std::memcpy(data, m.steppingstone + at, size);
+        return true;
+    }
+    // The Z22 boot stages use a separate 2 KiB SRAM at 0xa0000000.
+    if (m.options.s3c2410 && address >= z22BootSram && address - z22BootSram < m.bootSram.size()) {
+        const uint32_t at = address - z22BootSram;
+        if (size > m.bootSram.size() - at) return m.refuse(address, size, write, 0, "boot SRAM overrun");
+        if (write) std::memcpy(m.bootSram.data() + at, data, size);
+        else std::memcpy(data, m.bootSram.data() + at, size);
         return true;
     }
     if (size != 1 && size != 2 && size != 4)
@@ -356,14 +370,20 @@ bool S3c2442Machine::mmio(uint32_t address, unsigned size, bool write, uint32_t&
         case 0x4d000000:
             name = "LCD controller";
             if (write) result = size == 4 ? lcd.write(offset, value, intc) : S3cAccess::unsupported;
-            else readWord([&](uint32_t o, uint32_t& v) { return lcd.read(o, v); });
+            else if (options.s3c2410 && word == 0x68) {
+                // The Z22 TPL tests this reserved LCD address before enabling the panel.
+                value = 0;
+                result = S3cAccess::ok;
+            } else readWord([&](uint32_t o, uint32_t& v) { return lcd.read(o, v); });
             if (result == S3cAccess::unsupported && write && offset == 0x5c) detail = "LCD FIFO interrupt unmasked (not modelled)";
             break;
         case 0x4e000000:
             name = "NAND controller";
             byteRegister = true;
-            if (write) result = (address & 3) ? S3cAccess::unsupported : nand.write(offset, size, value, intc);
-            else if (word == 0x10) result = nand.read(offset, size, value);
+            if (write) {
+                result = (address & 3) ? S3cAccess::unsupported : nand.write(offset, size, value, intc);
+                if (options.s3c2410 && offset == 8) nandAddressed = true;
+            } else if (word == nand.dataRegister()) result = nand.read(offset, size, value);
             else readWord([&](uint32_t o, uint32_t& v) { return nand.read(o, 4, v); });
             if (result == S3cAccess::unsupported) detail = nand.refusal;
             break;
@@ -407,10 +427,16 @@ bool S3c2442Machine::mmio(uint32_t address, unsigned size, bool write, uint32_t&
             break;
         case 0x52000000:
             name = "USB device";
-            if (write) result = size == 4 ? usbDevice.write(offset, value) : S3cAccess::unsupported;
+            // The S3C2410 USB register byte is on the low lane. Palm OS writes bytes to the FIFO.
+            byteRegister = options.s3c2410;
+            if (write) result = size == 4 || (byteRegister && size == 1 && offset == word)
+                                    ? usbDevice.write(offset, value) : S3cAccess::unsupported;
             else readWord([&](uint32_t o, uint32_t& v) { return usbDevice.read(o, v); });
             intc.level(s3cIrq::usbd, usbDevice.irq());
-            if (usbNotify && usbDevice.hostVisible(write ? offset : word, write)) usbNotify();
+            if (usbDevice.hostVisible(write ? offset : word, write)) {
+                if (usbPortNotify) usbPortNotify(usbPortNotifyContext);
+                if (usbNotify) usbNotify();
+            }
             break;
         case 0x58000000:
             name = "ADC and touch screen";
@@ -479,11 +505,13 @@ void S3c2442Machine::setPin(S3cGpio::Port port, unsigned bit, bool level) {
     updateLines();
 }
 
-void S3c2442Machine::setUsbVbus(bool on) {
-    // GPG5's level says whether VBUS was there; it's saved with the state, where usbVbusOn isn't.
-    const bool had = !(gpio.input[S3cGpio::g] & (1u << 5));
+void S3c2442Machine::setUsbVbus(bool on, bool powerOnly) {
+    const auto port = options.usbSensePort;
+    const auto bit = options.usbSenseBit;
+    const bool detected = ((gpio.input[port] >> bit) & 1) == options.usbSenseActiveHigh;
+    const bool had = usbVbusOn || (!powerOnly && detected);
     usbVbusOn = on;
-    setPin(S3cGpio::g, 5, !on);
+    setPin(port, bit, (on || powerOnly) == options.usbSenseActiveHigh);
     // ASSUMPTION "rx1950 suspend on cable out": with the cable out the bus goes quiet and the device controller
     // sees suspend. WM5's driver (sc2440usbfn.dll, the cable thread at 0x176a50c) turns the D+ pull-up off,
     // waits 500 ms and then reads USB_INT_REG for it; only SUSPEND_INT tells the USB function layer the host has
@@ -497,7 +525,7 @@ void S3c2442Machine::setUsbVbus(bool on) {
 }
 
 bool S3c2442Machine::usbListening() const {
-    const bool pullup = gpio.dat[S3cGpio::j] >> 5 & 1;
+    const bool pullup = gpio.dat[options.usbPullupPort] >> options.usbPullupBit & 1;
     return usbVbusOn && !sleeping && (clock.clkcon & 0x80) && pullup;
 }
 
@@ -510,6 +538,84 @@ void S3c2442Machine::usbPins() {
 void S3c2442Machine::usbHostChanged() {
     intc.level(s3cIrq::usbd, usbDevice.irq());
     updateLines();
+}
+
+namespace {
+    const bool usbTrace = std::getenv("FROND_RX1950_USB_TRACE");
+    UsbPacketResult usbTraced(S3c2442Machine& m, const char* what, unsigned ep, UsbPacketResult r, unsigned size) {
+        if (usbTrace)
+            std::fprintf(stderr, "usbh %.6f %s ep%u size %u -> %d (csr0 %02x int %02x/%02x INTMSK %08x SRCPND %08x)\n",
+                         m.nanoseconds() / 1e9, what, ep, size, int(r), m.usbDevice.ep0Csr, m.usbDevice.regs[2],
+                         m.usbDevice.regs[(0x15c - 0x140) / 4], m.intc.intmsk, m.intc.srcpnd);
+        return r;
+    }
+}
+
+UsbDevicePort S3c2442Machine::usbPort() {
+    using R = UsbPacketResult;
+    static const UsbDevicePort::Operations ops{
+        [](void* p) {
+            auto& machine = *static_cast<S3c2442Machine*>(p);
+            if (!machine.usbListening()) return false;
+            machine.usbDevice.busReset();
+            machine.usbHostChanged();
+            usbTraced(machine, "reset", 0, UsbPacketResult::Ack, 0);
+            return true;
+        },
+        [](void*) { return false; },  // no start-of-frame model
+        [](void* p) { return static_cast<S3c2442Machine*>(p)->usbListening(); },
+        [](void* p) { return static_cast<S3c2442Machine*>(p)->usbListening(); },
+        [](void*) { return false; },
+        [](void* p) { return static_cast<S3c2442Machine*>(p)->usbEnableCount(); },
+        [](void* p) { return static_cast<S3c2442Machine*>(p)->usbDevice.address(); },
+        [](void* p, void (*notify)(void*), void* context) {
+            auto& machine = *static_cast<S3c2442Machine*>(p);
+            machine.usbPortNotify = notify;
+            machine.usbPortNotifyContext = context;
+        },
+        [](void* p, const uint8_t* data) {
+            auto& machine = *static_cast<S3c2442Machine*>(p);
+            const auto r = machine.usbDevice.setup(data);
+            machine.usbHostChanged();
+            return usbTraced(machine, "setup", 0, r, 8);
+        },
+        [](void* p, const uint8_t* data, unsigned size) {
+            auto& machine = *static_cast<S3c2442Machine*>(p);
+            const auto r = machine.usbDevice.out(0, data, size);
+            machine.usbHostChanged();
+            return usbTraced(machine, "out", 0, r, size);
+        },
+        [](void* p, uint8_t* data, unsigned* size) {
+            auto& machine = *static_cast<S3c2442Machine*>(p);
+            const auto r = machine.usbDevice.in(0, data, size, true);
+            machine.usbHostChanged();
+            return usbTraced(machine, "in", 0, r, size ? *size : 0);
+        },
+        [](void* p, uint8_t ep, const uint8_t* data, unsigned size) {
+            ep &= 0x7f;
+            if (!ep) return R::Unsupported;
+            auto& machine = *static_cast<S3c2442Machine*>(p);
+            const auto r = machine.usbDevice.out(ep, data, size);
+            machine.usbHostChanged();
+            return r;
+        },
+        [](void* p, uint8_t ep, uint8_t* data, unsigned* size) {
+            ep &= 0x7f;
+            if (!ep) return R::Unsupported;
+            auto& machine = *static_cast<S3c2442Machine*>(p);
+            const auto r = machine.usbDevice.in(ep, data, size, true);
+            machine.usbHostChanged();
+            return r;
+        },
+        [](void* p, uint8_t ep, unsigned* size) {
+            ep &= 0x7f;
+            return ep ? static_cast<S3c2442Machine*>(p)->usbDevice.in(ep, nullptr, size, false) : R::Unsupported;
+        },
+        [](void* p, uint8_t ep, unsigned) {
+            ep &= 0x7f;
+            return !ep || static_cast<S3c2442Machine*>(p)->usbDevice.outReady(ep);
+        }};
+    return {this, ops};
 }
 
 void S3c2442Machine::uartReceive(unsigned channel, uint8_t byte) {
@@ -580,7 +686,9 @@ void S3c2442Machine::advance(uint64_t cpuCycles) {
     const uint64_t cpuHz = this->cpuHz();
     if (!cpuHz || !cpuCycles) return;
     cycleCount += cpuCycles;
+    const uint64_t fromNs = elapsedNs;
     elapsedNs += mulDiv(cpuCycles, 1000000000, cpuHz, nsRest);
+    if (pwmToneSink) emitPwmTone(fromNs);
     const uint64_t pclk = mulDiv(cpuCycles, clock.pclk(), cpuHz, pclkRest);
     const uint64_t hclk = mulDiv(cpuCycles, clock.hclk(), cpuHz, hclkRest);
     const uint64_t ticks32k = mulDiv(cpuCycles, 32768, cpuHz, rtcRest);
@@ -598,6 +706,34 @@ void S3c2442Machine::advance(uint64_t cpuCycles) {
     if (elapsedNs >= wifiNext) wifiService();
     // A watchdog reset (watchdog.resetRequested) waits for the run loop, as this runs inside SFR accesses.
     updateLines();
+}
+
+void S3c2442Machine::emitPwmTone(uint64_t fromNs) {
+    const auto& timer = pwm.timers[1];
+    if (!timer.running || (gpio.con[S3cGpio::b] & 0xc) != 0x8 || !(clock.clkcon & (1u << 8))) return;
+    constexpr uint64_t sampleRate = 44100, nsPerSecond = 1000000000;
+    const uint64_t first = uint64_t(__uint128_t(fromNs) * sampleRate / nsPerSecond) + 1;
+    const uint64_t last = uint64_t(__uint128_t(elapsedNs) * sampleRate / nsPerSecond);
+    if (first > last) return;
+    const uint64_t divider = pwm.divisor(1);
+    if (!divider) return;
+    const uint32_t period = timer.buffer + 1;
+    const bool repeating = pwm.autoReload(1), inverted = pwm.tcon & (1u << 10);
+    const uint64_t ticksToReload = timer.count + 1;
+    for (uint64_t i = first; i <= last; ++i) {
+        const uint64_t ns = uint64_t((__uint128_t(i) * nsPerSecond + sampleRate - 1) / sampleRate);
+        const uint64_t pclk = uint64_t(__uint128_t(ns - fromNs) * clock.pclk() / nsPerSecond);
+        const uint64_t ticks = (timer.phase + pclk) / divider;
+        const bool reloaded = ticks >= ticksToReload;
+        if (reloaded && !repeating) break;
+        const uint32_t count = reloaded ? timer.buffer - uint32_t((ticks - ticksToReload) % period)
+                                        : timer.count - uint32_t(ticks);
+        const uint32_t compare = reloaded ? timer.compare : timer.compareLatch;
+        const int highTicks = compare < period ? int(compare + 1) : 0;
+        // Centre the digital pulse around zero. Constant pin levels do not make a tone.
+        const int level = (compare < period && count <= compare ? int(period) : 0) - highTicks;
+        pwmToneSink(int16_t((inverted ? -level : level) * 12288 / int(period)));
+    }
 }
 
 // CPU cycles until the next timer, watchdog, frame or RTC event, UINT64_MAX with none due.
@@ -917,8 +1053,7 @@ void S3c2442Machine::wake() {
     const uint32_t live = gpio.eintpend & ~gpio.eintmask;
     intc.level(s3cIrq::eint4to7, live & 0xf0);
     intc.level(s3cIrq::eint8to23, live & 0xffff00);
-    if (resetLoader) resetLoader();
-    else start(0);
+    startAfterReset();
     updateLines();
 }
 
@@ -933,6 +1068,7 @@ void S3c2442Machine::powerOnReset() {
     cpuArm920LeanReset(cpuCore);
     std::memset(ramBuffer, 0, options.ramBytes);
     std::memset(steppingstone, 0, sizeof steppingstone);
+    bootSram.fill(0);
     hardReset(options.resetCause);
 }
 
@@ -958,14 +1094,24 @@ void S3c2442Machine::hardReset(uint32_t cause) {
     wifiPins();
     stopped = {};
     undefinedPending = false;
-    if (resetLoader) resetLoader();
-    else start(0);
+    startAfterReset();
     updateLines();
+}
+
+void S3c2442Machine::startAfterReset() {
+    if (resetLoader) {
+        resetLoader();
+        return;
+    }
+    start(0);
+    if (options.s3c2410 && !nand.loadSteppingstone(steppingstone))
+        refuse(0, 4, false, 0, "NAND boot needs a complete steppingstone image");
 }
 
 // Every block but the RTC and GPIO back to its reset state, with the CPU's interrupt lines down and its
 // caches and translated code dropped. ADC inputs (the board's) and the stylus stay.
 void S3c2442Machine::resetBlocks() {
+    if (pcStopsArmed) setPcStops(nullptr, 0);
     sleeping = false;
     cpuArm920LeanReset(cpuCore);
     if (fastOn) {
@@ -1004,18 +1150,21 @@ void S3c2442Machine::resetBlocks() {
     irqLine = fiqLine = false;
 }
 
-int S3c2442Machine::backlightLevel() const {
+int S3c2442Machine::backlightLevel() const { return pwmPinLevel(0); }
+
+int S3c2442Machine::pwmPinLevel(unsigned pin) const {
     if (sleeping) return -1;
-    const unsigned mode = gpio.con[S3cGpio::b] & 3;
-    if (mode == 1) return (gpio.dat[S3cGpio::b] & 1) ? 1000 : 0;
+    const unsigned mode = (gpio.con[S3cGpio::b] >> (pin * 2)) & 3;
+    if (mode == 1) return (gpio.dat[S3cGpio::b] & (1u << pin)) ? 1000 : 0;
     if (mode != 2) return -1;
-    const auto& t = pwm.timers[0];
-    if (!(pwm.tcon & 1) || !t.buffer) return (pwm.tcon & 4) ? 1000 : 0;
-    // TOUT0 is high from TCMPB0 down to 0 of each TCNTB0 + 1 period; TCON bit 2 inverts it. With TCMPB0
-    // above TCNTB0 the count never meets the compare, so TOUT0 stays at its idle level.
-    uint64_t duty = t.compare > t.buffer ? 0 : uint64_t(t.compare + 1) * 1000 / (uint64_t(t.buffer) + 1);
-    if (pwm.tcon & 4) duty = 1000 - duty;
-    return int(duty);
+    return pwm.outputDuty(pin);
+}
+
+bool S3c2442Machine::setPcStops(const uint32_t* pcs, unsigned count) {
+    if (!cpuArm920SetCodeHooks(cpuCore, pcs, count)) return false;
+    pcStopsArmed = count != 0;
+    leaveStop = false;
+    return true;
 }
 
 S3c2442Stop S3c2442Machine::run(uint64_t instructions) {
@@ -1065,6 +1214,11 @@ S3c2442Stop S3c2442Machine::run(uint64_t instructions) {
             hostService();
             continue;
         }
+        if (pcStopsArmed && !leaveStop && cpuArm920CodeHookAt(cpuCore, pc())) {
+            stopped.stop = S3c2442Stop::budget;
+            stopped.pc = pc();
+            return S3c2442Stop::pcStop;
+        }
         if (used >= target) { stopped.stop = S3c2442Stop::budget; break; }
         // IDLE in CLKCON or the ARM920T's wait for interrupt: time goes on to the next event.
         if (clock.idle() || cpuArm920Waiting(cpuCore)) {
@@ -1086,7 +1240,7 @@ S3c2442Stop S3c2442Machine::run(uint64_t instructions) {
             advance(skip);
             continue;
         }
-        const bool fast = fastOn && history.empty();
+        const bool fast = fastOn && history.empty() && !leaveStop;
         uint64_t n = history.empty() ? std::min<uint64_t>({fast ? fastSpan : batch, cyclesToEvent(false, fast), target - used}) : 1;
         if (irqHeld) {
             if (retiredCount >= irqHeldUntil) {
@@ -1100,6 +1254,8 @@ S3c2442Stop S3c2442Machine::run(uint64_t instructions) {
             runFast(n);
             continue;
         }
+        if (pcStopsArmed) n = 1;
+        leaveStop = false;
         const uint32_t stepPc = pc();
         if (!history.empty()) {
             history[historyNext] = stepPc;
@@ -1151,6 +1307,15 @@ void S3c2442Machine::runFast(uint64_t n) {
            !cpuArm920Waiting(cpuCore)) {
         // With no cost model a run's clocks are its instructions (a Thumb BL pair is 2), and it passes its budget
         // by a block at most (slack instructions, 2 clocks for a pair), so it gets what's left less two blocks.
+        if (pcStopsArmed && !blPending && cpuArm920CodeHookAt(cpuCore, pc())) break;
+        if (nandAddressed && !blPending) {
+            nandAddressed = false;
+            if (!pcStopsArmed)
+                if (const uint64_t skipped = skipCountLoop(left)) {
+                    left -= skipped;
+                    continue;
+                }
+        }
         if (leanCount == UINT32_MAX && !blPending && left > 2 * uint64_t(slack) && cpuArm920JitCanRun(cpuCore)) {
             int stop = arm920JitExit;
             uint32_t instructions = 0;
@@ -1165,7 +1330,7 @@ void S3c2442Machine::runFast(uint64_t n) {
                 if (stop == arm920JitBudget || stop == arm920JitHalt) continue;
             }
             // Stopped at a WTCNT read: a delay loop's passes go at once where they can.
-            if (stop == arm920JitExit && left > slack) {
+            if (!pcStopsArmed && stop == arm920JitExit && left > slack) {
                 settleFast();
                 if (const uint64_t skipped = skipDelay(left)) {
                     left -= skipped;
@@ -1195,6 +1360,7 @@ void S3c2442Machine::runFast(uint64_t n) {
             }
             if (!left || blPending) continue;
         }
+        if (pcStopsArmed && !blPending && cpuArm920CodeHookAt(cpuCore, pc())) break;
         // A BL suffix after a lean prefix, or an instruction neither the JIT nor the lean path runs.
         blPending = false;
         settleFast();
@@ -1214,7 +1380,9 @@ void S3c2442Machine::runFast(uint64_t n) {
 //   (until the 16-bit start s - WTCNT is above l).
 // - The touch driver's wait for a conversion at 01711890: ldr t, [b]; tst t, #0x8000; beq head with b on ADCCON
 //   (until ECFLG). ADCCON only changes at a write or the conversion's end, an event, so in a span every pass
-//   reads the same.
+//   reads the same. The Z22's pen driver has the same wait at 200b916c, with #0x8000 encoded as 0x80 ror 24.
+// - The Palm Z22's microsecond delay (DAL at 200b01f8 and 200b0258, the boot loader at 30640d38): ldr t, [b, #off];
+//   cmp t, #0; bne head with b + off on a PWM TCNTO (until the timer reaches 0). The Z22 only.
 // At the load, with its base on the register, the passes that stay in the loop within left go at once as the
 // lean path would run them: one cycle an instruction, each read seeing the register at its own instruction, and
 // the registers and flags as the last of them leaves them. Passes from the first WTCNT reload on aren't taken, so
@@ -1229,15 +1397,21 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
             if (!cpuArm920PeekWord(cpuCore, head + 4 * i, &code[i], &pa)) return false;
         return true;
     };
-    enum { eboot, delay, adcWait } kind;
-    unsigned t, b, sReg = 0, lReg = 0, pass;
+    enum { eboot, delay, adcWait, pwmWait } kind;
+    unsigned t, b, sReg = 0, lReg = 0, pass, timer = 0;
     if (!fetch(3)) return 0;
     t = (code[0] >> 12) & 15;
     b = (code[0] >> 16) & 15;
     if (code[0] == 0xe5923008 && code[1] == 0xe1530004 && code[2] == 0x2afffffc) {
         kind = eboot;
         pass = 3;
-    } else if ((code[0] & 0xfff00fff) == 0xe5900000 && code[1] == (0xe3100902 | t << 16) && code[2] == 0x0afffffc) {
+    } else if (options.s3c2410 && (code[0] & 0xfff00f00) == 0xe5900000 && code[1] == (0xe3500000 | t << 16) &&
+               code[2] == 0x1afffffc) {
+        kind = pwmWait;
+        pass = 3;
+    } else if ((code[0] & 0xfff00fff) == 0xe5900000 &&
+               (code[1] == (0xe3100902 | t << 16) || (options.s3c2410 && code[1] == (0xe3100c80 | t << 16))) &&
+               code[2] == 0x0afffffc) {
         kind = adcWait;
         pass = 3;
     } else if ((code[0] & 0xfff00fff) == 0xe5900008 && fetch(5) && (code[1] & 0xfff0ffff) == (0xe0400000 | t << 12 | t) &&
@@ -1251,9 +1425,20 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
         return 0;
     }
     if (t == 15 || b == 15 || t == b) return 0;
-    const uint32_t va = r[b] + (kind == adcWait ? 0 : 8);
-    if ((va & 3) || !cpuArm920PeekWord(cpuCore, va, nullptr, &pa) || pa != (kind == adcWait ? 0x58000000u : 0x53000008u))
-        return 0;
+    if (kind == pwmWait) {
+        // TCNTO0 to TCNTO3 at 0x14 + 12n, TCNTO4 at 0x40.
+        const uint32_t va = r[b] + (code[0] & 0xff);
+        if ((va & 3) || !cpuArm920PeekWord(cpuCore, va, nullptr, &pa) || (pa & ~0xffu) != 0x51000000u) return 0;
+        const uint32_t off = pa & 0xff;
+        if (off == 0x40) timer = 4;
+        else if (off >= 0x14 && off <= 0x38 && (off - 0x14) % 12 == 0) timer = (off - 0x14) / 12;
+        else return 0;
+    } else {
+        const uint32_t va = r[b] + (kind == adcWait ? 0 : 8);
+        if ((va & 3) || !cpuArm920PeekWord(cpuCore, va, nullptr, &pa) ||
+            pa != (kind == adcWait ? 0x58000000u : 0x53000008u))
+            return 0;
+    }
     const uint64_t hz = cpuHz(), pclk = clock.pclk(), most = left / pass;
     if (!hz || !pclk || most < 2) return 0;
     uint64_t passes;
@@ -1266,9 +1451,10 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
         // tst with a rotated immediate: Z, N and C (bit 31 of 0x8000) clear but Z set, V kept.
         nzcv = 0x40000000u | (cpuGetRegExternal(cpuCore, ARM_REG_NUM_CPSR) & 0x10000000u);
     } else {
-        // The count pass k reads, k passes after this one, as advance() would bring the watchdog there.
+        // The count pass k reads, k passes after this one, as advance() would bring the watchdog or timer there.
         auto countAt = [&](uint64_t k, uint32_t& v) {
-            return watchdog.countAfter(uint64_t((__uint128_t(k * pass) * pclk + pclkRest) / hz), v);
+            const uint64_t ticks = uint64_t((__uint128_t(k * pass) * pclk + pclkRest) / hz);
+            return kind == pwmWait ? pwm.countAfter(timer, ticks, v) : watchdog.countAfter(ticks, v);
         };
         uint32_t first;
         if (!countAt(0, first)) return 0;
@@ -1278,6 +1464,7 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
             uint32_t v;
             if (!countAt(k, v)) return false;
             if (kind == eboot) return v >= r[4];
+            if (kind == pwmWait) return v != 0;
             return start + (first - v) <= 0xffff && r[lReg] >= ((r[sReg] - v) & 0xffff);
         };
         if (!stays(0)) return 0;
@@ -1295,6 +1482,11 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
             r[3] = v;
             a = v;
             c = r[4];
+        } else if (kind == pwmWait) {
+            // cmp t, #0.
+            r[t] = v;
+            a = v;
+            c = 0;
         } else {
             r[t] = (r[sReg] - v) << 16;
             a = r[lReg];
@@ -1315,6 +1507,63 @@ uint64_t S3c2442Machine::skipDelay(uint64_t left) {
     return n;
 }
 
+// Fast, the Z22 only: the NAND driver's wait after an address (DAL at 204b1c44 and 204b0978), entered after the
+// NFADDR write:
+//   mov c, #0; head: add c, c, #1; subs d, c, #A; subcss d, d, #B; bcc head
+// which passes while c < A + B, with no access. The mov and the passes that stay go at once within left, one cycle
+// an instruction as the lean path would run them, with the registers and flags the last of them leaves; the pass
+// that leaves runs as usual. Returns the instructions passed.
+uint64_t S3c2442Machine::skipCountLoop(uint64_t left) {
+    if (!delaySkip || cpuIsThumb(cpuCore)) return 0;
+    uint32_t* r = cpuGetRegisters(cpuCore);
+    const uint32_t at = r[15];
+    uint32_t code[5], pa;
+    for (unsigned i = 0; i < 5; ++i)
+        if (!cpuArm920PeekWord(cpuCore, at + 4 * i, &code[i], &pa)) return 0;
+    const unsigned c = (code[0] >> 12) & 15, d = (code[2] >> 12) & 15;
+    auto immediate = [](uint32_t w) {
+        const uint32_t v = w & 0xff, rot = ((w >> 8) & 15) * 2;
+        return rot ? (v >> rot) | (v << (32 - rot)) : v;
+    };
+    if (code[0] != (0xe3a00000u | c << 12) || code[1] != (0xe2800001u | c << 16 | c << 12) ||
+        (code[2] & 0xfffff000u) != (0xe2500000u | c << 16 | d << 12) ||
+        (code[3] & 0xfffff000u) != (0x22500000u | d << 16 | d << 12) || code[4] != 0x3afffffbu || c == d ||
+        c == 15 || d == 15)
+        return 0;
+    const uint64_t a = immediate(code[2]), b = immediate(code[3]), limit = a + b;
+    // Pass k (from 0) adds to k + 1 and stays while that is below limit.
+    if (limit < 2 || limit > 0xffffffffu || left < 1 + 4 * 2) return 0;
+    // Only where the JIT would run next. The NFADDR access's reschedule only asks for the interrupt check the
+    // JIT run makes anyway, as cpuArm920RunJit clears it.
+    cpuClearSlowPath(cpuCore, SLOW_PATH_REASON_RESCHEDULE);
+    if (!cpuArm920JitCanRun(cpuCore)) {
+        cpuSetSlowPath(cpuCore, SLOW_PATH_REASON_RESCHEDULE);
+        return 0;
+    }
+    const uint64_t passes = std::min<uint64_t>(limit - 1, (left - 1) / 4);
+    const uint32_t v = uint32_t(passes);
+    r[c] = v;
+    // The last pass's flags: subs d, c, #A, then subcs d, d, #B when it didn't borrow.
+    uint32_t x = v, y = uint32_t(a);
+    if (v >= a) {
+        x = v - uint32_t(a);
+        y = uint32_t(b);
+    }
+    const uint32_t diff = x - y;
+    r[d] = diff;
+    const uint32_t nzcv = (diff & 0x80000000u) | (diff ? 0 : 0x40000000u) | (x >= y ? 0x20000000u : 0) |
+                          ((((x ^ y) & (x ^ diff)) >> 31) << 28);
+    cpuSetReg(cpuCore, ARM_REG_NUM_CPSR, (cpuGetRegExternal(cpuCore, ARM_REG_NUM_CPSR) & 0x0fffffffu) | nzcv);
+    cpuSetReg(cpuCore, 15, at + 4);
+    cpuSetCurInstrPC(cpuCore, at + 16);
+    const uint64_t n = 1 + 4 * passes;
+    retiredCount += n;
+    ++delaySkipCount;
+    delaySkipRetiredCount += n;
+    advance(n);
+    return n;
+}
+
 // PWM reads translated code answers (leanRead), as marked access pcs that start their block.
 static constexpr uint32_t tickReadPcs[] = {
     0x8004aef4, 0x8004aef8,  // WM5 kernel tick count: its TCNTO4 and TCNTB4 loads
@@ -1326,6 +1575,7 @@ bool S3c2442Machine::setFastEngine(bool fast) {
     cpuArm920SetLeanRead(cpuCore, fast ? leanRead : nullptr);
     cpuArm920SetLeanWrite(cpuCore, fast ? leanWrite : nullptr);
     cpuArm920SetJitAccessPcs(cpuCore, tickReadPcs, sizeof tickReadPcs / sizeof tickReadPcs[0], true);
+    cpuArm920SetJitMixedBlockKeys(cpuCore, true);
     if (fast && !cpuArm920SetJit(cpuCore, true)) {
         cpuArm920SetLean(cpuCore, nullptr, nullptr, this);
         return false;
@@ -1364,8 +1614,8 @@ bool S3c2442Machine::leanRead(void* context, uint32_t pa, uint32_t size, uint32_
     if ((pa & 0xffffffc0) == 0x4e000000) {
         // As mmio: the data port at its own width, the other registers as a part of the word.
         uint32_t got = 0;
-        if ((pa & ~3u) == 0x4e000010) {
-            if (m.nand.read(0x10, size, got) != S3cAccess::ok) return false;
+        if ((pa & 0x3c) == m.nand.dataRegister()) {
+            if (m.nand.read(m.nand.dataRegister(), size, got) != S3cAccess::ok) return false;
             *value = got;
         } else {
             if (m.nand.read(pa & 0x3c, 4, got) != S3cAccess::ok) return false;
@@ -1395,7 +1645,9 @@ bool S3c2442Machine::leanWrite(void* context, uint32_t pa, uint32_t size, uint32
                                uint32_t* cost) {
     auto& m = *static_cast<S3c2442Machine*>(context);
     *cost = 0;
-    if ((pa & 0xffffffc0) != 0x4e000000 || (pa & 3) || m.nand.write(pa & 0x3c, size, value, m.intc) != S3cAccess::ok)
+    // The Z22's NFADDR writes go to the interpreter, which notes them for skipCountLoop.
+    if ((pa & 0xffffffc0) != 0x4e000000 || (pa & 3) || (m.options.s3c2410 && (pa & 0x3c) == 8) ||
+        m.nand.write(pa & 0x3c, size, value, m.intc) != S3cAccess::ok)
         return false;
     if (m.mmioTrace) m.mmioTrace(cpuGetCurInstrPC(m.cpuCore), pa, size, true, value);
     return true;
@@ -1433,7 +1685,7 @@ namespace {
     constexpr uint32_t secWifi = stateFourcc("ACXW"), wifiStateVersion = 1;
     // The USB device's endpoints and control stage, its own section so states saved before it load with the
     // endpoints as after a reset.
-    constexpr uint32_t secUsb = stateFourcc("USBD"), usbStateVersion = 1;
+    constexpr uint32_t secUsb = stateFourcc("USBD"), usbStateVersion = 1, usbSetupStateVersion = 2;
     // The UARTs' delta CTS bits, their own section so states saved before it load with them clear.
     constexpr uint32_t secUartModem = stateFourcc("UMST"), uartModemStateVersion = 1;
     // The host work schedule (hostNextNs, hostUartNextNs, hostNetNextNs), only while any is set: states without it,
@@ -1517,6 +1769,7 @@ bool S3c2442Machine::saveState(std::vector<uint8_t>& out, std::string& why) {
     {
         auto a = file.begin(secMemory, stateVersion);
         a.DoBuffer(ramBuffer, options.ramBytes).DoBuffer(steppingstone, sizeof steppingstone);
+        if (options.s3c2410) a.DoBuffer(bootSram.data(), bootSram.size());
         file.end();
     }
     { auto a = file.begin(secBlocks, stateVersion); blockStates(a, *this); file.end(); }
@@ -1537,8 +1790,9 @@ bool S3c2442Machine::saveState(std::vector<uint8_t>& out, std::string& why) {
         file.end();
     }
     {
-        auto a = file.begin(secUsb, usbStateVersion);
+        auto a = file.begin(secUsb, usbDevice.setConfiguration ? usbSetupStateVersion : usbStateVersion);
         usbDevice.runState(a);
+        if (usbDevice.setConfiguration) a.DoBool(usbDevice.setConfiguration);
         file.end();
     }
     {
@@ -1569,6 +1823,7 @@ bool S3c2442Machine::saveState(std::vector<uint8_t>& out, std::string& why) {
         machineCounts(a, counts, std::size(counts), flags, std::size(flags), lastWake);
         file.end();
     }
+    if (saveOwnerSections) saveOwnerSections(file);
     file.finish();
     return true;
 }
@@ -1616,13 +1871,21 @@ bool S3c2442Machine::loadState(const uint8_t* data, size_t size, std::string& wh
 
     if (!open(secMemory, stateVersion, a)) { why = "no saved memory"; return false; }
     std::vector<uint8_t> sdram(options.ramBytes), stone(sizeof steppingstone);
+    decltype(bootSram) savedBootSram{};
     a.DoBuffer(sdram.data(), sdram.size()).DoBuffer(stone.data(), stone.size());
+    if (options.s3c2410) a.DoBuffer(savedBootSram.data(), savedBootSram.size());
     if (!done(a, "memory")) return false;
 
     S3cBlockCopy blocks(*this);
     if (!open(secBlocks, stateVersion, a)) { why = "no saved blocks"; return false; }
     blockStates(a, blocks);
     if (!done(a, "blocks")) return false;
+    for (const auto& timer : blocks.pwm.timers) {
+        if ((timer.buffer | timer.compare | timer.count | timer.compareLatch) > 0xffff) {
+            why = "a saved PWM register exceeds 16 bits";
+            return false;
+        }
+    }
 
     Uda1380 savedCodec;
     uint64_t savedIisRest = 0;
@@ -1653,9 +1916,16 @@ bool S3c2442Machine::loadState(const uint8_t* data, size_t size, std::string& wh
         blocks.sdi.clearRun();
     }
 
-    if (file.find(secUsb)) {
-        if (!open(secUsb, usbStateVersion, a)) { why = "the saved USB device is from another version"; return false; }
+    if (const auto* section = file.find(secUsb)) {
+        const auto version = section->version;
+        if (version != usbStateVersion && (version != usbSetupStateVersion || !options.s3c2410)) {
+            why = "the saved USB device is from another version";
+            return false;
+        }
+        a = file.reader(*section);
         blocks.usbDevice.runState(a);
+        blocks.usbDevice.setConfiguration = false;
+        if (version == usbSetupStateVersion) a.DoBool(blocks.usbDevice.setConfiguration);
         if (!done(a, "USB device")) return false;
     } else {
         blocks.usbDevice.clearRun();
@@ -1703,10 +1973,12 @@ bool S3c2442Machine::loadState(const uint8_t* data, size_t size, std::string& wh
     if (!done(a, "machine counts")) return false;
 
     // Nothing from here on can fail. No cpuIrq call, so the restored lines make no new edge.
+    if (pcStopsArmed) setPcStops(nullptr, 0);
     stateHadSound = hadSound;
     cpuArm920ApplyState(cpuCore, *cpu);
     std::memcpy(ramBuffer, sdram.data(), sdram.size());
     std::memcpy(steppingstone, stone.data(), stone.size());
+    bootSram = savedBootSram;
     intc = blocks.intc;
     clock.restoreRegisters(blocks.clock);
     memory = blocks.memory;

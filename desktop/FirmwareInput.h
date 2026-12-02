@@ -15,14 +15,17 @@
 namespace frondFirmware {
 // The devices the desktop starts. Settings and the core get the device's fixed name from
 // device_profile5.h, never this enum.
-enum class Device { automatic = -1, tx = deviceTypeTX, e2 = deviceTypeE2, zire72 = deviceTypeZire72, zaurus = deviceTypeSpitz };
+enum class Device { automatic = -1, tx = deviceTypeTX, e2 = deviceTypeE2, zire31 = deviceTypeZire31, z22 = deviceTypePalmZ22, zire72 = deviceTypeZire72,
+                    zaurus = deviceTypeSpitz, zaurusC1000 = deviceTypeAkita,
+                    zaurusC3100 = deviceTypeBorzoi, zaurusC3200 = deviceTypeTerrier };
 // The Dana and the Dana Wireless share one board, ROM, art and keyboard.
-inline bool isZaurus(Device device) { return device == Device::zaurus; }
+inline bool isZaurus(Device device) { return deviceTypeIsZaurus5(int(device)); }
+inline bool hasZaurusMicrodrive(Device device) { return deviceTypeHasZaurusMicrodrive5(int(device)); }
 inline bool isDana(Device device) { return device != Device::automatic && deviceTypeIsDana5(int(device)); }
 inline const auto devices = [] {
     std::vector<Device> result;
     for (const auto& p : deviceProfiles5)
-        if (p.frontend.available || p.deviceType == deviceTypeSpitz) result.push_back(static_cast<Device>(p.deviceType));
+        if (p.frontend.available || deviceTypeIsZaurus5(p.deviceType)) result.push_back(static_cast<Device>(p.deviceType));
     return result;
 }();
 
@@ -65,6 +68,10 @@ inline Device deviceFromId(const QString& id) {
     return Device::automatic;
 }
 
+inline bool nandBootDevice(Device device) {
+    return device != Device::automatic && profile(device).detect == DeviceDetect5::nandBoot;
+}
+
 inline QString deviceName(Device device) { return QString::fromUtf8(profile(device).displayName); }
 inline bool isZodiac(Device device) {
     return device != Device::automatic && profile(device).board == DeviceBoard5::imx1Zodiac;
@@ -73,8 +80,13 @@ inline bool isZodiac(Device device) {
 // Which settings a device supports, from the device table.
 using Capabilities = DeviceCapabilities5;
 inline Capabilities capabilities(Device device) { return profile(device).capabilities; }
-inline bool infraredKeyboard(Device device) { return capabilities(device).keyboard && !isDana(device); }
+// The Psion's keyboard flag is its own built-in keyboard, so neither it nor the Dana takes the Palm infrared one.
+inline bool infraredKeyboard(Device device) {
+    return capabilities(device).keyboard && !isDana(device) &&
+           !(device != Device::automatic && profile(device).board == DeviceBoard5::windermereRevo);
+}
 // The Palm Portable Keyboard on the serial port.
+inline bool directPpp(Device device) { return device != Device::automatic && deviceProfileDirectPpp5(int(device)); }
 inline bool serialKeyboard(Device device) { return device != Device::automatic && deviceProfileSerialKeyboard5(int(device)); }
 
 // DragonBall devices run in frond-68k. Their capabilities list all the hardware they have, so
@@ -98,15 +110,23 @@ inline bool palmOs(Device device) {
 inline bool installsToCard(Device device) {
     return device != Device::automatic && profile(device).board == DeviceBoard5::s3c2442Rx1950;
 }
+// A Psion (EPOC): installs .sis files and reaches its C: drive over the PLP link.
+inline bool isPsion(Device device) {
+    return device != Device::automatic && profile(device).board == DeviceBoard5::windermereRevo;
+}
 // Windows CE hard reset: a clean boot with the user store wiped (the rx1950 only so far).
 inline bool ceHardReset(Device device) { return installsToCard(device); }
 // The device's USB is a network link (RNDIS) with no host endpoint: on or off.
 inline bool usbNetwork(Device device) { return device != Device::automatic && !palmOs(device); }
+// These cores start on Fast and need an explicit Exact override.
+inline bool coreDefaultsFast(Device device) { return isZaurus(device) || device == Device::zire31 || nandBootDevice(device); }
+
 // These devices start on the Fast engine, as they can fall behind Original speed on Exact.
 inline bool fastByDefault(Device device) {
-    return isZaurus(device) || device == Device::tx || device == Device::zire72 ||
+    return coreDefaultsFast(device) || device == Device::tx || device == Device::zire72 ||
            (device != Device::automatic && (profile(device).board == DeviceBoard5::imx1Zodiac ||
-                                            profile(device).board == DeviceBoard5::s3c2442Rx1950));
+                                            profile(device).board == DeviceBoard5::s3c2442Rx1950 ||
+                                            profile(device).board == DeviceBoard5::windermereRevo));
 }
 // Whether the file at path is the firmware file by size and SHA-256. The hash of a file is kept by path,
 // size and modified time, so checking the 67 MB CEOS.nbf again (each time the dialog validates) is free.
@@ -172,8 +192,11 @@ inline QString importWarning(Device device, const QString& nandPath, bool anyFir
     return rx1950OsImage(nandPath) == Rx1950Os::other ? rx1950OsWarning() : QString();
 }
 
-// Hardware a device doesn't have at all, which is left out rather than greyed: the Zire 72 has no serial port.
-inline bool serialAbsent(Device device) { return device == Device::zire72; }
+// Hardware a device doesn't have at all, which is left out rather than greyed: the Zire 72, Zire 31 and Z22
+// have no serial port (USB only).
+inline bool serialAbsent(Device device) {
+    return device == Device::zire72 || device == Device::zire31 || device == Device::z22;
+}
 // The connector or cradle has a separate HotSync button on these boards.
 inline bool hasHotSyncButton(Device device) { return deviceProfileHasHotSyncButton5(int(device)); }
 
@@ -204,9 +227,39 @@ inline Header norHeader(QFile& nor) {
     return Header::other;
 }
 
+inline bool z22Nand(QFile& file) {
+    return palmZ22NandImage5(file.size(), [&](size_t at, uint8_t* bytes, size_t count) {
+        return file.seek(at) && file.read(reinterpret_cast<char*>(bytes), count) == qint64(count);
+    });
+}
+
+// An EPOC ROM image's kind from its header (deviceProfileEpocRom5); only 8 and 16 MiB files are read.
+inline DeviceEpocRom5 epocRom(QFile& rom) {
+    const qint64 size = rom.size();
+    if (size != (8 << 20) && size != (16 << 20)) return DeviceEpocRom5::none;
+    // The check reads the first 0x94 bytes only.
+    if (!rom.seek(0)) return DeviceEpocRom5::none;
+    const QByteArray header = rom.read(0x94);
+    return header.size() == 0x94 ? deviceProfileEpocRom5(reinterpret_cast<const uint8_t*>(header.constData()), size_t(size))
+                                 : DeviceEpocRom5::none;
+}
+
+// A Psion's ROM image: the Revo and Revo Plus take the 8 MiB images, the 618c the 16 MiB ones.
+inline QString validateEpocRom(Device device, DeviceEpocRom5 rom, const QString& nandPath) {
+    const auto name = deviceName(device);
+    if (rom == DeviceEpocRom5::none) return QStringLiteral("This file isn't a %1 ROM image.").arg(name);
+    if (!deviceProfileTakesEpocRom5(int(device), rom))
+        return rom == DeviceEpocRom5::revo618c ? QStringLiteral("This is a Psion Revo 618c ROM image. Choose Psion Revo 618c.")
+                                               : QStringLiteral("This is a Psion Revo ROM image. Choose Psion Revo or Psion Revo Plus.");
+    if (!nandPath.isEmpty()) return QStringLiteral("The %1 has no NAND. Leave the NAND image empty.").arg(name);
+    return {};
+}
+
 inline Device detectDevice(const QString& norPath) {
     QFile nor(norPath);
     if (!QFileInfo(norPath).isFile() || !nor.open(QIODevice::ReadOnly)) return Device::automatic;
+    if (deviceProfile5(deviceTypePalmZ22)->frontend.available && z22Nand(nor)) return Device::z22;
+    if (const auto epoc = deviceProfileEpocDevice5(epocRom(nor)); epoc != deviceTypeInvalid) return static_cast<Device>(epoc);
     const auto info = inspectNor(nor);
     if (info.profile && info.profile->frontend.available) return static_cast<Device>(info.profile->deviceType);
     const auto rom68k = inspectRom68k(nor);
@@ -242,7 +295,19 @@ inline QString validateFiles(Device chosen, const QString& norPicked, const QStr
     const QString norPath = anyRx1950 && norPicked.isEmpty() ? storedNorPath : norPicked;
     QFile nor(norPath);
     if (!QFileInfo(norPath).isFile() || !nor.open(QIODevice::ReadOnly))
-        return QStringLiteral("Choose a readable NOR firmware file.");
+        return nandBootDevice(chosen) ? QStringLiteral("Choose a readable Palm Z22 NAND image.")
+                                      : QStringLiteral("Choose a readable firmware file.");
+    const bool bootNand = z22Nand(nor);
+    if (bootNand || nandBootDevice(chosen)) {
+        if (bootNand && !deviceProfile5(deviceTypePalmZ22)->frontend.available)
+            return QStringLiteral("The Palm Z22 isn't available yet.");
+        if (chosen != Device::automatic && chosen != Device::z22)
+            return QStringLiteral("This is a Palm Z22 NAND image. Choose Palm Z22.");
+        if (!bootNand) return QStringLiteral("Choose a raw 34,603,008-byte Palm Z22 NAND image with spare bytes.");
+        if (!nandPath.isEmpty()) return QStringLiteral("The Palm Z22 takes one NAND image.");
+        if (resolved) *resolved = Device::z22;
+        return {};
+    }
     const auto header = norHeader(nor);
     const auto detected = inspectNor(nor).profile;
     if (detected && !detected->frontend.available)
@@ -251,7 +316,7 @@ inline QString validateFiles(Device chosen, const QString& norPicked, const QStr
     if (device == Device::automatic) {
         device = detectDevice(norPath);
         if (device == Device::automatic)
-            return QStringLiteral("Frond can't tell which device this NOR image is for. Choose the device.");
+            return QStringLiteral("Frond can't tell which device this firmware is for. Choose the device.");
     }
     if (profile(device).board == DeviceBoard5::s3c2442Rx1950) {
         if (nandPath.isEmpty()) return rx1950OsMissing();
@@ -265,6 +330,11 @@ inline QString validateFiles(Device chosen, const QString& norPicked, const QStr
     }
     if (runs68k(device)) {
         const auto error = validateRom68k(device, nor, nandPath);
+        if (error.isEmpty() && resolved) *resolved = device;
+        return error;
+    }
+    if (const auto epoc = epocRom(nor); isPsion(device) || epoc != DeviceEpocRom5::none) {
+        const auto error = validateEpocRom(device, epoc, nandPath);
         if (error.isEmpty() && resolved) *resolved = device;
         return error;
     }
@@ -313,6 +383,7 @@ inline QString validateFiles(Device chosen, const QString& norPicked, const QStr
             return device == Device::tx ? QStringLiteral("Choose readable NOR and NAND firmware files for the Palm TX.")
                                         : QStringLiteral("Choose a readable NAND file, or leave it empty.");
     }
+    if (nandGiven && z22Nand(nand)) return QStringLiteral("This NAND image is for the Palm Z22.");
     if (deviceProfileValidateFirmware5(profile->deviceType, nor.size(), nandGiven ? nand.size() : profile->nandSize,
                                        false, nandGiven, info.variant) != DeviceFirmwareError5::none)
         return device == Device::tx ? QStringLiteral("Choose a 16 MiB NOR image and a 132 MiB raw NAND image for the Palm TX.")

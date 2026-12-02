@@ -13,27 +13,29 @@
 enum class DisplayMode {
     mode_160x160 = 1, mode_160x220 = 2, mode_240x240 = 3, mode_240x320 = 4,
     mode_320x320 = 5, mode_320x480 = 6, mode_480x480 = 7, mode_480x720 = 8, mode_560x160 = 9,
-    mode_480x320 = 10, mode_480x640 = 11
+    mode_480x320 = 10, mode_480x640 = 11, mode_480x160 = 12
 };
 
-enum class DeviceCohort5 { txNand, e2Nand, patchedE2, paravirtual, zire72Nor, tg50Nor, reserved, ez68k, vz68k, zodiacNor, rx1950Nand, spitzNand };
+enum class DeviceCohort5 { txNand, e2Nand, patchedE2, paravirtual, zire72Nor, tg50Nor, reserved, ez68k, vz68k, zodiacNor, rx1950Nand, spitzNand, epoc, zire31Nor, z22Nand };
 enum class DeviceSupport5 { txDesktop, e2Desktop, zire72Desktop, inheritedUnverified, staged, reserved, experimentalDesktop };
 // How a device is told from its firmware: the card header's company and HAL IDs, the NOR size, or a
-// big-endian 68k card header (deviceProfileInspect68kRom5).
-enum class DeviceDetect5 { cardHeader, norSize, none, romHeader68k };
+// big-endian 68k card header, an EPOC ROM image or a NAND boot header.
+enum class DeviceDetect5 { cardHeader, norSize, none, romHeader68k, epocRom, nandBoot };
 // Which board model runs it. ez328 and vz328 run in frond-68k, the others in frond. imx1Zodiac is the
-// guarded i.MX1 machine behind SocIMX1, s3c2442Rx1950 the S3C2442 machine behind SocS3C2442.
+// guarded i.MX1 machine behind SocIMX1, s3c2442Rx1950 the S3C2442 machine behind SocS3C2442, windermereRevo
+// the Windermere machine behind SocRevo.
 enum class DeviceBoard5 { pxa255E2, pxa270Tx, pxa270Zire72, paravirtual, none, pxa250SonyTG50, ez328, vz328, imx1Zodiac,
-                          s3c2442Rx1950, pxa270Spitz };
+                          s3c2442Rx1950, pxa270Spitz, windermereRevo, pxa255Zire31, s3c2410Z22 };
 // Which button bar and silkscreen art a device gets (native/DeviceControls.h draws them).
 enum class DeviceArt { none, tx, e2, zire72, m515, iiix, tg50, zodiac, hpIpaq210, hpIpaqRx1950, hpIpaqH4350,
                        m125, iiie, iiixe, v, vx, m100, m105, m500, c500, iiic, m505, m130, m520, t415, iii,
-                       // Art only, no device profile yet.
                        treo650, zire31, pilotProfessional,
-                       t615c, n710c, nx70v };
+                       t615c, n710c, nx70v,
+                       revo, pilotPersonal, pilot1000, pilot5000, palmZ22 };
 // Settings and peripherals a device supports; the desktop and core gate on these.
 // backgroundPanel: the device menu keeps the machine running without drawing and fences its audio.
-// modem: a snap-on Hayes modem for the serial port (the core's own, through PPP to slirp).
+// modem: a Hayes modem for the serial port, snap-on on the Palms and on the dock cable on the Revo (the core's
+// own, through PPP to slirp).
 // irPhone: a mobile phone with a data modem on the infrared port (the core's IrDA peer, same PPP).
 struct DeviceCapabilities5 {
     bool network, keyboard, serial, usb, fastAudio, infrared, bluetooth; bool sound{false}; bool microphone{false};
@@ -78,10 +80,10 @@ struct DeviceFrontend5 {
     bool clieGamepad{false};
 };
 
-// The picker's groups, in the order it lists them.
-enum class DeviceGroup5 { none, palmOs5, palmClassic, sonyClie, tapwave, hp, alphaSmart, ibm, sharp };
+// The picker's groups, in the order it lists them. psion isn't listed until a Psion is offered.
+enum class DeviceGroup5 { none, palmOs5, palmClassic, sonyClie, tapwave, hp, alphaSmart, ibm, sharp, psion };
 inline constexpr DeviceGroup5 deviceGroups5[] = {DeviceGroup5::palmOs5, DeviceGroup5::palmClassic, DeviceGroup5::sonyClie,
-    DeviceGroup5::tapwave, DeviceGroup5::hp, DeviceGroup5::alphaSmart, DeviceGroup5::ibm, DeviceGroup5::sharp};
+    DeviceGroup5::tapwave, DeviceGroup5::hp, DeviceGroup5::alphaSmart, DeviceGroup5::ibm, DeviceGroup5::sharp, DeviceGroup5::psion};
 inline constexpr const char* deviceGroupName5(DeviceGroup5 group) {
     switch (group) {
         case DeviceGroup5::palmOs5: return "Palm OS 5";
@@ -92,6 +94,7 @@ inline constexpr const char* deviceGroupName5(DeviceGroup5 group) {
         case DeviceGroup5::alphaSmart: return "AlphaSmart";
         case DeviceGroup5::ibm: return "IBM";
         case DeviceGroup5::sharp: return "Sharp";
+        case DeviceGroup5::psion: return "Psion";
         case DeviceGroup5::none: break;
     }
     return "";
@@ -144,6 +147,8 @@ constexpr DeviceProfile5 zodiacProfile5(DeviceType5 type, const char* name, cons
 }
 
 // Inventory of native models and reserved names, not a list of verified Palm devices.
+inline constexpr size_t palmZ22NandBytes5 = 34603008;
+
 inline constexpr DeviceProfile5 deviceProfiles5[] = {
     {deviceTypeTX, "palm-tx", "Palm TX", DeviceGroup5::palmOs5, 200510, DeviceCohort5::txNand, DeviceSupport5::txDesktop,
      DeviceDetect5::norSize, 0, 0, DeviceBoard5::pxa270Tx, DeviceArt::tx,
@@ -178,6 +183,25 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
      DeviceSupport5::inheritedUnverified, DeviceDetect5::cardHeader, 0, 0x50765076 /* PvPv */,
      DeviceBoard5::paravirtual, DeviceArt::none, {},
      0, 0, 8u << 20, 1u << 31, DisplayMode::mode_320x480, 0x1fe, false},
+    {deviceTypeZire31, "palm-zire-31", "Zire 31", DeviceGroup5::palmOs5, 200404, DeviceCohort5::zire31Nor,
+     DeviceSupport5::experimentalDesktop, DeviceDetect5::cardHeader, deviceCompanyPalm5,
+     0x615a3232 /* aZ22 */, DeviceBoard5::pxa255Zire31, DeviceArt::zire31,
+     {false, true, false, true, false, true, false, true, false, false, false, true},
+     0x3d0000, 0, 16u << 20, 16u << 20, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::smallAndBigCards, 0, 0x20000, false, 512, 1024u << 20,
+     {true, "zire31", 160, 160, 64, 56, "Calendar|Contacts||",
+      "up|down|left|right|centre|app1|app2|home|menu|power", 12, 177, 12, 208, false, true, false, "", "zire31"},
+     0, 0, 200000000},
+    // Samsung S3C2410 boots this Palm directly from its small-page NAND. Its ROM has no PPP or Network panel, so
+    // no infrared phone; the infrared keyboard needs the add-on driver like the other Palms.
+    {deviceTypePalmZ22, "palm-z22", "Palm Z22", DeviceGroup5::palmOs5, 200510, DeviceCohort5::z22Nand,
+     DeviceSupport5::experimentalDesktop, DeviceDetect5::nandBoot, deviceCompanyPalm5,
+     0x50303531 /* P051 */, DeviceBoard5::s3c2410Z22, DeviceArt::palmZ22,
+     {false, true, false, true, false, true, false, true},
+     0, palmZ22NandBytes5, 16u << 20, 16u << 20, DisplayMode::mode_160x160, 1u << 1, true,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "z22", 160, 160, 68, 54, "Calendar|Contacts||",
+      "up|down|left|right|centre|app1|app2|home|menu|power", 12, 175, 12, 204, false, false, false, "", "z22"}, 0, 0, 200000000},
     // XIP NOR with a small and a big card like the E2, on a PXA270; no NAND, Wi-Fi or serial. The camera stays
     // off until it's emulated.
     {deviceTypeZire72, "palm-zire-72", "Zire 72", DeviceGroup5::palmOs5, 200404, DeviceCohort5::zire72Nor,
@@ -201,6 +225,61 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
       "up|down|app1|app2|app3|app4|home|power", -1, -1, -1, -1, false, false, false, "", "tg50-clie",
       DeviceStorageSlot5::memoryStick, 1073741887, true, true, 38, true, true},
      4 | 8 | 16 | 32 | 64 | 128, 1886, 200000000},
+    {deviceTypePilotProfessional, "pilot-professional", "PalmPilot Professional", DeviceGroup5::palmClassic, 199703,
+     DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilotProfessional,
+     {false, false, true, false, false, false, false, true, false, false, true},
+     0, 0, 1u << 20, 1u << 20, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "palmpilot", 160, 160, 60, 48, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "palmpilot"},
+     0, 0, 16580608},
+    {deviceTypePilotPersonal, "pilot-personal", "PalmPilot Personal", DeviceGroup5::palmClassic, 199703,
+     DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilotPersonal,
+     {false, false, true, false, false, false, false, true, false, false, true},
+     0, 0, 512u << 10, 512u << 10, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "palmpilot", 160, 160, 60, 48, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "palmpilot"},
+     0, 0, 16580608},
+    {deviceTypePilot1000, "pilot-1000", "Pilot 1000", DeviceGroup5::palmClassic, 199604,
+     DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilot1000,
+     {false, false, true, false, false, false, false, true, false, false, true},
+     0, 0, 128u << 10, 128u << 10, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "pilot", 160, 160, 60, 56, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "pilot"},
+     0, 0, 16580608},
+    {deviceTypePilot5000, "pilot-5000", "Pilot 5000", DeviceGroup5::palmClassic, 199604,
+     DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilot5000,
+     {false, false, true, false, false, false, false, true, false, false, true},
+     0, 0, 512u << 10, 512u << 10, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "pilot", 160, 160, 60, 56, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "pilot"},
+     0, 0, 16580608},
+    // The 2 MB upgrade card has its own infrared UART and Palm OS 3.0 ROM.
+    {deviceTypePilot2MbUpgrade, "pilot-2mb-upgrade", "PalmPilot with 2 MB Upgrade", DeviceGroup5::palmClassic, 199803,
+     DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilotProfessional,
+     {false, false, true, false, false, true, false, true, false, false, true, true},
+     0, 0, 2u << 20, 2u << 20, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "iii", 160, 160, 60, 48, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "iii"},
+     0, 0, 16580608},
+    {deviceTypePilotOriginal2MbUpgrade, "pilot-original-2mb-upgrade", "Pilot 1000/5000 with 2 MB Upgrade",
+     DeviceGroup5::palmClassic, 199803, DeviceCohort5::ez68k, DeviceSupport5::experimentalDesktop,
+     DeviceDetect5::none, 0, 0, DeviceBoard5::ez328, DeviceArt::pilot5000,
+     {false, false, true, false, false, true, false, true, false, false, true, true},
+     0, 0, 2u << 20, 2u << 20, DisplayMode::mode_160x160, 1u << 1, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "iii", 160, 160, 60, 56, "Date Book|Address|To Do List|Memo Pad",
+      "up|down|app1|app2|app3|app4|power", -1, -1, -1, -1, false, false, false, "", "iii"},
+     0, 0, 16580608},
     // Palm III: the original 68328 board (not the EZ) with 2 MiB of RAM and OS 3.0 in flash. Its ROMs (header
     // version 2, 3 or 5 with no EZ flag) are told by the missing EZ flag and, from version 5, the HAL ID. Serial,
     // IrDA, piezo and the snap-on Palm III modem like the IIIx.
@@ -412,6 +491,66 @@ inline constexpr DeviceProfile5 deviceProfiles5[] = {
       "app1|app2|app3|app4|up|down|left|right|centre|home|back|jog-up|jog-down|jog-press|power",
       -1, -1, -1, -1, false, true},
      0, 0, 416000000},
+    {deviceTypeAkita, "sharp-zaurus-sl-c1000", "Sharp Zaurus SL-C1000", DeviceGroup5::sharp, 200503,
+     DeviceCohort5::spitzNand, DeviceSupport5::staged, DeviceDetect5::none, 0, 0,
+     DeviceBoard5::pxa270Spitz, DeviceArt::none, {false, false, false, false, false, true, false, true, true, false, false, true},
+     8u << 20, 2112u * 64 * 1024, 64u << 20, 64u << 20, DisplayMode::mode_480x640, 1u << 11, true,
+     DeviceNorLayout5::any, 0, 0, false, 32u << 20, 2048ull << 20,
+     {false, "", 480, 640, 0, 0, "Calendar|Address|Mail|Menu",
+      "app1|app2|app3|app4|up|down|left|right|centre|home|back|jog-up|jog-down|jog-press|power",
+      -1, -1, -1, -1, false, true},
+     0, 0, 416000000},
+    {deviceTypeBorzoi, "sharp-zaurus-sl-c3100", "Sharp Zaurus SL-C3100", DeviceGroup5::sharp, 200506,
+     DeviceCohort5::spitzNand, DeviceSupport5::staged, DeviceDetect5::none, 0, 0,
+     DeviceBoard5::pxa270Spitz, DeviceArt::none, {false, false, false, false, false, true, false, true, true, false, false, true},
+     8u << 20, 2112u * 64 * 1024, 64u << 20, 64u << 20, DisplayMode::mode_480x640, 1u << 11, true,
+     DeviceNorLayout5::any, 0, 0, false, 32u << 20, 2048ull << 20,
+     {false, "", 480, 640, 0, 0, "Calendar|Address|Mail|Menu",
+      "app1|app2|app3|app4|up|down|left|right|centre|home|back|jog-up|jog-down|jog-press|power",
+      -1, -1, -1, -1, false, true},
+     0, 0, 416000000},
+    {deviceTypeTerrier, "sharp-zaurus-sl-c3200", "Sharp Zaurus SL-C3200", DeviceGroup5::sharp, 200603,
+     DeviceCohort5::spitzNand, DeviceSupport5::staged, DeviceDetect5::none, 0, 0,
+     DeviceBoard5::pxa270Spitz, DeviceArt::none, {false, false, false, false, false, true, false, true, true, false, false, true},
+     8u << 20, 2112u * 64 * 1024, 64u << 20, 64u << 20, DisplayMode::mode_480x640, 1u << 11, true,
+     DeviceNorLayout5::any, 0, 0, false, 32u << 20, 2048ull << 20,
+     {false, "", 480, 640, 0, 0, "Calendar|Address|Mail|Menu",
+      "app1|app2|app3|app4|up|down|left|right|centre|home|back|jog-up|jog-down|jog-press|power",
+      -1, -1, -1, -1, false, true},
+     0, 0, 416000000},
+    // Psion Revo (EPOC Release 5): a Cirrus Logic Windermere (ARM710T) at 36.864 MHz, 8 MB of DRAM, 8 MB of ROM,
+    // a 480x160 grey LCD with a touch panel that runs past it for the icon bar, and a keyboard. The core and
+    // runner start it from the ROM image; infrared (beaming and the IR phone), the dock's serial port with an
+    // external modem and sound (the codec and the buzzer). The keyboard is its own (capabilities.keyboard); the
+    // red light is the charge light.
+    {deviceTypePsionRevo, "psion-revo", "Psion Revo", DeviceGroup5::psion, 199909,
+     DeviceCohort5::epoc, DeviceSupport5::experimentalDesktop, DeviceDetect5::epocRom, 0, 0,
+     DeviceBoard5::windermereRevo, DeviceArt::revo,
+     {false, true, true, false, false, true, false, true, false, false, true, true, false, false, false, 2},
+     8u << 20, 0, 8u << 20, 8u << 20, DisplayMode::mode_480x160, 1u << 12, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "revo", 480, 160, 50, 0, "", "power", -1, -1, -1, -1, false, false, false, "", "revo"},
+     0, 0, 36864000},
+    // The Revo Plus: the Revo with 16 MB of DRAM, on the same ROMs. The Diamond Mako is a Revo Plus with the US
+    // locale in its EEPROM, a setting of this device rather than one of its own.
+    {deviceTypePsionRevoPlus, "psion-revo-plus", "Psion Revo Plus", DeviceGroup5::psion, 200006,
+     DeviceCohort5::epoc, DeviceSupport5::experimentalDesktop, DeviceDetect5::epocRom, 0, 0,
+     DeviceBoard5::windermereRevo, DeviceArt::revo,
+     {false, true, true, false, false, true, false, true, false, false, true, true, false, false, false, 2},
+     8u << 20, 0, 16u << 20, 16u << 20, DisplayMode::mode_480x160, 1u << 12, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "revo", 480, 160, 50, 0, "", "power", -1, -1, -1, -1, false, false, false, "", "revo"},
+     0, 0, 36864000},
+    // The Revo 618c: Traditional Chinese EPOC 1.08 on a 16 MB ROM, 8 MB on each chip select, with 16 MB of
+    // DRAM. Chinese text comes through EPOC's own input methods (UniFEP) on the keyboard.
+    {deviceTypePsionRevo618c, "psion-revo-618c", "Psion Revo 618c", DeviceGroup5::psion, 200106,
+     DeviceCohort5::epoc, DeviceSupport5::experimentalDesktop, DeviceDetect5::epocRom, 0, 0,
+     DeviceBoard5::windermereRevo, DeviceArt::revo,
+     {false, true, true, false, false, true, false, true, false, false, true, true, false, false, false, 2},
+     16u << 20, 0, 16u << 20, 16u << 20, DisplayMode::mode_480x160, 1u << 12, false,
+     DeviceNorLayout5::any, 0, 0, false, 0, 0,
+     {true, "revo", 480, 160, 50, 0, "", "power", -1, -1, -1, -1, false, false, false, "", "revo"},
+     0, 0, 36864000},
     {deviceTypeInvalid, "hp-ipaq-h4350", "HP iPAQ h4350", DeviceGroup5::none, 0, DeviceCohort5::reserved, DeviceSupport5::reserved,
      DeviceDetect5::none, 0, 0, DeviceBoard5::none, DeviceArt::hpIpaqH4350, {},
      0, 0, 0, 0, DisplayMode::mode_240x320, 0, false},
@@ -491,6 +630,25 @@ inline bool deviceTypeIsZodiac5(int32_t deviceType) {
     return deviceType == deviceTypeZodiac2 || deviceType == deviceTypeZodiac1;
 }
 
+// The Revo, Revo Plus and 618c: the Windermere board behind SocRevo.
+inline bool deviceTypeIsPsionRevo5(int32_t deviceType) {
+    return deviceType == deviceTypePsionRevo || deviceType == deviceTypePsionRevoPlus || deviceType == deviceTypePsionRevo618c;
+}
+
+// Identify the Z22 by the IPL and SPL on the statically mapped boot pages. The user store
+// can change independently of these reads. Offsets include 16 spare bytes per page.
+template <class Reader>
+inline bool palmZ22NandImage5(size_t size, Reader read) {
+    if (size != palmZ22NandBytes5) return false;
+    uint8_t bytes[8];
+    auto matches = [&](size_t at, const char* expected, size_t count) {
+        return read(at, bytes, count) && std::memcmp(bytes, expected, count) == 0;
+    };
+    return matches(0, "\x18\xf0\x9f\xe5", 4) && matches(0x40, "sectIPL1", 8) &&
+           matches(0x58, "TIGA", 4) && matches(0x1a0, "\x04\x00\x00\x4c", 4) &&
+           matches(0x5a4, "\x0c\x00\x00\x4e", 4) && matches(0x14a10, "sectSPL1", 8);
+}
+
 // A shared ROM can identify the family. Sessions still check the exact device type.
 inline bool deviceProfileTakesArmRom5(int32_t device, int32_t detected) {
     return detected >= 0 && (device == detected || (deviceTypeIsZodiac5(device) && deviceTypeIsZodiac5(detected)));
@@ -511,25 +669,39 @@ inline bool deviceProfileIsE2Board5(int32_t deviceType) {
 }
 
 inline bool deviceProfileHasPalmBoardInputs5(int32_t deviceType) {
-    return deviceType == deviceTypeTX || deviceType == deviceTypeZire72 || deviceProfileIsE2Board5(deviceType);
+    return deviceType == deviceTypeTX || deviceType == deviceTypeZire31 || deviceType == deviceTypeZire72 ||
+           deviceProfileIsE2Board5(deviceType);
 }
 
 inline bool deviceProfileSdWriteProtection5(int32_t deviceType) {
-    return deviceTypeIsZodiac5(deviceType) || deviceType == deviceTypeSpitz || deviceProfileHasPalmBoardInputs5(deviceType);
+    return deviceTypeIsZodiac5(deviceType) || deviceTypeIsZaurus5(deviceType) || deviceProfileHasPalmBoardInputs5(deviceType);
+}
+
+inline bool deviceTypeIsPilot5(int32_t deviceType) {
+    return deviceType == deviceTypePilotProfessional || deviceType == deviceTypePilotPersonal ||
+           deviceType == deviceTypePilot1000 || deviceType == deviceTypePilot5000;
+}
+
+inline bool deviceTypeIsPilotUpgrade5(int32_t deviceType) {
+    return deviceType == deviceTypePilot2MbUpgrade || deviceType == deviceTypePilotOriginal2MbUpgrade;
 }
 
 inline bool deviceProfileNetworkHotSync5(const DeviceProfile5& profile) {
-    if (profile.deviceType == deviceTypeSpitz) return false;
+    // The early Pilots offer Local and Modem HotSync. The Revo's IR phone is for EPOC's own internet.
+    if (deviceTypeIsPilot5(profile.deviceType) || deviceTypeIsZaurus5(profile.deviceType) ||
+        profile.cohort == DeviceCohort5::epoc) return false;
     const auto& caps = profile.capabilities;
     return profile.deviceType == deviceTypeTX || caps.modem || caps.irPhone || caps.usbWifi || caps.builtInWifi;
 }
 
-// The Palm Portable Keyboard for the Palm III series fits the Palm III, IIIx, IIIe, IIIxe and IIIc
-// cradle port (frond-68k's serial-mode keyboard).
+// The Palm Portable Keyboard fits the PalmPilot and Palm III series cradle port.
 inline bool deviceProfileSerialKeyboard5(int32_t deviceType) {
     return deviceType == deviceTypePalmIII || deviceType == deviceTypeIIIx || deviceType == deviceTypeIIIe ||
-           deviceType == deviceTypeIIIxe || deviceType == deviceTypeIIIc;
+           deviceType == deviceTypeIIIxe || deviceType == deviceTypeIIIc || deviceType == deviceTypePilotProfessional ||
+           deviceType == deviceTypePilotPersonal || deviceType == deviceTypePilot2MbUpgrade ||
+           deviceType == deviceTypePilotOriginal2MbUpgrade;
 }
+
 
 inline bool deviceProfileHasPalmSdioWifi5(int32_t deviceType) {
     return deviceType == deviceTypeZire72 || deviceProfileIsE2Board5(deviceType);
@@ -670,6 +842,18 @@ inline Device68kRomInfo5 deviceProfileInspect68kRom5(uint64_t size, Reader read)
     const uint16_t flags = be16(0x0e);
     const uint32_t reset = be32(4), cardBytes = be32(0x6c);
     if (info.headerVersion >= 5) info.companyId = be32(0x7e), info.halId = be32(0x82);
+    if (info.headerVersion == 1) {
+        constexpr char manufacturer[] = "Palm Computing";
+        if (flags || size > rom68kMaxSize5 || size % 0x1000 ||
+            reset < rom68kEzBase5 || reset - rom68kEzBase5 >= size ||
+            std::memcmp(h + 0x30, manufacturer, sizeof(manufacturer)) != 0) return info;
+        // OS 2.0 has the serial HotSync transport. The Professional also has the Net Library.
+        auto type = deviceTypePilot1000;
+        if (rom68kHasText5(size, read, "PADHTAL Library"))
+            type = rom68kHasText5(size, read, "Net Library") ? deviceTypePilotProfessional : deviceTypePilotPersonal;
+        info.profile = deviceProfile5(type);
+        return info;
+    }
     const auto* dana = deviceProfileNamed5("alphasmart-dana");
     if (info.headerVersion == 5 && info.companyId == dana->companyId && info.halId == dana->halId) {
         // Dana has a VZ small card and a second card at 32 KiB, with padding after it.
@@ -741,6 +925,11 @@ inline Device68kRomInfo5 deviceProfileInspect68kRom5(uint64_t size, Reader read)
         if (size > rom68kMaxSize5 || size % 0x1000 || cardBytes > size) return info;
         if (reset < rom68kEzBase5 || reset - rom68kEzBase5 >= size) return info;
         if (rom68kHasText5(size, read, "ScanMgr") || rom68kHasText5(size, read, "RAM NetIF")) return info;
+        if (info.headerVersion == 2 && flags == 0 && cardBytes == 0x128000 &&
+            rom68kHasText5(size, read, "16C650A Serial Driver") && rom68kHasText5(size, read, "IrSerial Library")) {
+            info.profile = deviceProfile5(deviceTypePilot2MbUpgrade);
+            return info;
+        }
         info.profile = iii;
         return info;
     }
@@ -764,6 +953,31 @@ inline Device68kRomInfo5 deviceProfileInspect68kRom5(uint64_t size, Reader read)
     return info;
 }
 
+// A Psion Revo family ROM image (EPOC Release 5 on the Windermere): the reset and undefined branches at 0, the ROM
+// base 0x50000000 at 0x8c and the image size at 0x90. The 8 MiB images run on the Revo and Revo Plus, the
+// 16 MiB ones on the 618c. Only the first 0x94 bytes are read; size is the whole image's.
+enum class DeviceEpocRom5 { none, revo, revo618c };
+inline DeviceEpocRom5 deviceProfileEpocRom5(const uint8_t* data, size_t size) {
+    if (!data || (size != (8u << 20) && size != (16u << 20))) return DeviceEpocRom5::none;
+    auto word = [&](size_t at) {
+        return uint32_t(data[at]) | uint32_t(data[at + 1]) << 8 | uint32_t(data[at + 2]) << 16 | uint32_t(data[at + 3]) << 24;
+    };
+    if (word(0) != 0xea00003e || word(4) != 0xea0003cc || word(0x8c) != 0x50000000 || word(0x90) != size)
+        return DeviceEpocRom5::none;
+    return size == (8u << 20) ? DeviceEpocRom5::revo : DeviceEpocRom5::revo618c;
+}
+
+// The device an EPOC ROM image belongs to when none is chosen: the Revo for 8 MiB, the 618c for 16 MiB.
+// deviceProfileTakesEpocRom5 says which devices may run it.
+inline DeviceType5 deviceProfileEpocDevice5(DeviceEpocRom5 rom) {
+    return rom == DeviceEpocRom5::revo ? deviceTypePsionRevo
+           : rom == DeviceEpocRom5::revo618c ? deviceTypePsionRevo618c : deviceTypeInvalid;
+}
+inline bool deviceProfileTakesEpocRom5(int32_t deviceType, DeviceEpocRom5 rom) {
+    if (rom == DeviceEpocRom5::revo) return deviceType == deviceTypePsionRevo || deviceType == deviceTypePsionRevoPlus;
+    return rom == DeviceEpocRom5::revo618c && deviceType == deviceTypePsionRevo618c;
+}
+
 // Whether a chosen 68k device can take a ROM whose header named info.profile. The IIIx, IIIxe, V, Vx, IIIe,
 // m100 and m105 share the EZ board and ROM format, and the header can't tell all of them apart (the IIIe has
 // no ROM of its own), so any of them may be chosen for their ROM and frond-68k's full check decides; the IIIc
@@ -773,6 +987,10 @@ inline Device68kRomInfo5 deviceProfileInspect68kRom5(uint64_t size, Reader read)
 inline bool deviceProfileTakes68kRom5(const DeviceProfile5& chosen, const Device68kRomInfo5& info) {
     if (!info.profile) return false;
     if (info.profile == &chosen) return true;
+    if (deviceTypeIsPilot5(chosen.deviceType) || deviceTypeIsPilot5(info.profile->deviceType))
+        return chosen.deviceType == deviceTypePilot5000 && info.profile->deviceType == deviceTypePilot1000;
+    if (deviceTypeIsPilotUpgrade5(chosen.deviceType) || deviceTypeIsPilotUpgrade5(info.profile->deviceType))
+        return deviceTypeIsPilotUpgrade5(chosen.deviceType) && deviceTypeIsPilotUpgrade5(info.profile->deviceType);
     if (chosen.deviceType == deviceTypeDanaWireless) return info.profile->deviceType == deviceTypeDana;
     if (chosen.board == DeviceBoard5::vz328)
         return !deviceTypeIsDana5(chosen.deviceType) && info.profile->board == DeviceBoard5::vz328 &&
@@ -809,14 +1027,15 @@ inline bool deviceProfileRunnerEligible5(int32_t deviceType) {
     const auto* profile = deviceProfile5(deviceType);
     return profile && profile->board != DeviceBoard5::none && profile->board != DeviceBoard5::ez328 &&
            profile->board != DeviceBoard5::vz328 && profile->board != DeviceBoard5::s3c2442Rx1950 &&
-           profile->board != DeviceBoard5::pxa270Spitz;
+           profile->board != DeviceBoard5::pxa270Spitz && profile->board != DeviceBoard5::windermereRevo;
 }
 
 // The OS a device runs, from its board. Palm OS guest services (installing, the application list, hard reset)
 // only exist on Palm OS.
-enum class DeviceOs5 { palmOs, windowsCe, linuxOs };
+enum class DeviceOs5 { palmOs, windowsCe, linuxOs, epoc };
 inline DeviceOs5 deviceProfileOs5(const DeviceProfile5& profile) {
     if (profile.board == DeviceBoard5::pxa270Spitz) return DeviceOs5::linuxOs;
+    if (profile.board == DeviceBoard5::windermereRevo) return DeviceOs5::epoc;
     return profile.board == DeviceBoard5::s3c2442Rx1950 ? DeviceOs5::windowsCe : DeviceOs5::palmOs;
 }
 
@@ -824,6 +1043,13 @@ inline DeviceOs5 deviceProfileOs5(const DeviceProfile5& profile) {
 inline bool deviceProfileRuns68k5(int32_t deviceType) {
     const auto* profile = deviceProfile5(deviceType);
     return profile && (profile->board == DeviceBoard5::ez328 || profile->board == DeviceBoard5::vz328);
+}
+
+// Direct PPP needs the ROM's Net Library: the 68k devices have it except the Pilot 1000, Pilot 5000 and PalmPilot
+// Personal (the OS 2.0 Personal and OS 1.0 ROMs carry none; the Professional and the 2 MB Upgrade's OS 3.0 do).
+inline bool deviceProfileDirectPpp5(int32_t deviceType) {
+    return deviceProfileRuns68k5(deviceType) && deviceType != deviceTypePilot1000 && deviceType != deviceTypePilot5000 &&
+           deviceType != deviceTypePilotPersonal;
 }
 
 // The clock an ARM device runs at in Original speed before its guest has set one: the profile's CPU
@@ -950,7 +1176,7 @@ inline bool deviceProfileSupportsRam5(int32_t deviceType, uint32_t bytes) {
 
 inline bool deviceProfileSupportsDisplay5(int32_t deviceType, int32_t mode) {
     const auto* profile = deviceProfile5(deviceType);
-    return profile && mode >= 1 && mode <= 11 && (profile->displayModes & (1u << mode));
+    return profile && mode >= 1 && mode <= 12 && (profile->displayModes & (1u << mode));
 }
 
 enum class DeviceFirmwareError5 { none, unknownDevice, norSize, explicitNand, nandSize, norLayout };
@@ -976,7 +1202,7 @@ inline DeviceFirmwareError5 deviceProfileValidateNorLayout5(int32_t deviceType, 
 // Bounds for readers that hash a NOR before matching its firmware fingerprint.
 inline bool deviceProfileNorSizeSupported5(int32_t deviceType, uint64_t bytes) {
     const auto* profile = deviceProfile5(deviceType);
-    if (!profile || !bytes) return false;
+    if (!profile || !bytes || profile->detect == DeviceDetect5::nandBoot) return false;
     if (!profile->norSize || bytes == profile->norSize) return true;
     for (const auto& v : deviceFirmwareVariants5)
         if (int32_t(v.deviceType) == deviceType && v.norSize == bytes) return true;
@@ -994,8 +1220,11 @@ inline DeviceFirmwareError5 deviceProfileValidateFirmware5(
     bool variantSize = false;
     for (const auto& v : deviceFirmwareVariants5)
         if (&v == variant && int32_t(v.deviceType) == deviceType && v.norSize == norSize) variantSize = true;
-    if (norSize == 0 || (norSizeChecked && norSize != profile->norSize && !variantSize))
+    if (profile->detect == DeviceDetect5::nandBoot) {
+        if (norSize != 0) return DeviceFirmwareError5::norSize;
+    } else if (norSize == 0 || (norSizeChecked && norSize != profile->norSize && !variantSize)) {
         return DeviceFirmwareError5::norSize;
+    }
     if (profile->requiresExplicitNand && !fromSession && !explicitNand)
         return DeviceFirmwareError5::explicitNand;
     if (nandSize != profile->nandSize) return DeviceFirmwareError5::nandSize;

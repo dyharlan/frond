@@ -12,7 +12,7 @@
 #include "pace_patch.h"
 
 struct ArmCpu;
-enum class ArmCpuModel { armv5te, arm920t };
+enum class ArmCpuModel { armv5te, arm920t, arm710t };
 ArmCpuModel cpuGetModel(const ArmCpu* cpu);
 // Contiguous physical mapping, inspected without filling the TLB or touching MMIO.
 bool cpuInspectMapping(ArmCpu*, uint32_t address, uint32_t size, uint32_t& physical);
@@ -68,9 +68,16 @@ void cpuSetEarlyAudioHook(ArmCpu*, EarlyAudioHook, void*, uint32_t readySite, ui
 // MMU and MPU kinds for the ARMv5TE cores and one for the ARM920T (with its MMU), so no copy checks the
 // CPU model as it runs. Callers pick the kind once, from the CPU they made (cpuInterpreterKind).
 #define ARM_MEMORY_SYSTEM_ARM920T 2
+// The ARM710T (ARMv4T with the ARM7 MMU and a unified cache): its own copy too.
+#define ARM_MEMORY_SYSTEM_ARM710T 3
 // The memory system an interpreter kind uses.
-constexpr int armMemorySystemOf(int kind) { return kind == ARM_MEMORY_SYSTEM_ARM920T ? ARM_MEMORY_SYSTEM_MMU : kind; }
+constexpr int armMemorySystemOf(int kind) {
+    return kind == ARM_MEMORY_SYSTEM_ARM920T || kind == ARM_MEMORY_SYSTEM_ARM710T ? ARM_MEMORY_SYSTEM_MMU : kind;
+}
 constexpr bool armKindIsArm920(int kind) { return kind == ARM_MEMORY_SYSTEM_ARM920T; }
+constexpr bool armKindIsArm710(int kind) { return kind == ARM_MEMORY_SYSTEM_ARM710T; }
+// ARMv4T decode: no v5 instructions, and no interworking on loads to the PC.
+constexpr bool armKindIsV4T(int kind) { return kind == ARM_MEMORY_SYSTEM_ARM920T || kind == ARM_MEMORY_SYSTEM_ARM710T; }
 
 typedef bool (*ArmCoprocRegXferF)(struct ArmCpu *cpu, void *userData, bool two /* MCR2/MRC2 ? */,
                                   bool MRC, uint8_t op1, uint8_t Rx, uint8_t CRn, uint8_t CRm,
@@ -154,6 +161,10 @@ uint64_t cpuJitExceptionReturns();
 uint64_t cpuJitKeepStoreDrops();
 // Code pages dropped for a changed mapping, in every CPU so far (tests).
 uint64_t cpuJitMapDrops();
+// SL-C3000 Fast: TTB tags taken back for a new TTB once all were taken (cpuSetJitTtbTags).
+uint64_t cpuJitTtbEvicts();
+// Fast: suspended code pages whose blocks ran again with the page mapped back as it was.
+uint64_t cpuJitPageResumes();
 // MSR CPSR writes generated code hands to the interpreter's code, in every CPU so far (tests).
 uint64_t cpuJitCpsrWrites();
 // MSR CPSRs that couldn't run in place and went to the interpreter, in every CPU so far (tests).
@@ -171,7 +182,8 @@ void cpuJitDelaySkips(uint64_t *skips, uint64_t *cycles);
 // The OS timer the delay skip reads: OSCR's physical address, and peek, which gives what a load of it
 // would read with that many cycles in progress (cpuCyclesInProgress) without changing anything, and
 // returns false when that load would reach a timer match. Without it there is no delay skip.
-void cpuSetDelayTimer(ArmCpu *cpu, uint32_t oscrPa, bool (*peek)(void *, uint32_t, uint32_t *), void *context);
+void cpuSetDelayTimer(ArmCpu *cpu, uint32_t oscrPa, bool (*peek)(void *, uint32_t, uint32_t *),
+                      void *context, bool zire31 = false);
 // Fast skip of the ROMs' GPIO level polls (poll_loops.h), on unless FROND_POLL_SKIP=0. Code compiled
 // while it was off keeps running the loops.
 void cpuSetPollSkip(bool on);
@@ -181,6 +193,16 @@ void cpuJitPollSkips(uint64_t *skips, uint64_t *cycles);
 // changing anything, and returns true only for registers that change only at scheduler events (between
 // cpuCycle runs). Without it there is no poll skip.
 void cpuSetPollPeek(ArmCpu *cpu, bool (*peek)(void *, uint32_t, uint32_t *), void *context);
+// The Fast engine's hot count for this board (jitSetHot), when it has one.
+void cpuSetJitHot(ArmCpu *cpu, uint32_t hot);
+// The Fast engine keeps user code by TTB across process switches (jitSetTtbTags), for Linux boards.
+void cpuSetJitTtbTags(ArmCpu *cpu, bool on);
+// The SL-C3000 kernel's VSYNC wait for the poll skip (kPollLoopSpitzVsync*): span gives, for a pass reading
+// at that many cycles in progress, the cycles from there over which every read the loop makes keeps it in
+// (VSYNC at high, LCD on, no ICPR bit of mask, OSCR below OSMR0 and short of a timer match), up to limit;
+// 0 if the loop leaves now. Without it those loops aren't skipped.
+void cpuSetVsyncWait(ArmCpu *cpu, uint32_t (*span)(void *, uint32_t cycles, bool high, uint32_t mask, uint32_t limit),
+                     void *context);
 // MRC and MCR p15 c3 (domain access control) run in generated code, in every CPU so far (tests).
 uint64_t cpuJitDomainCalls();
 // Translated ordinary blocks and instructions executed in generated code.
@@ -223,6 +245,8 @@ void cpuSetCostClocks(struct ArmCpu *cpu, uint32_t coreKHz, uint32_t busKHz, uin
 void cpuSetCostSdramWidth(struct ArmCpu *cpu, bool sdram16);
 // A CP15 c7 write (crm, op2, the register's value) for the data cache model.
 void cpuCostCacheOp(struct ArmCpu *cpu, uint32_t crm, uint32_t op2, uint32_t va);
+// ARM710T: the guest's whole-cache invalidate (MCR p15 c7), for the cost model's tags.
+void cpuArm710CacheInvalidate(struct ArmCpu *cpu);
 // Host checkpoint repair preserves the separately serialized XScale fetch buffers.
 // Caller provides ICACHE_FETCH_STATE_WORDS words (see icache.h).
 void cpuGetInstructionFetchState(ArmCpu*, uint32_t*);
@@ -285,7 +309,7 @@ struct ArmMpu *cpuGetMPU(struct ArmCpu *cpu);
 struct ArmMem *cpuGetMem(struct ArmCpu *cpu);
 
 uint32_t cpuGetMemorySystemKind(struct ArmCpu *cpu);
-// The interpreter kind for this CPU: its memory system, or ARM_MEMORY_SYSTEM_ARM920T.
+// The interpreter kind for this CPU: its memory system, or ARM_MEMORY_SYSTEM_ARM920T or ARM710T.
 int cpuInterpreterKind(const struct ArmCpu *cpu);
 
 template <int memorySystemKind>
@@ -356,6 +380,10 @@ const Arm920DataGuard* cpuArm920DataGuardAt(ArmCpu*);
 // inside a native call. Apply takes a state that cpuArm920StateFits accepted, and leaves
 // translated code alone: drop it with cpuDropTranslatedCode.
 struct Arm920SavedState;
+struct Arm710CostState;
+// The ARM710T takes the same capture and apply (its caches are left empty); its cost model goes separately.
+bool cpuArm710CostCapture(const ArmCpu*, Arm710CostState&);
+void cpuArm710CostApply(ArmCpu*, const Arm710CostState&);
 bool cpuArm920CaptureState(const ArmCpu*, Arm920SavedState&);
 bool cpuArm920StateFits(const ArmCpu*, const Arm920SavedState&);
 void cpuArm920ApplyState(ArmCpu*, const Arm920SavedState&);
@@ -461,6 +489,10 @@ uint32_t cpuArm920JitInstructionsNow(const ArmCpu*);
 // Fast blocks: an SWI whose return address is returnPc ends the JIT run at the SWI vector, in SVC mode, as a budget
 // stop, so the board can look at the state there. 0 turns it off.
 void cpuArm920SetJitSwiHalt(ArmCpu*, uint32_t returnPc);
+// Fast blocks: find translated blocks through a mixed hash of their keys (PC, mode, PID tag) rather than the
+// raw key, for a guest whose blocks bunch up under one PC (WinCE's FCSE slots). Set before cpuArm920SetJit.
+void cpuArm920SetJitMixedBlockKeys(ArmCpu*, bool on);
+bool cpuArm920JitMixedBlockKeys(const ArmCpu*);
 // The USR/SYS bank's sp and lr, whatever the mode.
 bool cpuArm920UsrRegisters(const ArmCpu*, uint32_t* sp, uint32_t* lr);
 // Whether an IRQ or FIQ is raised, masked or not.

@@ -14,10 +14,10 @@
 // alone. The same rows as the Android bar's menu.
 namespace runningRules {
 
-// What a device has. A 68k device lists only the hardware it has, the others grey out what
-// isn't done yet.
+// What a device has. A 68k device or a Psion lists only the hardware it has, the others grey out
+// what isn't done yet.
 struct Traits {
-    bool runs68k{false}, holdPresent{false}, holdSupported{false}, keyboard{false}, microphone{false},
+    bool runs68k{false}, listsPresentOnly{false}, holdPresent{false}, holdSupported{false}, keyboard{false}, microphone{false},
         network{false}, sound{false}, powerKey{false}, cardSlot{false}, guestServices{true};
     // Palm OS (FirmwareInput.h palmOs); off, the Applications list is greyed.
     bool palmOs{true};
@@ -33,30 +33,36 @@ struct Traits {
     bool controls{false};
     // Has a voice or record key (keyIdVoice).
     bool voiceKey{false};
+    // Show keyboard setting: the TG50's and the Revo's.
+    bool keyboardChoice{false};
 };
 
-inline Traits traitsFor(frondFirmware::Device device) {
+// powerSupported is false for firmware whose core ignores the Power button (the de-NVFS E2).
+inline Traits traitsFor(frondFirmware::Device device, bool powerSupported = true) {
     const auto& profile = frondFirmware::profile(device);
     const auto caps = frondFirmware::capabilities(device);
     Traits t;
     t.runs68k = frondFirmware::runs68k(device);
     t.holdPresent = profile.frontend.holdPresent;
     t.holdSupported = profile.frontend.holdSupported;
-    t.keyboard = caps.keyboard;
+    t.listsPresentOnly = t.runs68k || frondFirmware::isPsion(device);
+    // The Psion's keyboard is built in; the Dana keeps the Palm infrared keyboard row, as on Android.
+    t.keyboard = caps.keyboard && !frondFirmware::isPsion(device);
     t.microphone = caps.microphone;
     t.network = caps.network;
     t.sound = caps.sound;
     t.palmOs = frondFirmware::palmOs(device);
     t.guestServices = t.palmOs && frondFirmware::guestServices(device);
     t.cardInstall = frondFirmware::installsToCard(device);
-    t.hardReset = t.guestServices || frondFirmware::ceHardReset(device);
+    t.hardReset = t.guestServices || frondFirmware::ceHardReset(device) || frondFirmware::isPsion(device);
     t.saveCopy = !frondFirmware::isZaurus(device);
     t.cardSlot = profile.frontend.sdSlot || profile.frontend.memoryStick;
-    t.powerKey = frondFirmware::isZaurus(device) ||
-                 QString::fromLatin1(profile.frontend.buttons).split('|').contains(QLatin1String("power"));
+    t.powerKey = powerSupported && (frondFirmware::isZaurus(device) ||
+                 QString::fromLatin1(profile.frontend.buttons).split('|').contains(QLatin1String("power")));
     t.gamepad = profile.frontend.clieGamepad;
     t.controls = !controllerPalmKeys(profile).empty();
     t.voiceKey = frondFirmware::hasVoiceKey(device);
+    t.keyboardChoice = device == frondFirmware::deviceFromId("sony-clie-tg50") || frondFirmware::isPsion(device);
     return t;
 }
 
@@ -96,7 +102,7 @@ inline QString microphoneValue(const QString& state) {
 inline std::vector<Row> rows(const Traits& t, const State& s) {
     const bool ready = s.ready;
     std::vector<Row> out;
-    auto has = [&](bool present) { return !t.runs68k || present; };
+    auto has = [&](bool present) { return !t.listsPresentOnly || present; };
     if (t.holdPresent) out.push_back({Id::Hold, QObject::tr("Hold"), s.hold.value_or(false), {},
                                       ready && t.holdSupported && s.hold.has_value(), false, 0});
     // The keyboard and beaming share the Palm's infrared port.
@@ -307,10 +313,12 @@ inline QString speedFigure(const QString& reply) {
     return match.captured(2) == "MHz" ? QObject::tr("%1 MHz").arg(value) : QObject::tr("%1 MIPS").arg(value);
 }
 
-// The line under the machine's name: the engine on ARM devices, else the device. A speed figure
-// follows the engine when the readout is on and the Palm isn't embedded in the window.
-inline QString subtitle(const Traits& t, bool fastEngine, const QString& deviceName, const QString& speed = {}) {
-    if (t.runs68k) return deviceName;
+// The line under the machine's name: the engine on ARM devices, else the device, left empty when the
+// machine has the device's own name. A speed figure follows the engine when the readout is on and the
+// Palm isn't embedded in the window.
+inline QString subtitle(const Traits& t, bool fastEngine, const QString& deviceName, const QString& speed = {},
+                        const QString& machine = {}) {
+    if (t.runs68k) return machine == deviceName ? QString() : deviceName;
     const auto engine = fastEngine ? QObject::tr("Fast") : QObject::tr("Exact");
     return speed.isEmpty() ? engine : engine + QStringLiteral(" \u00b7 ") + speed;
 }

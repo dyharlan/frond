@@ -35,8 +35,19 @@ FILES = {
     **{f'usr/share/doc/frond/{name}': 0o644 for name in (
         'copyright', 'LICENSE', 'README', *LICENCE_FILES, *DOCS, 'changelog.gz')},
 }
+# The Windows helpers Run Windows installer needs, built by make installer-shims. They sit beside
+# frond-desktop when out/installer-shims exists, so a package may or may not carry them.
+SHIM_DIR = 'usr/bin/installer-shims'
 RUNTIME_PACKAGES = ('mtools', 'libslirp0', 'qt6-qpa-plugins', 'qt6-wayland',
                     'libqt6svg6', 'hicolor-icon-theme')
+
+
+def without_shims(found):
+    # Shim files must be plain 0644 files under SHIM_DIR.
+    for name, mode in found.items():
+        if name.startswith(SHIM_DIR + '/') and mode != 0o644:
+            raise ValueError(f'Unexpected installer shim mode: {name}')
+    return {name: mode for name, mode in found.items() if not name.startswith(SHIM_DIR + '/')}
 
 
 def check_dependencies(value):
@@ -61,6 +72,7 @@ def check_stage(stage):
             found[name] = path.stat().st_mode & 0o7777
         elif not path.is_dir():
             raise ValueError(f'Unexpected special file: {name}')
+    found = without_shims(found)
     if found != FILES:
         raise ValueError(f'Package file inventory/modes differ: {sorted(set(found) ^ set(FILES)) or "file modes"}')
 
@@ -92,9 +104,10 @@ def check_deb(package, version, architecture):
                     raise ValueError(f'Unexpected package link/special file: {name}')
                 elif member.mode != 0o755:
                     raise ValueError(f'Unexpected package directory mode: {name}')
-                elif not any(path.startswith(name + '/') for path in FILES):
+                elif not any(path.startswith(name + '/') for path in FILES) and not (
+                        name == SHIM_DIR or name.startswith(SHIM_DIR + '/')):
                     raise ValueError(f'Unexpected package directory: {name}')
-            if files != FILES:
+            if without_shims(files) != FILES:
                 raise ValueError('Debian artifact file inventory/modes differ')
 
     with tempfile.TemporaryFile() as data:

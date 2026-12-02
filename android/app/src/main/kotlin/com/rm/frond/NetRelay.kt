@@ -553,7 +553,7 @@ abstract class NetRelay(
     }
 }
 
-// USB HotSync on the TX, E2 and Zire 72. usb-state is "tcp 127.0.0.1:PORT waiting|connected PHASE" or "off[ reason]"; the
+// USB HotSync on the TX, E2, Zire 31 and Zire 72. usb-state is "tcp 127.0.0.1:PORT waiting|connected PHASE" or "off[ reason]"; the
 // core keeps the client through reset, Palm sleep and loads, which only replug the cable.
 object UsbLink : NetRelay(5034, "usb-mode", "usb-state", "usb", "usb") {
     const val DEFAULT_PORT = 5034
@@ -561,6 +561,24 @@ object UsbLink : NetRelay(5034, "usb-mode", "usb-state", "usb", "usb") {
     override fun coreLeftReason(state: String, port: Int): String? =
         tcpLeftReason(state, port, "The emulator's USB stopped.")
 }
+
+// Serial and infrared Wait for a peer (CoreLink with a listen choice), as the desktop's tcp:PORT: pilot-link,
+// scripts or a terminal reach the port on this device. Listen only; the ports are the desktop's defaults.
+// serial-state and irda-state name the core's 127.0.0.1:PORT while it's still there.
+object SerialRelay : NetRelay(5023, "serial-mode", "serial-state", "serial-relay", "serial") {
+    override fun coreLeftReason(state: String, port: Int): String? =
+        if (tcpStillOn(state, port)) null else tcpLeftReason(state, port, "The emulator's serial port stopped.")
+}
+
+object IrRelay : NetRelay(5030, "irda-mode", "irda-state", "ir-relay", "ir") {
+    override fun coreLeftReason(state: String, port: Int): String? =
+        if (tcpStillOn(state, port)) null else tcpLeftReason(state, port, "The emulator's infrared stopped.")
+}
+
+// The core's state still names its loopback tcp endpoint on port: "tcp 127.0.0.1:PORT waiting", or
+// "tcp:PORT 127.0.0.1:PORT connected" for ARM infrared.
+internal fun tcpStillOn(state: String, port: Int): Boolean =
+    !state.startsWith("off") && state.split(' ').any { it == "127.0.0.1:$port" }
 
 // The core's gdb server (--gdb PORT, 127.0.0.1 only), turned on in Settings and opened at launch, so it has no mode
 // or state command. The core waits for the first gdb before it runs the Palm, stops the Palm whenever gdb connects

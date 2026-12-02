@@ -239,6 +239,33 @@ void zire31(const std::string& out) {
     renders(d,out,keyIdHard1);
 }
 
+void palmZ22(const std::string& out) {
+    const Device d{"palm-z22",DeviceArt::palmZ22,160,160};
+    const auto& p=deviceControls(d.art);
+    const auto& silk=deviceSilkscreen(d.art);
+    assert(p.style==DeviceControlStyle::palmZ22 && p.count==8 && deviceControlsHeight(p,d.lcdWidth)==54);
+    assert(silk.style==SilkscreenStyle::palmZ22 && silk.count==8 && silk.unit==2 && silkRows(d)==68);
+    for(size_t i=0;i<silk.count;++i) {
+        const auto& r=silk.buttons[i].bounds;
+        assert(r.x>=0 && r.y>=0 && r.x+r.w<=silk.width && r.y+r.h<=silk.height);
+    }
+    assert(silk.letters.y+silk.letters.h==134 && silk.numbers.y+silk.numbers.h==134);
+    checkKeys(d);
+    const int top=d.lcdHeight+silkRows(d);
+    assert(keyAt(d,80,top-1)==keyInvalid && keyAt(d,80,top+52)==keyInvalid);
+
+    Image image(320,imageHeight(d,2));
+    drawDevice(image,d,2,0);
+    assert(brightness(image.at(160,160*2+18))<120 && brightness(image.at(72,top*2+7))>600);
+    // The Home glyph is printed directly on the dark silkscreen.
+    int ink=0;
+    for(int y=160*2+14;y<160*2+46;++y)for(int x=8;x<40;++x)
+        if(brightness(image.at(x,y))>400)++ink;
+    assert(ink>30 && ink<360);
+    for(size_t i=0;i<p.count;++i)checkHeld(d,p.buttons[i].key,2);
+    renders(d,out,keyIdSelect);
+}
+
 void pilot(const std::string& out) {
     const Device d{"pilot-professional",DeviceArt::pilotProfessional,160,160};
     const auto& p=deviceControls(d.art);
@@ -275,13 +302,45 @@ void pilot(const std::string& out) {
     for(KeyId key:{keyIdHard1,keyIdHard2,keyIdHard3,keyIdHard4,keyIdUp,keyIdDown,keyIdPower})checkHeld(d,key,2);
     renders(d,out,keyIdUp);
 }
+
+void pilotSiblings(const std::string& out) {
+    const Device professional{"pilot-professional",DeviceArt::pilotProfessional,160,160};
+    const Device personal{"pilot-personal",DeviceArt::pilotPersonal,160,160};
+    const Device early[]={{"pilot-1000",DeviceArt::pilot1000,160,160},{"pilot-5000",DeviceArt::pilot5000,160,160}};
+    const auto& personalControls=deviceControls(personal.art);
+    assert(personalControls.style==DeviceControlStyle::pilotPersonal);
+    assert(personalControls.buttons==deviceControls(professional.art).buttons);
+    checkKeys(personal);
+    checkHeld(personal,keyIdHard1,2);
+    Image professionalImage(320,imageHeight(professional,2));
+    Image personalImage(320,imageHeight(personal,2));
+    drawDevice(professionalImage,professional,2,0);
+    drawDevice(personalImage,personal,2,0);
+    const auto proColour=professionalImage.at(130,470);
+    const auto personalColour=personalImage.at(130,470);
+    assert(personalColour.r>proColour.r && personalColour.b>proColour.b);
+    renders(personal,out,keyIdUp);
+
+    for(const auto& d:early) {
+        const auto& profile=deviceControls(d.art);
+        const auto& silk=deviceSilkscreen(d.art);
+        assert(profile.style==DeviceControlStyle::pilotEarly && profile.count==7 && deviceControlsHeight(profile,160)==56);
+        assert(silk.style==SilkscreenStyle::pilotEarly && silk.count==4 && silkRows(d)==60);
+        checkKeys(d);
+        assert(keyAt(d,80,245)==keyInvalid);
+        for(KeyId key:{keyIdHard1,keyIdHard4,keyIdUp,keyIdDown,keyIdPower})checkHeld(d,key,2);
+        renders(d,out,keyIdUp);
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::string out=argc>1 ? argv[1] : "";
     treo650(out);
     zire31(out);
+    palmZ22(out);
     pilot(out);
+    pilotSiblings(out);
     std::puts("palm candidate art ok");
     return 0;
 }

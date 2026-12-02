@@ -203,7 +203,7 @@ private fun Bar(state: RunningBarState, actions: RunningBarActions) {
             if (state.soundKey) BarButton(actions.toggleSound, button) {
                 Icon(painterResource(if (state.sound) R.drawable.ic_volume_up else R.drawable.ic_volume_off), contentDescription = if (state.sound) "Mute" else "Unmute")
             }
-            if (device != null && !device.runs68k) BarButton({ state.model?.rotate() }, button) {
+            if (device != null && device.rotates) BarButton({ state.model?.rotate() }, button) {
                 Icon(painterResource(R.drawable.ic_rotate_device), contentDescription = "Rotate")
             }
             if (state.recordKey) IconButton({}, Modifier.size(button).pointerInput(Unit) {
@@ -320,6 +320,26 @@ private fun MenuDialogs(state: RunningBarState, actions: RunningBarActions) {
         }
     }
     LaunchedEffect(model.internal != null) { if (model.internal != null) actions.closeSheet() }
+    model.psion?.let { files ->
+        if (files.path != null) {
+            val snackbar = remember { SnackbarHostState() }
+            Dialog({ if (files.path == "/") files.leaveFiles() else files.up() }, DialogProperties(usePlatformDefaultWidth = false)) {
+                Surface(Modifier.fillMaxSize()) { CardFilesScreen(files, snackbar) }
+            }
+        }
+        files.alert?.let { (title, text) ->
+            AlertDialog(onDismissRequest = { files.alert = null }, title = { Text(title) }, text = { Text(text) },
+                confirmButton = { TextButton(onClick = { files.alert = null }) { Text("OK") } })
+        }
+        val context = LocalContext.current
+        LaunchedEffect(files.note) {
+            files.note?.let {
+                Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+                files.note = null
+            }
+        }
+        LaunchedEffect(files.path != null) { if (files.path != null) actions.closeSheet() }
+    }
     val context = LocalContext.current
     LaunchedEffect(model.note) {
         model.note?.let {

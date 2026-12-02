@@ -505,6 +505,7 @@ struct Socket {
 struct SpitzPcmcia {
     ArmMem* mem;
     Socket sockets[2];
+    unsigned socketCount;
     void (*gpioOutputsChanged)(void*, unsigned){};
     void* gpioOutputsContext{};
     void (*sdPowerChanged)(void*){};
@@ -637,9 +638,11 @@ bool socketAccess(void* context, uint32_t pa, uint_fast8_t size, bool write, voi
 }
 }  // namespace
 
-SpitzPcmcia* spitzPcmciaInit(ArmMem* mem, PxaGpio* gpio) {
-    auto* pcmcia = new SpitzPcmcia{.mem = mem, .sockets = {{gpio, cfSlot}, {gpio, microdriveSlot}}};
-    for (unsigned i = 0; i < 2; ++i) {
+SpitzPcmcia* spitzPcmciaInit(ArmMem* mem, PxaGpio* gpio, bool hasMicrodrive) {
+    auto* pcmcia = new SpitzPcmcia{
+        .mem = mem, .sockets = {{gpio, cfSlot}, {gpio, microdriveSlot}}, .socketCount = hasMicrodrive ? 2u : 1u,
+    };
+    for (unsigned i = 0; i < pcmcia->socketCount; ++i) {
         if (!memRegionAdd(mem, scoopBase[i], scoopSize, scoopAccess, pcmcia) ||
             !memRegionAdd(mem, socketBase[i], socketSize, socketAccess, pcmcia)) {
             spitzPcmciaDeinit(pcmcia);
@@ -652,7 +655,7 @@ SpitzPcmcia* spitzPcmciaInit(ArmMem* mem, PxaGpio* gpio) {
 
 void spitzPcmciaDeinit(SpitzPcmcia* pcmcia) {
     if (!pcmcia) return;
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < pcmcia->socketCount; ++i) {
         memRegionRemove(pcmcia->mem, scoopBase[i], scoopSize, pcmcia);
         memRegionRemove(pcmcia->mem, socketBase[i], socketSize, pcmcia);
     }
@@ -663,7 +666,8 @@ void spitzPcmciaDeinit(SpitzPcmcia* pcmcia) {
 }
 
 void spitzPcmciaReset(SpitzPcmcia* pcmcia) {
-    for (auto& socket : pcmcia->sockets) {
+    for (unsigned i = 0; i < pcmcia->socketCount; ++i) {
+        auto& socket = pcmcia->sockets[i];
         memset(socket.scoop, 0, sizeof(socket.scoop));
         socket.scoop[mcr] = 0x0100;
         socket.ResetCard();
@@ -671,11 +675,13 @@ void spitzPcmciaReset(SpitzPcmcia* pcmcia) {
 }
 
 uint16_t spitzPcmciaGpioOutputs(const SpitzPcmcia* pcmcia, unsigned slot) {
+    if (slot >= pcmcia->socketCount) return 0;
     const auto& regs = pcmcia->sockets[slot].scoop;
     return regs[gpcr] & regs[gpwr];
 }
 
 bool spitzPcmciaGpioDrivenLow(const SpitzPcmcia* pcmcia, unsigned slot, uint16_t mask) {
+    if (slot >= pcmcia->socketCount) return false;
     const auto& regs = pcmcia->sockets[slot].scoop;
     return (regs[gpcr] & ~regs[gpwr] & mask) == mask;
 }
@@ -696,7 +702,8 @@ void spitzPcmciaObserveSdPower(SpitzPcmcia* pcmcia, void (*callback)(void*), voi
 
 bool spitzPcmciaMount(SpitzPcmcia* pcmcia, const char* path, bool writable, const char* mediaId) {
     auto& socket = pcmcia->sockets[microdriveSlot];
-    if (!path || socket.Present() || (mediaId && !validMicrodriveId(mediaId))) return false;
+    if (pcmcia->socketCount <= microdriveSlot || !path || socket.Present() ||
+        (mediaId && !validMicrodriveId(mediaId))) return false;
     int flags = (writable ? O_RDWR : O_RDONLY) | O_CLOEXEC;
     if (mediaId) flags |= O_NOFOLLOW;
 #ifdef O_BINARY
@@ -1009,7 +1016,7 @@ void spitzPcmciaLoad(SpitzPcmcia* pcmcia, T& loader, bool resetting) {
     }
     *pcmcia = std::move(restored);
     if (pcmcia->sockets[cfSlot].wifi) configureWifiHost(pcmcia);
-    for (auto& socket : pcmcia->sockets) socket.UpdatePins();
+    for (unsigned i = 0; i < pcmcia->socketCount; ++i) pcmcia->sockets[i].UpdatePins();
     auto& liveExternal = pcmcia->sockets[cfSlot];
     if (!liveExternal.writable && liveExternal.ata.transfer == uint8_t(Transfer::write))
         liveExternal.Complete(ataAbort);

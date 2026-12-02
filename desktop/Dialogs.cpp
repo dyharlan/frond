@@ -45,7 +45,7 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
     device = new QComboBox(this);
     device->setObjectName("device");
     device->setVisible(false);
-    device->addItem(tr("Detect from the NOR image"), QString());
+    device->addItem(tr("Detect from the firmware"), QString());
     // The Zaurus has its own setup, offered only when making a machine.
     const auto offered = [initialSettings](Device d) { return !frondFirmware::isZaurus(d) || initialSettings; };
     for (auto d : frondFirmware::devices)
@@ -60,7 +60,7 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
     auto pick = [this](const QString& id) { device->setCurrentIndex(std::max(0, device->findData(id))); };
     auto fillMenu = [this, menu, pick, offered] {
         menu->clear();
-        auto* detect = menu->addAction(tr("Detect from the NOR image"));
+        auto* detect = menu->addAction(tr("Detect from the firmware"));
         detect->setObjectName("deviceDetect");
         connect(detect, &QAction::triggered, this, [pick] { pick(QString()); });
         const auto recent = QSettings().value("recentDevices").toStringList();
@@ -114,7 +114,7 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
         if (labelWidget) *labelWidget = text;
         return edit;
     };
-    nor = field(tr("NOR image"), "nor", &norLabel, images);
+    nor = field(tr("Firmware image"), "nor", &norLabel, images);
     nand = field(tr("NAND image (optional for the E2)"), "nand", &nandLabel, images);
     if (initialSettings) {
         cfMode = new QComboBox(this);
@@ -124,7 +124,7 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
         form->addRow(tr("Internal CF"), cfMode);
         cfImage = field(tr("CF image"), "zaurusCfImage", &cfImageLabel, tr("CF images (*.img *.raw *.bin);;All files (*)"));
         cfArchive = field(tr("Sharp HDD1 archive"), "zaurusCfArchive", &cfArchiveLabel,
-                          tr("HDD1 archives (*.tar *.tar.gz *.tgz);;All files (*)"));
+                          tr("HDD1 and SYSPART archives (*.tar *.tar.gz *.tgz *.zip);;All files (*)"));
         cfSize = new QSpinBox(this);
         cfSize->setObjectName("zaurusCfSize");
         cfSize->setRange(4, 32);
@@ -134,28 +134,43 @@ FirmwareDialog::FirmwareDialog(const QString& root, Device preselect, QWidget* p
     anyFirmware = new QCheckBox(tr("Allow other firmware"), this);
     anyFirmware->setObjectName("anyFirmware");
     form->addRow(QString(), anyFirmware);
-    // The Zire 72 has no NAND, and a 68k device takes one ROM file.
     auto nandShown = [this] {
-        const auto selected = frondFirmware::deviceFromId(device->currentData().toString());
+        auto selected = frondFirmware::deviceFromId(device->currentData().toString());
+        if (selected == Device::automatic && deviceProfile5(deviceTypePalmZ22)->frontend.available) {
+            QFile file(nor->text());
+            if (QFileInfo(file).isFile() && file.open(QIODevice::ReadOnly) && frondFirmware::z22Nand(file))
+                selected = Device::z22;
+        }
         const bool zaurus = frondFirmware::isZaurus(selected);
-        const bool none = frondFirmware::profile(selected).nandSize == 0;
+        const bool bootNand = frondFirmware::nandBootDevice(selected);
+        const bool none = bootNand || frondFirmware::profile(selected).nandSize == 0;
+        form->setRowVisible(nandLabel, !bootNand);
         nand->setEnabled(!none);
         if (auto* choose = findChild<QPushButton*>("nandChoose")) choose->setEnabled(!none);
-        const bool create = zaurus && cfMode && cfMode->currentIndex() == 1;
+        const bool microdrive = frondFirmware::hasZaurusMicrodrive(selected);
+        const bool create = microdrive && cfMode && cfMode->currentIndex() == 1;
         norLabel->setText(zaurus ? (create ? tr("CS0 font source (optional)") : tr("CS0 dump (optional)"))
-                                 : frondFirmware::runs68k(selected) ? tr("ROM image") : tr("NOR image"));
+                                 : bootNand ? tr("NAND image")
+                                 : frondFirmware::runs68k(selected) || frondFirmware::isPsion(selected) ? tr("ROM image")
+                                 : selected == Device::automatic ? tr("Firmware image") : tr("NOR image"));
         const bool rx1950 = frondFirmware::profile(selected).board == DeviceBoard5::s3c2442Rx1950;
         if (anyFirmware) anyFirmware->setVisible(rx1950);
-        nandLabel->setText(zaurus ? tr("NAND backup (SYSTC300.DBK)") :
+        nandLabel->setText(zaurus ? tr("NAND backup") :
                            rx1950 ? tr("OS image (CEOS.nbf)") : tr("NAND image (optional for the E2)"));
         if (cfMode) {
-            form->setRowVisible(cfMode, zaurus);
-            form->setRowVisible(cfImageLabel, zaurus && !create);
+            form->setRowVisible(cfMode, microdrive);
+            form->setRowVisible(cfImageLabel, microdrive && !create);
             form->setRowVisible(cfArchiveLabel, create);
             form->setRowVisible(cfSize, create);
+            cfSize->setMinimum(selected == Device::zaurusC3200 ? 6 : 4);
+            cfArchiveLabel->setText(selected == Device::zaurus ? tr("Sharp HDD1 archive") : tr("HDD1 or SYSPART archive"));
         }
     };
-    connect(device, &QComboBox::currentIndexChanged, this, nandShown);
+    connect(device, &QComboBox::currentIndexChanged, this, [this, nandShown] {
+        nandShown();
+        if (cfSize) cfSize->setValue(cfSize->minimum());
+    });
+    connect(nor, &QLineEdit::textChanged, this, nandShown);
     if (cfMode) connect(cfMode, &QComboBox::currentIndexChanged, this, nandShown);
     nandShown();
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
@@ -246,24 +261,27 @@ QString FirmwareDialog::importImages() {
 QString FirmwareDialog::prepareZaurus() {
     const auto nandPath = nand->text();
     const auto promPath = nor->text();
-    const auto& profile = frondFirmware::profile(Device::zaurus);
+    const auto chosen = frondFirmware::deviceFromId(device->currentData().toString());
+    const auto& profile = frondFirmware::profile(chosen);
+    const bool c3000 = chosen == Device::zaurus;
+    const bool microdrive = frondFirmware::hasZaurusMicrodrive(chosen);
     {
         QFile backup(nandPath);
-        if (!QFileInfo(nandPath).isFile() || !frondSessions::validZaurusNand(backup))
-            return tr("Choose an SL-C3000 SYSTC300.DBK or raw NAND backup with spare bytes.");
+        if (!QFileInfo(nandPath).isFile() || !frondSessions::validZaurusNand(backup, chosen))
+            return tr("Choose a %1 NAND backup with spare bytes.").arg(frondFirmware::deviceName(chosen));
     }
     if (!promPath.isEmpty()) {
         QFile prom(promPath);
         if (!QFileInfo(promPath).isFile() || !prom.open(QIODevice::ReadOnly) || prom.size() != qint64(profile.norSize) ||
-            prom.read(4) == QByteArray(4, char(0xff))) return tr("Choose an 8 MiB SL-C3000 CS0 dump.");
+            prom.read(4) == QByteArray(4, char(0xff))) return tr("Choose an 8 MiB Zaurus CS0 dump.");
     }
 
-    const bool create = cfMode->currentIndex() == 1;
+    const bool create = microdrive && cfMode->currentIndex() == 1;
     const auto selected = create ? cfArchive->text() : cfImage->text();
     QFileInfo input(selected);
-    if (!input.isFile() || !input.isReadable())
+    if (microdrive && (!input.isFile() || !input.isReadable()))
         return create ? tr("Choose a readable Sharp HDD1 archive.") : tr("Choose a readable CF image.");
-    if (!create && (input.size() <= 0 || input.size() % 512 || input.size() > (qint64(512) << 28)))
+    if (microdrive && !create && (input.size() <= 0 || input.size() % 512 || input.size() > (qint64(512) << 28)))
         return tr("Choose a raw CF image with 512-byte sectors.");
     if (!QDir().mkpath(sessions)) return tr("Could not create the session storage directory.");
     auto stage = std::make_unique<QTemporaryDir>(sessions + "/.dup-zaurus-XXXXXX");
@@ -283,8 +301,11 @@ QString FirmwareDialog::prepareZaurus() {
         const auto core = frondCards::defaultCore();
         if (core.isEmpty()) return tr("The Zaurus CF builder is missing.");
         QStringList arguments{"--zaurus-cf", "--hdd1", input.absoluteFilePath(), "--size-gb",
-                              QString::number(cfSize->value()), "--require-fonts", "--progress", "--output", cf};
-        if (!promPath.isEmpty()) arguments << "--font-rom" << QFileInfo(promPath).absoluteFilePath();
+                              QString::number(cfSize->value()), "--progress", "--output", cf};
+        if (c3000) {
+            arguments << "--require-fonts";
+            if (!promPath.isEmpty()) arguments << "--font-rom" << QFileInfo(promPath).absoluteFilePath();
+        } else arguments << "--device" << frondFirmware::deviceId(chosen);
 
         QProcess builder;
         builder.start(core, arguments);
@@ -316,7 +337,7 @@ QString FirmwareDialog::prepareZaurus() {
             const auto error = QString::fromUtf8(builder.readAllStandardError()).trimmed();
             return error.isEmpty() ? tr("Could not create the CF image.") : error;
         }
-    } else {
+    } else if (microdrive) {
         progress.setValue(0);
         progress.show();
         qint64 copied = 0;
@@ -330,10 +351,10 @@ QString FirmwareDialog::prepareZaurus() {
         if (!complete || copied != input.size()) return tr("Could not copy the CF image. Check the storage space and close any machine using the image.");
     }
     if (!QFile::copy(QFileInfo(nandPath).absoluteFilePath(), stage->filePath(frondSessions::zaurusNand)) ||
-        (!create && !promPath.isEmpty() &&
+        ((!create || !c3000) && !promPath.isEmpty() &&
          !QFile::copy(QFileInfo(promPath).absoluteFilePath(), stage->filePath(frondSessions::zaurusProm))))
         return tr("Could not copy the Zaurus firmware.");
-    if (!QFile::setPermissions(cf, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+    if (microdrive && !QFile::setPermissions(cf, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
         return tr("Could not make the machine's CF image writable.");
     zaurusStage = std::move(stage);
     return {};
@@ -401,6 +422,18 @@ QString midiPortKey(const QString& name) {
 MachineSettings::MachineSettings(const frondSessions::Preferences& prefs, bool automaticScale, QWidget* parent)
     : QWidget(parent), automaticScale(automaticScale), originalPreferences(prefs), controllerPrefs(prefs) {
     auto* layout = new QVBoxLayout(this);
+    psionModelLabel = new QLabel(tr("Model"), this);
+    psionModel = new QComboBox(this);
+    psionModel->setObjectName("psionModel");
+    psionModel->addItem(tr("Revo Plus"), QStringLiteral("revo-plus"));
+    psionModel->addItem(tr("Diamond Mako"), QStringLiteral("mako"));
+    psionModel->setCurrentIndex(prefs.mako ? 1 : 0);
+    psionModel->setToolTip(tr("A running Revo takes the new model's locale at its next reset."));
+    psionModelLabel->setBuddy(psionModel);
+    auto* modelRow = new QHBoxLayout;
+    modelRow->addWidget(psionModelLabel);
+    modelRow->addWidget(psionModel, 1);
+    layout->addLayout(modelRow);
     auto* display = new QGroupBox(tr("Display"), this);
     auto* displayLayout = new QVBoxLayout(display);
     scaleLabel = new QLabel(display);
@@ -622,6 +655,7 @@ MachineSettings::MachineSettings(const frondSessions::Preferences& prefs, bool a
     infrared->setCurrentIndex(std::max(0, infrared->findData(prefs.infrared.startsWith("tcp:") ? QString("tcp") : prefs.infrared)));
     if (prefs.infrared == "phone") { frondLink::setPhoneChoice(infrared, true); infrared->setCurrentIndex(infrared->findData("phone")); }
     if (prefs.serial == "modem") { frondLink::setModemChoice(serial, true); serial->setCurrentIndex(serial->findData("modem")); }
+    if (prefs.serial == "ppp") { frondLink::setPppChoice(serial, true); serial->setCurrentIndex(serial->findData("ppp")); }
     if (prefs.serial == "keyboard") { frondLink::setKeyboardChoice(serial, true, true); serial->setCurrentIndex(serial->findData("keyboard")); }
     bluetoothLabel = new QLabel(tr("Bluetooth"), peripherals);
     bluetooth = new QComboBox(peripherals);
@@ -720,6 +754,10 @@ int fittingScaleQuarters(Device device, bool keyboard, frondSessions::JogControl
         const bool hidden = jog == frondSessions::JogControls::hidden, beside = keyboard && jog == frondSessions::JogControls::keyboard;
         width = hidden || beside ? 320 : 358;
         height = keyboard ? (beside ? 518 : hidden ? 544 : 571) : (hidden ? 368 : 374);
+    } else if (frondFirmware::isPsion(device)) {
+        // The core's Revo body: 551 across, the lid 246 high and the keyboard 188 more.
+        width = 551;
+        height = keyboard ? 246 + 188 : 246;
     } else if (frondSessions::jogBesideButtons(display)) {
         // Hidden takes the tab off; beside the buttons the LCD spans the width and the silkscreen
         // and strip shrink beside the tab, rounded as the core does: the silkscreen to whole rows,
@@ -731,8 +769,8 @@ int fittingScaleQuarters(Device device, bool keyboard, frondSessions::JogControl
             height = display.height + int(std::lround(display.silkscreenHeight * scale)) + int(std::ceil(display.stripHeight * scale));
         }
     }
-    // A 160x160 68k device is drawn at twice its size at 1x, the same width as a 320-pixel ARM screen; a 320-wide one is not.
-    if (frondFirmware::runs68k(device) && display.width == 160) width *= 2, height *= 2;
+    // Draw a 160-pixel Palm LCD at twice its pixel size at 1×.
+    if (display.width == 160) width *= 2, height *= 2;
     const auto* screen = QGuiApplication::primaryScreen();
     const auto available = screen ? screen->availableGeometry().size() : QSize();
     return int(4 * fittingWindowScale(width, height, available.width(), available.height()));
@@ -758,6 +796,7 @@ frondSessions::Preferences MachineSettings::values() const {
         prefs.midiOutPort = midiPort->currentData().toString();
     }
     prefs.showKeyboard = showKeyboard->isChecked();
+    if (device == frondFirmware::deviceFromId("psion-revo-plus")) prefs.mako = psionModel->currentData() == "mako";
     prefs.jogControls = frondSessions::JogControls(jogControls->currentData().toInt());
     prefs.jogLandscape = frondSessions::JogLandscape(jogLandscape->currentData().toInt());
     prefs.fastEngine = engine->currentData().toBool();
@@ -806,7 +845,7 @@ void MachineSettings::offerSync(bool serialSync, bool infraredSync) {
         }
         if (saved == "sync") combo->setCurrentIndex(at);
     };
-    offer(serial, serialSync, originalPreferences.serial, {"tcp", "modem", "keyboard"});
+    offer(serial, serialSync, originalPreferences.serial, {"tcp", "modem", "ppp", "keyboard"});
     offer(infrared, infraredSync, originalPreferences.infrared, {"tcp", "printer", "phone"});
 }
 void MachineSettings::showPeripherals(bool shown) {
@@ -840,9 +879,11 @@ void MachineSettings::setDevice(Device device) {
         const QSignalBlocker blocked(serial);
         const auto mode = serial->currentData();
         frondLink::setModemChoice(serial, known && frondFirmware::capabilities(device).modem);
+        frondLink::setPppChoice(serial, hasSerial && frondFirmware::directPpp(device));
         frondLink::setKeyboardChoice(serial, known && frondFirmware::runs68k(device) && frondFirmware::capabilities(device).serial,
                                      known && frondFirmware::serialKeyboard(device));
-        if (const int at = serial->findData(mode); at >= 0) serial->setCurrentIndex(at);
+        const int at = serial->findData(mode);
+        serial->setCurrentIndex(at >= 0 ? at : std::max(0, serial->findData("off")));
     }
     for (QWidget* w : {static_cast<QWidget*>(serialLabel), static_cast<QWidget*>(serial)}) w->setVisible(hasSerial);
     serialPort->setVisible(hasSerial && serial->currentData() == "tcp");
@@ -851,7 +892,10 @@ void MachineSettings::setDevice(Device device) {
     windowScale->setVisible(!dana); scaleLabel->setVisible(!dana);
     const bool tg50 = device == frondFirmware::deviceFromId("sony-clie-tg50");
     const auto& frontend = frondFirmware::profile(device).frontend;
-    showKeyboard->setVisible(tg50);
+    showKeyboard->setVisible(tg50 || frondFirmware::isPsion(device));
+    const bool revoPlus = device == frondFirmware::deviceFromId("psion-revo-plus");
+    psionModelLabel->setVisible(revoPlus);
+    psionModel->setVisible(revoPlus);
     jogControlsLabel->setVisible(frondSessions::jogControlsShown(frontend));
     jogControls->setVisible(frondSessions::jogControlsShown(frontend));
     jogLandscapeLabel->setVisible(frondSessions::jogLandscapeShown(frontend));
@@ -885,6 +929,7 @@ void MachineSettings::setDevice(Device device) {
     audio->setToolTip(soundSupported ? QString() : device == Device::automatic ? tr("Choose firmware first") :
         tr("Not available on the %1 yet").arg(frondFirmware::deviceName(device)));
     const bool supported = frondAudio::lowLatencyAvailable(device);
+    fastAudio->setVisible(!m68k && (supported || device == Device::automatic || !frondFirmware::isPsion(device)));
     fastAudio->setEnabled(supported);
     fastAudio->setToolTip(supported ? QString() : device == Device::automatic ? tr("Choose firmware first") :
         tr("Not available on the %1 yet").arg(frondFirmware::deviceName(device)));

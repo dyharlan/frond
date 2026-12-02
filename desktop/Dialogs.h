@@ -42,6 +42,9 @@ class MachineSettings : public QWidget {
     QSlider* batteryLevel;
     QCheckBox* batteryCharging;
     QCheckBox *smoothLcd, *showMips, *audio, *fastAudio, *rumble, *showKeyboard;
+    // Psion Revo Plus: Revo Plus or Diamond Mako.
+    QComboBox* psionModel;
+    QLabel* psionModelLabel;
     // Zodiac: Music output (the game's own FM, a SoundFont or a MIDI device), the SoundFont file and the port.
     QComboBox* musicOutput;
     QLineEdit* soundFont;

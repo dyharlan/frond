@@ -324,6 +324,8 @@ struct PxaIc *pxaIcInit(struct ArmCpu *cpu, struct ArmMem *physMem, class SoC *s
     return ic;
 }
 
+uint32_t pxaIcPeekPending(const struct PxaIc *ic) { return ic->ICPR[0]; }
+
 void pxaIcInt(struct PxaIc *ic, uint_fast8_t intNum,
               bool raise)  // interrupt caused by emulated hardware
 {

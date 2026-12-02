@@ -40,6 +40,19 @@ inline bool operator<(const LocationDescriptor& x, const LocationDescriptor& y) 
 
 }  // namespace Dynarmic::IR
 
+namespace Dynarmic::IR {
+/// Frond: a block lookup hash chosen when the JIT is made: the raw key (std::hash) or a mix of all its bits.
+struct BlockKeyHash {
+    bool mixed = false;
+    size_t operator()(const LocationDescriptor& x) const noexcept {
+        if (!mixed)
+            return std::hash<u64>()(x.Value());
+        const u64 h = (x.Value() ^ (x.Value() >> 32)) * 0x9E3779B97F4A7C15ull;
+        return static_cast<size_t>(h ^ (h >> 32));
+    }
+};
+}  // namespace Dynarmic::IR
+
 namespace std {
 template<>
 struct less<Dynarmic::IR::LocationDescriptor> {

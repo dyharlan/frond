@@ -39,6 +39,12 @@ FrondJit *jitCreate(ArmCpu *cpu, bool singleStep);
 // compile thread with the guest thread waiting, so Fast runs repeat exactly (FROND_JIT_SYNC=1
 // does the same). Without it, blocks compile in the background and runs don't repeat.
 void jitSetSync(bool sync);
+// A board's own hot count (times a block's start is reached before it's compiled), in place of
+// kHot. FROND_JIT_HOT and the single-step JIT keep theirs.
+void jitSetHot(FrondJit *jit, uint32_t hot);
+// PXA270 boards running Linux (the SL-C3000): user code is kept by TTB, so a process switch keeps the
+// other processes' blocks. FROND_JIT_TTB_TAGS=0 turns it off, for measuring.
+void jitSetTtbTags(FrondJit *jit, bool on);
 void jitExecutionCounts(const FrondJit* jit, uint64_t* blocks, uint64_t* instructions);
 void jitSetExecutionCounts(FrondJit* jit, uint64_t blocks, uint64_t instructions);
 void jitDestroy(FrondJit *jit);
@@ -51,6 +57,9 @@ uint32_t jitRun(FrondJit *jit, uint32_t *regs, uint32_t &cpsr, uint32_t cycles, 
 unsigned jitQueuedBranches(const FrondJit *jit);
 // The instructions the last jitRun ran, a Thumb pair counted 2 (ARM920T); its clocks elsewhere.
 uint32_t jitLastInstructions(const FrondJit *jit);
+// Whether the last jitRun ended with FROND_JIT_BUDGET at a privilege change (an exception return, MSR CPSR or
+// SWI), with the CPU now at the other level.
+bool jitLastSwitched(const FrondJit *jit);
 // ARM920T: FCSE PID tags handed out since the last restart, and the restarts (every tag taken, code dropped).
 unsigned jitPidTags(const FrondJit *jit, uint64_t *restarts);
 // Most instructions generated code runs between two budget checks: no block is longer and
@@ -106,6 +115,9 @@ void jitCodeWrittenPa(FrondJit *jit, uint32_t pa, uint32_t size, const void *dat
 uint64_t jitKeepStoreDrops();
 // Code pages dropped for a changed mapping, over every JIT so far.
 uint64_t jitMapDrops();
+// PXA270 TTB tags taken back from the least recently run TTB (jitSetTtbTags).
+uint64_t jitTtbEvicts();
+uint64_t jitPageResumes();
 // Sends stores to the RAM pages in [host, host + size) back through the callbacks.
 void jitWriteProtect(FrondJit *jit, const uint8_t *host, uint32_t size);
 // The same for the one RAM page at hostPage, after a line of it was flagged.
@@ -283,6 +295,15 @@ inline bool jitCp15SlotWord920(uint32_t w) {
     if ((w & 0x0fff0f1f) != 0x0e070f15) return false;
     const uint32_t op2 = (w >> 5) & 7;
     return op2 == 0 || op2 == 2;
+}
+
+// The ARM710T's p15 slot: the ARM920T's words less the ones its coprocessor 15 makes undefined but the
+// slot's own callbacks would run: c3 with CRm or op2 not 0, and MCR c7, c5, 1. Those go to the interpreter.
+inline bool jitCp15SlotWord710(uint32_t w) {
+    if (!jitCp15SlotWord920(w)) return false;
+    const uint32_t crn = (w >> 16) & 15, crm = w & 15, op2 = (w >> 5) & 7;
+    if (crn == 3) return crm == 0 && op2 == 0;
+    return !(!(w & (1u << 20)) && crn == 7 && crm == 5 && op2 == 1);
 }
 
 #endif

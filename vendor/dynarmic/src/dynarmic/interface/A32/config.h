@@ -217,6 +217,10 @@ struct UserConfig {
     /// the run at the next branch instead of when the cycles run out.
     bool check_halt_on_link = false;
 
+    /// Frond: the block lookup hashes a mixed key (IR::BlockKeyHash). The raw key's low bits are a word-aligned
+    /// PC, the same for one PC under each FPSCR tag and mode, so a guest with many tags bunches its blocks up.
+    bool frond_mixed_block_keys = false;
+
     /// Frond: one byte per 4 KiB page below frond_page_guard_end, per FPSCR tag.
     /// Blocks touching a guarded page exit before running and report that page.
     const std::uint8_t* frond_page_guard = nullptr;
@@ -323,6 +327,9 @@ struct UserConfig {
     /// path also writes I and F into bytes 2 and 3 of the word at GetOneWord and SendOneWord
     /// opc1 2 (the host's own copy of them). Either way the block ends at the MSR.
     bool psr_inline_interrupt_mask = false;
+
+    /// Frond: a core without the Q flag (the ARM710T's ARMv4T): MSR CPSR leaves bit 27 clear.
+    bool no_q_flag = false;
 
     /// When set to true, UserCallbacks::InstructionSynchronizationBarrierRaised will be
     /// called when an ISB instruction is executed.

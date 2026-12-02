@@ -97,6 +97,8 @@ data class Device internal constructor(
     val clieGamepad: Boolean = false,
     // The Palm Portable Keyboard on the serial port (the serial choice "keyboard"), run by the core.
     val serialKeyboard: Boolean = false,
+    // The ROM has the Net Library, so the serial port offers Direct PPP.
+    val directPpp: Boolean = false,
     // DragonBall devices run in libmain68k.so (Frond68kActivity), the others in libmain.so (FrondActivity).
     val runs68k: Boolean = false,
     val hotSyncButton: Boolean = false,
@@ -116,15 +118,24 @@ data class Device internal constructor(
     val palmOs: Boolean get() = os == "palm-os"
     // Windows CE installs through the SD card.
     val installsToCard: Boolean get() = rx1950
-    val hardResetWorks: Boolean get() = palmOs || rx1950
+    // The core refuses rotate on the Revo; the 68k Palms have no rotate either.
+    val rotates: Boolean get() = !runs68k && !epoc
+    val hardResetWorks: Boolean get() = palmOs || rx1950 || epoc
     // The USB link is a network (RNDIS): on or off, with no endpoint.
-    val usbNetwork: Boolean get() = !palmOs && !zaurus
+    val usbNetwork: Boolean get() = !palmOs && !zaurus && !epoc
+    // The Psion Revo family (EPOC Release 5): its own keyboard, C: over the dock's PLP link, no card slot.
+    val epoc: Boolean get() = os == "epoc"
+    // Lists only the hardware it has; the others grey out what isn't done yet.
+    val listsPresentOnly: Boolean get() = runs68k || epoc
+    // A drawn keyboard the Show keyboard setting hides: the TG50's and the Revo's.
+    val keyboardChoice: Boolean get() = id == "sony-clie-tg50" || epoc
     // The name in the Add device and Import firmware lists.
     val listLabel: String get() = label
 
-    // The real Zire 72 has no serial port, so it's left out of the list rather than greyed.
-    val serialAbsent: Boolean get() = id == "palm-zire-72"
-    val infraredKeyboard: Boolean get() = keyboard && !isDana()
+    // The real Zire 72, Zire 31 and Z22 have no serial port (USB only), so it's left out of the list rather than greyed.
+    val serialAbsent: Boolean get() = id == "palm-zire-72" || id == "palm-zire-31" || id == "palm-z22"
+    // The Palm infrared keyboard. The Dana's and the Revo's keyboards are built in.
+    val infraredKeyboard: Boolean get() = keyboard && !isDana() && !epoc
     // A CLIE with the jog side tab gets the Jog controls choice; with a silkscreen it has no
     // keyboard, so the keyboard choice puts them beside the silkscreen and buttons.
     val jogControls: Boolean get() = sideTabWidth > 0
@@ -136,8 +147,9 @@ data class Device internal constructor(
     val palmWifiCard: Boolean get() = pxaPalm && id != "palm-tx"
     val networkSupported: Boolean get() = network || palmWifiCard
     val networkWifiOnly: Boolean get() = wifiOnlyNetwork || (palmWifiCard && !network)
-    val headphonesSupported: Boolean get() = pxaPalm || zaurus
-    val sdWriteProtection: Boolean get() = pxaPalm || zaurus || zodiac
+    private val zire31: Boolean get() = id == "palm-zire-31"
+    val headphonesSupported: Boolean get() = pxaPalm || zaurus || zire31
+    val sdWriteProtection: Boolean get() = pxaPalm || zaurus || zodiac || zire31
     // A 68k device's slots take linked card files through frond-68k's sd-, sd2- and ms- commands (SdCard, Cards).
     val linkedCards: Boolean get() = runs68k && storageSlots.isNotEmpty()
     // A 68k grey LCD has a contrast setting; a colour one is shown as the guest draws it.
@@ -148,13 +160,18 @@ data class Device internal constructor(
     fun familiesOf(slot: StorageSlot): List<CardFamily> = if (slot.stick) listOf(stickFamily) else slot.families
     val cardSupported: Boolean get() = sdSlot || memoryStick
     val cardLabel: String get() = if (storageSlot == "memory-stick") "Memory Stick" else "SD card"
+    val nandBoot: Boolean get() = detectKind == 5
     val hasNand: Boolean get() = nandSize > 0
-    // What the firmware file is called: a 68k device takes one ROM file.
-    val firmwareLabel: String get() = if (runs68k) "ROM image" else "NOR image"
+    val hasSecondaryNand: Boolean get() = hasNand && !nandBoot
+    val firmwareLabel: String get() = when {
+        nandBoot -> "NAND image"
+        runs68k || epoc -> "ROM image"
+        else -> "NOR image"
+    }
     val fastAudio: Boolean get() = fastAudioNorMd5 != null || firmwareVariants.any { it.fastAudioNorMd5 != null }
     // ARM devices use the preview on qualified firmware, otherwise the queue limits only. The Zodiac's
     // sound has neither.
-    val lowLatencyAudio: Boolean get() = sound && !runs68k && !zodiac
+    val lowLatencyAudio: Boolean get() = sound && !runs68k && !zodiac && !epoc && !nandBoot
     val coreFlags: List<String> get() = listOf("--device", id)
     // New SD card sizes in MiB, 32 MB to the device's largest card. "2 GB" is 1886 MiB like a real 2 GB card.
     val sdSizes: List<Int> get() = if (!sdSlot) emptyList() else
@@ -166,10 +183,12 @@ data class Device internal constructor(
     val zodiac: Boolean get() = cohort == "zodiac-nor"
     // The HP iPAQ rx1950 (Windows Mobile 5): HP's CEBL.nbf as the NOR and CEOS.nbf as the NAND.
     val rx1950: Boolean get() = id == RX1950_ID
-    val zaurus: Boolean get() = id == ZAURUS_ID
-    // New machines of the Zodiac, rx1950, T|X and Zire 72 start on Fast; they fall behind Original speed on Exact.
+    val zaurus: Boolean get() = cohort == "spitz-nand"
+    val zaurusHasInternalCf: Boolean get() = zaurus && id != ZAURUS_C1000_ID
     val defaultEngine: Engine get() =
-        if (zodiac || rx1950 || zaurus || id == "palm-tx" || id == "palm-zire-72") Engine.FAST else Engine.EXACT
+        if (coreDefaultsFast || zodiac || rx1950 || id == "palm-tx" || id == "palm-zire-72") Engine.FAST else Engine.EXACT
+    // These cores need an explicit Exact override.
+    val coreDefaultsFast: Boolean get() = zaurus || epoc || zire31 || nandBoot
     val buttons: List<String> get() = buttonsText.split('|')
 
     internal fun unresolvedFirmware(): Device = withFirmware(firmwareVariants.firstOrNull { !it.powerSupported })
@@ -183,6 +202,8 @@ data class Device internal constructor(
         const val ZODIAC_ID = "tapwave-zodiac-2"
         const val RX1950_ID = "hp-ipaq-rx1950"
         const val ZAURUS_ID = "sharp-zaurus-sl-c3000"
+        const val ZAURUS_C1000_ID = "sharp-zaurus-sl-c1000"
+        const val ZAURUS_C3200_ID = "sharp-zaurus-sl-c3200"
         fun sizeLabel(mib: Int) = if (mib >= 1024) "${(mib + 512) / 1024} GB" else "$mib MB"
         fun sizeLabel(bytes: Long) = if (bytes >= 1L shl 30) "${bytes shr 30} GB" else "${bytes shr 20} MB"
         // Classic Memory Stick physical bytes: each MB is 2048 pages of 512 + 9 bytes.

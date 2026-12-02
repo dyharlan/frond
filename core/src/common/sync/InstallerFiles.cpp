@@ -164,7 +164,7 @@ bool UnpackInstaller(const std::string& name, const Bytes& bytes, std::vector<In
     UnpackedFiles unpacked{found, error, stopped};
     if (!Unpack(name, bytes, unpacked, openNested ? 0 : maxDepth) || unpacked.Stopped()) return false;
     if (found.empty()) {
-        error = "No Palm or Windows Mobile install files were found.";
+        error = kNoInstallFiles;
         return false;
     }
     files = std::move(found);

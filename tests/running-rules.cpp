@@ -111,6 +111,19 @@ class RunningRulesTest : public QObject {
         QVERIFY(!*row(t, s, Id::Microphone).on);
         QCOMPARE(row(t, s, Id::Microphone).value, QString("Permission denied"));
     }
+    // The Revo's keyboard is its own: no Palm infrared keyboard row, and like Android it lists only what it has.
+    // The Dana keeps the row.
+    void revoHasNoInfraredKeyboard() {
+        const auto t = traitsFor(Device(deviceTypePsionRevo));
+        QVERIFY(!t.keyboard && t.listsPresentOnly);
+        State s; s.ready = true; s.beamOff = true;
+        const auto list = ids(t, s);
+        QVERIFY(!has(list, Id::Keyboard));
+        QCOMPARE(has(list, Id::Microphone), t.microphone);
+        QCOMPARE(has(list, Id::Network), t.network);
+        const auto dana = traitsFor(named("alphasmart-dana"));
+        QVERIFY(dana.keyboard && row(dana, s, Id::Keyboard).enabled);
+    }
     void onlyHardResetIsRedAndGroupsOnlyGrow() {
         for (auto* id : devices()) {
             const auto list = rows(traitsFor(named(id)), {});
@@ -181,6 +194,9 @@ class RunningRulesTest : public QObject {
         QCOMPARE(subtitle(traitsFor(named("tapwave-zodiac-2")), false, "Tapwave Zodiac 2"), QString("Exact"));
         QCOMPARE(subtitle(traitsFor(named("tapwave-zodiac-2")), true, "Tapwave Zodiac 2", "312 MIPS"), QString("Fast \u00b7 312 MIPS"));
         QCOMPARE(subtitle(traitsFor(named("palm-iiix")), true, "Palm IIIx", "312 MHz"), QString("Palm IIIx"));
+        QCOMPARE(subtitle(traitsFor(named("palm-iiix")), false, "Palm IIIx", {}, "Palm IIIx"), QString());
+        QCOMPARE(subtitle(traitsFor(named("palm-iiix")), false, "Palm IIIx", {}, "My IIIx"), QString("Palm IIIx"));
+        QCOMPARE(subtitle(traitsFor(named("palm-tx")), false, "Palm TX", {}, "Palm TX"), QString("Exact"));
         QCOMPARE(speedFigure("312.40 MHz, limit 400"), QString("312 MHz"));
         QCOMPARE(speedFigure("85.6 MIPS"), QString("86 MIPS"));
         QCOMPARE(speedFigure("- MIPS, limit - MIPS, 0%, 0 underruns, original"), QString("- MIPS"));
@@ -205,6 +221,27 @@ class RunningRulesTest : public QObject {
         QVERIFY(hardResetEnabled(true, t));
         QVERIFY(buttons(traitsFor(named("palm-tx")), s).applications);
         QVERIFY(!traitsFor(named("palm-tx")).cardInstall);
+    }
+    // The Revo hard resets and takes .sis installs through the Applications panel.
+    void revoHardReset() {
+        const auto t = traitsFor(Device(deviceTypePsionRevo));
+        State s; s.ready = true; s.beamOff = true;
+        QVERIFY(!t.guestServices && t.hardReset && hardResetEnabled(true, t) && row(t, s, Id::HardReset).enabled);
+    }
+    // Show keyboard is the TG50's and the Psions'.
+    void keyboardChoice() {
+        QVERIFY(traitsFor(Device(deviceTypePsionRevo)).keyboardChoice && traitsFor(named("psion-revo-plus")).keyboardChoice);
+        QVERIFY(traitsFor(named("sony-clie-tg50")).keyboardChoice);
+        QVERIFY(!traitsFor(named("palm-tx")).keyboardChoice && !traitsFor(named("palm-e2")).keyboardChoice);
+    }
+    // The de-NVFS E2's core drops the Power key, so its bar has no Power button; the other E2 firmware keeps it.
+    void denvfsHasNoPower() {
+        const auto e2 = named("palm-e2");
+        State s; s.ready = true;
+        QVERIFY(traitsFor(e2).powerKey && buttons(traitsFor(e2), s).power);
+        const auto t = traitsFor(e2, false);
+        QVERIFY(!t.powerKey && !buttons(t, s).power && !buttons(t, s).powerEnabled);
+        QVERIFY(!traitsFor(named("palm-tx"), false).powerKey);
     }
     // The panel's Hard reset button goes off with the other running controls, on every device.
     void hardResetButtonFollowsTheControls() {

@@ -125,8 +125,17 @@ class RunningSheetsTest {
         assertTrue(CardRow.FILES in RunningSheets.cardRows(stick, SdCard.State.EJECTED, false, false))
     }
 
+    @Test fun z22UsbHotSyncStartsFromThePalm() {
+        val z22 = checkNotNull(Device.byId("palm-z22"))
+        assertTrue(SyncProtocol.usbHotSync(z22))
+        assertFalse(SyncProtocol.cradleHotSync(z22))
+        assertFalse(SyncProtocol.startsFromBar(z22))
+        assertTrue(z22.serialAbsent)
+        assertFalse(ConnRow.SERIAL in RunningSheets.connectionRows(z22, off, false))
+    }
+
     @Test fun headphoneAndWriteProtectControlsFollowTheBoard() {
-        val armPalms = setOf("palm-tx", "palm-e2", "palm-e2-franken", "palm-zire-72")
+        val armPalms = setOf("palm-tx", "palm-e2", "palm-e2-franken", "palm-zire-31", "palm-zire-72")
         for (device in Device.entries) {
             val supported = device.id in armPalms
             assertEquals(device.id, supported || device.zaurus, AudioRow.HEADPHONES in RunningSheets.audioRows(device))
@@ -208,8 +217,8 @@ class RunningSheetsTest {
         for (device in Device.entries) {
             val rows = RunningSheets.audioRows(device)
             assertEquals(AudioRow.SOUND, rows.first())
-            assertEquals(device.id, !device.runs68k || device.microphone, AudioRow.MICROPHONE in rows)
-            assertEquals(device.id, !device.runs68k, AudioRow.AUDIO_PREVIEW in rows)
+            assertEquals(device.id, !device.listsPresentOnly || device.microphone, AudioRow.MICROPHONE in rows)
+            assertEquals(device.id, !device.listsPresentOnly, AudioRow.AUDIO_PREVIEW in rows)
             assertEquals(device.id, device.id in vibrating, AudioRow.RUMBLE in rows)
         }
     }
@@ -221,9 +230,9 @@ class RunningSheetsTest {
             assertEquals(device.id, device.hotSyncButton, ConnRow.HOTSYNC in rows)
             assertEquals(device.id, device.zodiac, ConnRow.CRADLE in rows)
             assertEquals(device.id, !device.serialAbsent, ConnRow.SERIAL in rows)
-            assertEquals(device.id, !device.zaurus && (!device.runs68k || device.usb), ConnRow.USB in rows)
+            assertEquals(device.id, !device.zaurus && (!device.listsPresentOnly || device.usb), ConnRow.USB in rows)
             assertEquals(device.id, device.zaurus, ConnRow.ZAURUS_USB in rows)
-            assertEquals(device.id, !device.runs68k || device.bluetooth, ConnRow.BLUETOOTH in rows)
+            assertEquals(device.id, !device.listsPresentOnly || device.bluetooth, ConnRow.BLUETOOTH in rows)
             assertEquals(device.id, device.usbPrinter || device.usbWifi, ConnRow.USB_PORT in rows)
             assertEquals(device.id, device.builtInWifi, ConnRow.WIFI_MODULE in rows)
             assertFalse(ConnRow.DEBUGGER in rows)
@@ -250,7 +259,7 @@ class RunningSheetsTest {
     }
 
     @Test fun beamingNeedsTheKeyboardOff() {
-        val device = Device.entries.first { it.infrared }
+        val device = Device.entries.first { it.infrared && it.infraredKeyboard }
         assertTrue(RunningSheets.beamUsable(device, false))
         assertFalse(RunningSheets.beamUsable(device, true))
         assertFalse(RunningSheets.beamUsable(device, null))
